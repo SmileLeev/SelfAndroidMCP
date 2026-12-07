@@ -528,6 +528,7 @@ shopping-agent/
 │   └── shopping_tools.py
 │
 ├── core/
+│   ├── config.py
 │   ├── device.py
 │   ├── adb.py
 │   ├── ui_tree.py
@@ -553,7 +554,8 @@ shopping-agent/
 │   ├── jd.py
 │   ├── pdd.py
 │   ├── xianyu.py
-│   └── douyin.py
+│   ├── douyin.py
+│   └── ali1688.py
 │
 ├── services/
 │   ├── search.py
