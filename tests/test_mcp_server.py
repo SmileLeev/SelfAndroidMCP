@@ -6,10 +6,12 @@ import json
 import pytest
 
 from core.config import Config, SearchConfig
+from core.device import DeviceController
 from core.token_stats import estimate_tokens
 from mcp_server.server import McpServer, build_server
-from mcp_server.shopping_tools import tool_specs
+from mcp_server.shopping_tools import build_service, tool_specs
 from models.result import SearchResult
+from tests.helpers import FakeDriver
 
 
 def _tools() -> list[dict]:
@@ -208,3 +210,22 @@ def test_search_tool_applies_config_defaults_and_options() -> None:
     assert second.limit == 2
     assert second.verify_sku is True
     assert second.verify_limit == 3
+
+
+def test_build_service_wires_pipeline_only_when_enabled() -> None:
+    controller = DeviceController(FakeDriver("<hierarchy />"))
+    disabled = build_service(
+        Config(storage={"database": ":memory:"}, platforms={"enabled": ["taobao"]}),
+        controller,
+    )
+    assert disabled.adapters["taobao"].perception is None
+
+    enabled = build_service(
+        Config(
+            storage={"database": ":memory:"},
+            platforms={"enabled": ["taobao"]},
+            perception={"enabled": True, "ocr_lang": "ch"},
+        ),
+        controller,
+    )
+    assert enabled.adapters["taobao"].perception is not None

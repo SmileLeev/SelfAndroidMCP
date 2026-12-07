@@ -8,6 +8,8 @@ from core.config import Config, SearchConfig
 from core.device import DeviceController
 from models.product import Product
 from models.result import SearchParams
+from perception.ocr import OcrFallback, PaddleOcrEngine
+from perception.pipeline import PerceptionPipeline
 from services.comparator import Comparator
 from services.price_calculator import calculate_actual_price
 from services.search import SearchService
@@ -16,10 +18,16 @@ from storage.repository import ProductRepository, TaskRepository
 
 
 def build_service(config: Config, controller: DeviceController) -> SearchService:
-    adapters: dict[str, BaseShoppingAdapter] = {
-        platform: build_adapter(platform, controller)
-        for platform in config.platforms.enabled
-    }
+    adapters: dict[str, BaseShoppingAdapter] = {}
+    for platform in config.platforms.enabled:
+        adapter = build_adapter(platform, controller)
+        if config.perception.enabled:
+            adapter.perception = PerceptionPipeline(
+                adapter.parser,
+                device=controller,
+                ocr=OcrFallback(PaddleOcrEngine(config.perception.ocr_lang)),
+            )
+        adapters[platform] = adapter
     database = Database(config.storage.database)
     return SearchService(
         adapters=adapters,
