@@ -75,6 +75,7 @@ class PerceptionPipeline:
         tree: UiTree | None = None,
         screenshot: bytes | None = None,
         allow_vision: bool = True,
+        ocr_region: tuple[int, int, int, int] | None = None,
     ) -> PipelineResult:
         reasons: list[str] = []
 
@@ -94,7 +95,7 @@ class PerceptionPipeline:
 
         image = screenshot if screenshot is not None else self._read_screenshot(reasons)
         if image is not None:
-            result = self._from_ocr(image, reasons)
+            result = self._from_ocr(image, reasons, ocr_region)
             if result is not None:
                 return result
 
@@ -150,8 +151,13 @@ class PerceptionPipeline:
             reasons=reasons,
         )
 
-    def _from_ocr(self, image: bytes, reasons: list[str]) -> PipelineResult | None:
-        lines, error = self.ocr.extract(image)
+    def _from_ocr(
+        self,
+        image: bytes,
+        reasons: list[str],
+        region: tuple[int, int, int, int] | None = None,
+    ) -> PipelineResult | None:
+        lines, error = self.ocr.extract(image, region=region)
         if error is not None:
             reasons.append(f"L2 OCR 不可用: {error}")
             return None

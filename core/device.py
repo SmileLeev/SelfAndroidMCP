@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from core.action import Action, ActionResult, ActionType
 from core.adb import AdbClient, AdbError
+from core.image import crop_png
 from core.recovery import RecoveryManager
 from core.selector import Selector
 from core.ui_diff import UiDiff, diff_ui_trees
@@ -219,8 +220,15 @@ class DeviceController:
         except AdbError as exc:
             raise DeviceError(str(exc)) from exc
 
-    def screenshot(self, path: str | None = None) -> bytes:
-        return self.driver.screenshot(path)
+    def screenshot(
+        self,
+        path: str | None = None,
+        region: tuple[int, int, int, int] | None = None,
+    ) -> bytes:
+        data = self.driver.screenshot(path)
+        if region is None:
+            return data
+        return crop_png(data, region) or data
 
     def wait_for(
         self, selector: Selector, timeout: float = 10.0, interval: float = 0.5
