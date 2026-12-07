@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
 
+MANUAL_KEYWORDS = ("验证码", "安全验证", "滑动验证", "人机验证")
+
 
 class ErrorKind(str, Enum):
     ADB_DISCONNECT = "adb_disconnect"

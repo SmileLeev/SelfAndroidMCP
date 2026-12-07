@@ -6,6 +6,7 @@ from enum import Enum
 from pydantic import BaseModel, Field
 
 from core.device import DeviceController
+from core.recovery import MANUAL_KEYWORDS
 from core.ui_tree import UiTree
 from models.product import Product
 from perception.ocr import OcrFallback, OcrText
@@ -15,7 +16,6 @@ from services.product_parser import ProductParser
 
 logger = logging.getLogger(__name__)
 
-MANUAL_KEYWORDS = ("验证码", "安全验证", "滑动验证", "人机验证")
 EMPTY_RESULT_KEYWORDS = ("没有找到", "暂无相关", "无搜索结果", "未找到相关", "换个关键词")
 
 VISION_PROMPT = (
