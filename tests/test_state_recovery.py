@@ -40,6 +40,7 @@ def test_classify_error() -> None:
     assert classify_error(RuntimeError("adb devices failed")) is ErrorKind.ADB_DISCONNECT
     assert classify_error(RuntimeError("操作超时")) is ErrorKind.TIMEOUT
     assert classify_error(RuntimeError("检测到验证码")) is ErrorKind.MANUAL_REQUIRED
+    assert classify_error(RuntimeError("感知失败，需要人工接管")) is ErrorKind.MANUAL_REQUIRED
     assert classify_error(RuntimeError("node not found")) is ErrorKind.NODE_MISSING
     assert classify_error(RuntimeError("unknown")) is ErrorKind.UNKNOWN
 
