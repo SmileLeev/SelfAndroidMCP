@@ -54,6 +54,24 @@ def test_click_missing_node_raises() -> None:
         controller.click_node("n999")
 
 
+def test_click_with_page_version_rejects_stale_reference() -> None:
+    controller, driver = make_controller(load_fixture("taobao_list.xml"))
+    tree = controller.get_ui_tree()
+    node = tree.find(Selector(text="¥79.9"))
+    assert node is not None
+
+    with pytest.raises(DeviceError, match="stale"):
+        controller.click_node(node.short_id, page_version=tree.page_version + 1)
+    assert driver.clicks == []
+
+    controller.click_node(node.short_id, page_version=tree.page_version)
+    assert driver.clicks
+
+    controller.invalidate()
+    with pytest.raises(DeviceError, match="stale"):
+        controller.click_node(node.short_id, page_version=tree.page_version)
+
+
 def test_read_only_blocks_transaction_click() -> None:
     driver = FakeDriver(FORBIDDEN_XML)
     controller = DeviceController(driver, sleep=lambda _: None)

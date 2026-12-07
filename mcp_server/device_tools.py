@@ -62,7 +62,13 @@ def tool_specs(
         node_id = arguments.get("nodeId")
         if not node_id:
             raise DeviceError("nodeId is required")
-        get_controller().click_node(node_id)
+        page_version = arguments.get("pageVersion")
+        if page_version is not None:
+            try:
+                page_version = int(page_version)
+            except (TypeError, ValueError) as exc:
+                raise DeviceError("pageVersion must be an integer") from exc
+        get_controller().click_node(node_id, page_version=page_version)
         return {"ok": True, "nodeId": node_id}
 
     def input_text(arguments: dict) -> dict:
@@ -146,10 +152,13 @@ def tool_specs(
         },
         {
             "name": "click",
-            "description": "点击控件树中的节点短 ID",
+            "description": "点击控件树中的节点短 ID，建议回传 pageVersion 防止过期引用",
             "inputSchema": {
                 "type": "object",
-                "properties": {"nodeId": {"type": "string"}},
+                "properties": {
+                    "nodeId": {"type": "string"},
+                    "pageVersion": {"type": "integer"},
+                },
                 "required": ["nodeId"],
             },
             "handler": click,
