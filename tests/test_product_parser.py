@@ -47,3 +47,32 @@ def test_price_and_sales_helpers() -> None:
     assert parse_sales("已售2.5万") == 25000
     assert parse_sales("1000+人已买") == 1000
     assert parse_sales("暂无销量") is None
+
+
+def _detail_xml(extra: str) -> str:
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+    <node index="0" class="android.widget.FrameLayout" package="com.taobao.taobao"
+          clickable="false" bounds="[0,0][1080,2400]">
+        <node index="0" text="A4打印纸 80g 2500张" class="android.widget.TextView"
+              clickable="false" bounds="[20,100][1000,200]" />
+        {extra}
+    </node>
+</hierarchy>"""
+
+
+def test_parse_shipping_from_visible_text() -> None:
+    parser = ProductParser(PROFILE)
+
+    def shipping(text: str) -> float | None:
+        node = (
+            f'<node index="1" text="{text}" class="android.widget.TextView"'
+            ' clickable="false" bounds="[20,300][600,360]" />'
+        )
+        return parser.parse_detail(parse_ui_tree(_detail_xml(node))).shipping
+
+    assert shipping("包邮") == 0.0
+    assert shipping("运费¥8") == 8.0
+    assert shipping("快递费：12.5") == 12.5
+    assert shipping("满99包邮") is None
+    assert shipping("不包邮") is None
