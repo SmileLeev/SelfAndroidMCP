@@ -318,6 +318,9 @@ class SearchService:
             product.title = detail.title
         product.shop_name = detail.shop_name or product.shop_name
         product.original_price = detail.original_price or product.original_price
+        product.shipping = (
+            detail.shipping if detail.shipping is not None else product.shipping
+        )
         product.product_url = detail.product_url or product.product_url
 
         skus = adapter.get_skus()
@@ -325,10 +328,12 @@ class SearchService:
             sku = skus[0]
             if sku.attributes:
                 product.specifications.update(sku.attributes)
-            price = adapter.get_actual_price(sku)
+            price = adapter.get_actual_price(sku, shipping=product.shipping)
         else:
             price = calculate_actual_price(
-                display_price=product.display_price, sku_price=product.display_price
+                display_price=product.display_price,
+                sku_price=product.display_price,
+                shipping=product.shipping,
             )
 
         product.actual_price = price.final_price

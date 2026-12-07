@@ -102,7 +102,7 @@ class BaseShoppingAdapter:
             logger.debug("%s: %s", self.platform, note)
         return skus
 
-    def get_actual_price(self, sku: SKU) -> PriceResult:
+    def get_actual_price(self, sku: SKU, shipping: float | None = None) -> PriceResult:
         promotion = sku.promotion
         return calculate_actual_price(
             display_price=sku.price,
@@ -110,6 +110,7 @@ class BaseShoppingAdapter:
             coupon=promotion.coupon if promotion else None,
             conditional_discount=promotion.conditional_discount if promotion else None,
             member_price=promotion.member_price if promotion else None,
+            shipping=shipping,
             quantity=sku.quantity,
         )
 

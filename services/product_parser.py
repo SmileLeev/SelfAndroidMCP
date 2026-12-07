@@ -21,6 +21,10 @@ class TextLineLike(Protocol):
     bounds: list[int] | None
 
 
+_SHIPPING_FEE_RE = re.compile(
+    r"(?:运费|快递费|配送费)\s*[:：]?\s*[¥￥]?\s*(\d+(?:\.\d{1,2})?)"
+)
+
 _TITLE_EXCLUDE = (
     "包邮",
     "优惠券",
@@ -180,6 +184,7 @@ class ProductParser:
                         else None
                     ),
                     sales_text=sales_node.text.strip() if sales_node else None,
+                    shipping=self._shipping_from(tree.subtree(card.short_id)),
                     product_url=url,
                     data_source="accessibility",
                     confidence=min(round(confidence, 2), 0.98),
@@ -210,6 +215,7 @@ class ProductParser:
                 if original_node
                 else None
             ),
+            shipping=self._shipping_from(tree.iter_nodes()),
             product_url=url,
             data_source="accessibility",
             confidence=0.7 if title_node else 0.4,
@@ -328,6 +334,28 @@ class ProductParser:
     def extract_first_price(self, tree: UiTree) -> float | None:
         node = self._pick_detail_price(tree)
         return extract_price(node.text, self.profile.price_regex) if node else None
+
+    def extract_shipping(self, tree: UiTree) -> float | None:
+        return self._shipping_from(tree.iter_nodes())
+
+    def _shipping_from(self, nodes: Iterable[UiNode]) -> float | None:
+        """从可见文字提取运费：明确包邮为 0，明确金额取数值，其余保持 None。"""
+        items = list(nodes)
+        for node in items:
+            text = node.text.strip()
+            if not text or "不包邮" in text:
+                continue
+            if "包邮" in text and "满" not in text:
+                return 0.0
+        for node in items:
+            match = _SHIPPING_FEE_RE.search(node.text or "")
+            if not match:
+                continue
+            try:
+                return round(float(match.group(1)), 2)
+            except ValueError:
+                continue
+        return None
 
     # ---------- 内部工具 ----------
     def _find_card(self, tree: UiTree, price_node: UiNode) -> UiNode:

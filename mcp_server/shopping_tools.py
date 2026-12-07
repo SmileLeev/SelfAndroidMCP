@@ -123,13 +123,15 @@ def tool_specs(
     def verify_price(arguments: dict) -> dict:
         adapter = _adapter(str(arguments.get("platform", "")))
         adapter.open_product(arguments.get("productRef"))
+        detail = adapter.get_product_detail()
         skus = adapter.get_skus()
         if skus:
-            result = adapter.get_actual_price(skus[0])
+            result = adapter.get_actual_price(skus[0], shipping=detail.shipping)
         else:
-            detail = adapter.get_product_detail()
             result = calculate_actual_price(
-                display_price=detail.display_price, sku_price=detail.display_price
+                display_price=detail.display_price,
+                sku_price=detail.display_price,
+                shipping=detail.shipping,
             )
         return result.model_dump(mode="json")
 

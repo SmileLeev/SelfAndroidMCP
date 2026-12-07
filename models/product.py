@@ -26,6 +26,7 @@ class Product(BaseModel):
     original_price: float | None = None
     sales: int | None = None
     sales_text: str | None = None
+    shipping: float | None = None
     specifications: dict[str, Any] = Field(default_factory=dict)
     unit_price: float | None = None
     product_url: str | None = None
@@ -36,7 +37,7 @@ class Product(BaseModel):
     # 控件树中的短 ID，用于后续点击；不参与模型输出
     source_ref: str | None = Field(default=None, exclude=True)
 
-    @field_validator("display_price", "actual_price", "original_price", "unit_price")
+    @field_validator("display_price", "actual_price", "original_price", "unit_price", "shipping")
     @classmethod
     def _price_not_negative(cls, value: float | None) -> float | None:
         if value is not None and value < 0:

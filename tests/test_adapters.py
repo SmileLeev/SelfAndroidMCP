@@ -46,6 +46,10 @@ def test_detail_skus_and_price() -> None:
     price = adapter.get_actual_price(skus[0])
     assert price.final_price == 79.9
     assert price.verified is True
+
+    with_shipping = adapter.get_actual_price(skus[0], shipping=5.0)
+    assert with_shipping.final_price == 84.9
+
     assert adapter.get_product_link() is not None
 
 
