@@ -60,6 +60,10 @@ class DeviceDriver(ABC):
         """返回当前前台包名；驱动不支持时返回 None。"""
         return None
 
+    def clipboard_text(self) -> str | None:
+        """读取系统剪贴板；驱动不支持时返回 None。"""
+        return None
+
 
 class AdbDriver(DeviceDriver):
     def __init__(
@@ -180,6 +184,13 @@ class Uiautomator2Driver(DeviceDriver):
             return None
         return str(package) if package else None
 
+    def clipboard_text(self) -> str | None:
+        try:
+            value = self._device.clipboard
+        except Exception:  # noqa: BLE001 - 剪贴板读取失败不影响主流程
+            return None
+        return str(value) if value else None
+
 
 class DeviceController:
     """统一设备操作层：控件树缓存、版本管理、节点点击与批量执行。"""
@@ -256,6 +267,17 @@ class DeviceController:
                 raise DeviceError(f"只读模式禁止点击包含“{forbidden}”的控件")
         x, y = node.center
         self.driver.click(x, y)
+
+    def click_point(self, x: int, y: int) -> None:
+        """按坐标点击，用于 OCR 识别出的商品卡片。"""
+        self.driver.click(int(x), int(y))
+        self.invalidate()
+
+    def clipboard_text(self) -> str | None:
+        try:
+            return self.driver.clipboard_text()
+        except Exception:  # noqa: BLE001 - 剪贴板仅用于分享链接提取
+            return None
 
     def input_text(self, text: str, *, replace: bool = False) -> None:
         try:

@@ -40,6 +40,8 @@ class PlatformConfig(BaseModel):
 class PerceptionConfig(BaseModel):
     enabled: bool = False
     ocr_lang: str = "ch"
+    # auto：macOS 使用系统 Vision，其他平台使用 PaddleOCR
+    ocr_engine: str = "auto"
 
 
 class SafetyConfig(BaseModel):
@@ -69,15 +71,25 @@ class Config(BaseModel):
 
 
 def load_config(path: str | Path | None = None) -> Config:
-    """按显式路径、config.yaml、config.example.yaml 的顺序加载配置。"""
-    candidates: list[Path] = []
+    """加载配置：显式路径优先，否则 config.yaml + config.local.yaml，最后退回示例配置。"""
     if path is not None:
-        candidates.append(Path(path))
-    else:
-        candidates.extend([Path("config.yaml"), Path("config.example.yaml")])
+        return _read_config(Path(path))
 
-    for candidate in candidates:
-        if candidate.is_file():
-            data: dict[str, Any] = yaml.safe_load(candidate.read_text("utf-8")) or {}
-            return Config.model_validate(data)
-    return Config()
+    base = Path("config.yaml")
+    if not base.is_file():
+        base = Path("config.example.yaml")
+    data: dict[str, Any] = {}
+    if base.is_file():
+        data = yaml.safe_load(base.read_text("utf-8")) or {}
+    local = Path("config.local.yaml")
+    if local.is_file():
+        overlay = yaml.safe_load(local.read_text("utf-8")) or {}
+        data = {**data, **overlay}
+    return Config.model_validate(data)
+
+
+def _read_config(path: Path) -> Config:
+    if not path.is_file():
+        return Config()
+    data: dict[str, Any] = yaml.safe_load(path.read_text("utf-8")) or {}
+    return Config.model_validate(data)

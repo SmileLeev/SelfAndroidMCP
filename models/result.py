@@ -33,6 +33,8 @@ class PlatformStat(BaseModel):
     collected: int = 0
     verified: int = 0
     excluded: int = 0
+    pages: int = 0
+    duplicates: int = 0
     status: str = "completed"
     error: str | None = None
 

@@ -138,7 +138,7 @@ def test_parse_text_lines_builds_products() -> None:
     assert first.display_price == 79.9
     assert first.sales == 2000
     assert first.data_source == "ocr"
-    assert first.source_ref is None
+    assert first.source_ref == "ocr:270,290"
     assert 0.0 < first.confidence <= 0.85
     assert products[1].display_price == 19.9
 

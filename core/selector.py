@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -17,6 +18,8 @@ class Selector(BaseModel):
     resource_id_contains: str | None = None
     class_name: str | None = None
     description: str | None = None
+    description_contains: str | None = None
+    description_regex: str | None = None
     clickable: bool | None = None
     index: int | None = None
     labels: tuple[str, ...] | None = None
@@ -36,6 +39,15 @@ class Selector(BaseModel):
         if self.class_name is not None and node.class_name != self.class_name:
             return False
         if self.description is not None and node.description != self.description:
+            return False
+        if (
+            self.description_contains is not None
+            and self.description_contains not in node.description
+        ):
+            return False
+        if self.description_regex is not None and not re.search(
+            self.description_regex, node.description
+        ):
             return False
         if (
             self.labels is not None

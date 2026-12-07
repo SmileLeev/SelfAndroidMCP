@@ -8,7 +8,7 @@ from core.config import Config, SearchConfig
 from core.device import DeviceController
 from models.product import Product
 from models.result import SearchParams
-from perception.ocr import OcrFallback, PaddleOcrEngine
+from perception.ocr import OcrFallback, build_ocr_engine
 from perception.pipeline import PerceptionPipeline
 from services.comparator import Comparator
 from services.price_calculator import calculate_actual_price
@@ -25,7 +25,11 @@ def build_service(config: Config, controller: DeviceController) -> SearchService
             adapter.perception = PerceptionPipeline(
                 adapter.parser,
                 device=controller,
-                ocr=OcrFallback(PaddleOcrEngine(config.perception.ocr_lang)),
+                ocr=OcrFallback(
+                    build_ocr_engine(
+                        config.perception.ocr_lang, config.perception.ocr_engine
+                    )
+                ),
             )
         adapters[platform] = adapter
     database = Database(config.storage.database)

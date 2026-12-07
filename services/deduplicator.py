@@ -28,6 +28,7 @@ class Deduplicator:
         self._product_ids: set[str] = set()
         self._urls: set[str] = set()
         self._fingerprints: set[str] = set()
+        self._titled_prices: list[tuple[str, float]] = []
 
     def add(self, product: Product) -> str | None:
         if not self.enabled:
@@ -44,13 +45,37 @@ class Deduplicator:
             return "duplicate_url"
         if fingerprint in self._fingerprints:
             return "duplicate_fingerprint"
+        if self._title_variant(product):
+            return "duplicate_title_variant"
 
         if pid_key:
             self._product_ids.add(pid_key)
         if url_key:
             self._urls.add(url_key)
         self._fingerprints.add(fingerprint)
+        if product.display_price is not None:
+            self._titled_prices.append(
+                (normalize_title(product.title), product.display_price)
+            )
         return None
+
+    def _title_variant(self, product: Product) -> bool:
+        """OCR 标题在滚动时可能丢失首行；同价且标题互相包含时按重复处理。"""
+        if product.display_price is None:
+            return False
+        normalized = normalize_title(product.title)
+        if len(normalized) < 12:
+            return False
+        for title, price in self._titled_prices:
+            if price != product.display_price:
+                continue
+            shorter, longer = sorted((normalized, title), key=len)
+            if (
+                len(shorter) * 100 >= len(longer) * 60
+                and shorter in longer
+            ):
+                return True
+        return False
 
     def deduplicate(
         self, products: list[Product]

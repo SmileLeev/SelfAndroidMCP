@@ -18,5 +18,7 @@ class TaobaoAdapter(BaseShoppingAdapter):
             Selector(labels=("搜索",), clickable=True),
         ),
         search_confirm=Selector(labels=("搜索",), clickable=True),
+        sku_entry=Selector(description_regex=r"^共\d+款$", clickable=True),
+        share_button=Selector(description_contains="分享", clickable=True),
         popup_close_texts=_POPUP_CLOSE,
     )

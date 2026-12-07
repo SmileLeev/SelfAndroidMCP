@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import io
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 from typing import Protocol
 
 from pydantic import BaseModel
@@ -88,3 +93,116 @@ class OcrFallback:
             return [], str(exc)
         except Exception as exc:  # noqa: BLE001 - 兜底组件失败不应中断任务
             return [], f"ocr failed: {exc}"
+
+
+_MAC_VISION_SOURCE = r"""
+import Foundation
+import AppKit
+import Vision
+
+let args = CommandLine.arguments
+guard args.count >= 2, let image = NSImage(contentsOfFile: args[1]),
+      let tiff = image.tiffRepresentation,
+      let bitmap = NSBitmapImageRep(data: tiff),
+      let cgImage = bitmap.cgImage else {
+    FileHandle.standardError.write("failed to load image\n".data(using: .utf8)!)
+    exit(2)
+}
+let width = CGFloat(cgImage.width)
+let height = CGFloat(cgImage.height)
+
+let request = VNRecognizeTextRequest()
+request.recognitionLevel = .accurate
+request.recognitionLanguages = ["zh-Hans", "en-US"]
+request.usesLanguageCorrection = true
+let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+do {
+    try handler.perform([request])
+} catch {
+    FileHandle.standardError.write("vision failed: \(error)\n".data(using: .utf8)!)
+    exit(3)
+}
+
+var items: [[String: Any]] = []
+for observation in request.results ?? [] {
+    guard let candidate = observation.topCandidates(1).first else { continue }
+    let box = observation.boundingBox
+    let x1 = Int(box.minX * width)
+    let y1 = Int((1 - box.maxY) * height)
+    let x2 = Int(box.maxX * width)
+    let y2 = Int((1 - box.minY) * height)
+    items.append([
+        "text": candidate.string,
+        "confidence": Double(candidate.confidence),
+        "bounds": [x1, y1, x2, y2]
+    ])
+}
+let data = try JSONSerialization.data(withJSONObject: items, options: [])
+FileHandle.standardOutput.write(data)
+"""
+
+
+class MacVisionOcrEngine:
+    """macOS 系统 Vision OCR：编译一次 Swift 辅助程序后复用，返回中文文本与像素坐标。"""
+
+    def __init__(self, cache_dir: Path | None = None) -> None:
+        self.cache_dir = cache_dir or Path.home() / ".cache" / "shopping-agent"
+
+    def _binary(self) -> Path:
+        if sys.platform != "darwin":
+            raise PerceptionUnavailable("macOS Vision OCR 仅在 macOS 可用")
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        source = self.cache_dir / "vision_ocr.swift"
+        binary = self.cache_dir / "vision_ocr"
+        if not source.is_file() or source.read_text("utf-8") != _MAC_VISION_SOURCE:
+            source.write_text(_MAC_VISION_SOURCE, "utf-8")
+        if not binary.is_file() or binary.stat().st_mtime < source.stat().st_mtime:
+            try:
+                subprocess.run(
+                    ["swiftc", "-O", str(source), "-o", str(binary)],
+                    check=True,
+                    capture_output=True,
+                    timeout=180,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise PerceptionUnavailable(f"Vision OCR 编译失败: {exc}") from exc
+        return binary
+
+    def recognize(self, image: bytes) -> list[OcrText]:
+        binary = self._binary()
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as handle:
+            handle.write(image)
+            path = handle.name
+        try:
+            completed = subprocess.run(
+                [str(binary), path], capture_output=True, check=True, timeout=60
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise PerceptionUnavailable(f"Vision OCR 执行失败: {exc}") from exc
+        finally:
+            Path(path).unlink(missing_ok=True)
+        try:
+            items = json.loads(completed.stdout or b"[]")
+        except json.JSONDecodeError as exc:
+            raise PerceptionUnavailable(f"Vision OCR 输出解析失败: {exc}") from exc
+        return [
+            OcrText(
+                text=str(item.get("text", "")),
+                confidence=float(item.get("confidence", 0.0)),
+                bounds=[int(value) for value in item.get("bounds", [])] or None,
+            )
+            for item in items
+        ]
+
+
+def build_ocr_engine(lang: str = "ch", engine: str = "auto") -> OcrEngine:
+    """按配置选择 OCR 引擎；auto 在 macOS 优先使用系统 Vision，避免额外模型下载。"""
+    if engine == "paddle":
+        return PaddleOcrEngine(lang)
+    if engine == "macos_vision":
+        return MacVisionOcrEngine()
+    if engine != "auto":
+        raise ValueError(f"unknown ocr engine: {engine}")
+    if sys.platform == "darwin":
+        return MacVisionOcrEngine()
+    return PaddleOcrEngine(lang)

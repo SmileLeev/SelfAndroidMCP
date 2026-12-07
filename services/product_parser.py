@@ -26,6 +26,7 @@ _SHIPPING_FEE_RE = re.compile(
 )
 
 _TITLE_EXCLUDE = (
+    "热销榜",
     "包邮",
     "优惠券",
     "分期",
@@ -39,6 +40,28 @@ _TITLE_EXCLUDE = (
     "划线价",
     "http://",
     "https://",
+    "搜索热度",
+    "补贴后",
+    "直降",
+    "秒杀",
+    "回头客",
+)
+
+_SPEC_SEPARATORS = ("|", "｜")
+
+# 价格上方标题的最大垂直距离（像素），超出后回退到行序推断
+_TITLE_BLOCK_GAP = 180
+_TITLE_LINE_GAP = 32
+
+_DETAIL_TITLE_EXCLUDE = (
+    "点结束",
+    "优惠前",
+    "已售",
+    "退货",
+    "立减",
+    "加补",
+    "包邮",
+    "回头客",
 )
 
 
@@ -51,8 +74,12 @@ class PlatformProfile:
         package_name: str,
         *,
         search_entry: Selector | tuple[Selector, ...] | None = None,
+        search_steps: Iterable[Selector] = (),
         search_input: Selector | None = None,
         search_confirm: Selector | None = None,
+        sku_entry: Selector | None = None,
+        share_button: Selector | None = None,
+        copy_link_text: str = "复制链接",
         product_card: Selector | None = None,
         price_resource_ids: Iterable[str] = (),
         title_resource_ids: Iterable[str] = (),
@@ -69,8 +96,12 @@ class PlatformProfile:
         self.package_name = package_name
         entry = search_entry or Selector(text="搜索", clickable=True)
         self.search_entry = (entry,) if isinstance(entry, Selector) else entry
+        self.search_steps = list(search_steps)
         self.search_input = search_input or Selector(class_name="android.widget.EditText")
         self.search_confirm = search_confirm or Selector(text="搜索", clickable=True)
+        self.sku_entry = sku_entry
+        self.share_button = share_button
+        self.copy_link_text = copy_link_text
         self.product_card = product_card
         self.price_resource_ids = list(price_resource_ids)
         self.title_resource_ids = list(title_resource_ids)
@@ -202,20 +233,14 @@ class ProductParser:
         original_node = self._find_original_price(tree)
         shop_node = self._find_shop(tree, tree.get(tree.root_ids[0]) if tree.root_ids else None)
         url = self._find_url(tree, None)
+        price_text = self._node_text(price_node)
+        original_text = self._node_text(original_node)
         return ProductDetail(
             platform=self.profile.platform,
-            title=title_node.text.strip() if title_node else "",
+            title=self._node_text(title_node),
             shop_name=shop_node.text.strip() if shop_node else None,
-            display_price=(
-                extract_price(price_node.text, self.profile.price_regex)
-                if price_node
-                else None
-            ),
-            original_price=(
-                extract_price(original_node.text, self.profile.price_regex)
-                if original_node
-                else None
-            ),
+            display_price=extract_price(price_text, self.profile.price_regex),
+            original_price=self._price_after_markers(original_text),
             shipping=self._shipping_from(tree.iter_nodes()),
             product_url=url,
             data_source="accessibility",
@@ -240,11 +265,11 @@ class ProductParser:
             price = extract_price(line.text, self.profile.price_regex)
             if price is None:
                 continue
-            title_line = self._nearest_title(items, index)
-            if title_line is None:
+            block = self._title_block(items, index)
+            if not block:
                 notes.append(f"文本价格行 {line.text.strip()!r} 未找到标题")
                 continue
-            title = title_line.text.strip()
+            title = "".join(part.text.strip() for part in block)
             key = (title, price)
             if key in seen:
                 continue
@@ -263,8 +288,9 @@ class ProductParser:
                     ),
                     sales_text=sales_line.text.strip() if sales_line is not None else None,
                     data_source="ocr",
-                    confidence=self._text_confidence(title_line, line),
+                    confidence=self._text_confidence(*block, line),
                     collected_at=now_cn(),
+                    source_ref=self._ocr_ref(block[0]),
                 )
             )
         return products, notes
@@ -306,6 +332,48 @@ class ProductParser:
                 return line
         return None
 
+    def _title_block(
+        self, lines: list[TextLineLike], price_index: int
+    ) -> list[TextLineLike]:
+        """把价格上方同列的换行标题合并成完整标题，避免只取到最后一行续行。"""
+        price_bounds = self._line_bounds(lines[price_index])
+        if price_bounds is None:
+            fallback = self._nearest_title(lines, price_index)
+            return [fallback] if fallback else []
+        candidates: list[tuple[tuple[int, int, int, int], int, TextLineLike]] = []
+        for index, line in enumerate(lines):
+            if index == price_index or not self._is_title(line.text):
+                continue
+            bounds = self._line_bounds(line)
+            if bounds is None or bounds[3] > price_bounds[1]:
+                continue
+            if price_bounds[1] - bounds[3] > _TITLE_BLOCK_GAP:
+                continue
+            overlap = min(bounds[2], price_bounds[2]) - max(bounds[0], price_bounds[0])
+            if overlap <= 0:
+                continue
+            candidates.append((bounds, index, line))
+        if not candidates:
+            fallback = self._nearest_title(lines, price_index)
+            return [fallback] if fallback else []
+        candidates.sort(key=lambda item: (item[0][1], item[1]))
+        block = [candidates[-1]]
+        for previous in reversed(candidates[:-1]):
+            if block[0][0][1] - previous[0][3] <= _TITLE_LINE_GAP:
+                block.insert(0, previous)
+            else:
+                break
+        return [item[2] for item in block]
+
+    @staticmethod
+    def _ocr_ref(line: TextLineLike) -> str | None:
+        bounds = line.bounds
+        if not bounds or len(bounds) != 4:
+            return None
+        x = (int(bounds[0]) + int(bounds[2])) // 2
+        y = (int(bounds[1]) + int(bounds[3])) // 2
+        return f"ocr:{x},{y}"
+
     def _nearest_sales(
         self, lines: list[TextLineLike], price_index: int
     ) -> TextLineLike | None:
@@ -334,22 +402,21 @@ class ProductParser:
 
     def extract_first_price(self, tree: UiTree) -> float | None:
         node = self._pick_detail_price(tree)
-        return extract_price(node.text, self.profile.price_regex) if node else None
+        return extract_price(self._node_text(node), self.profile.price_regex) if node else None
 
     def extract_shipping(self, tree: UiTree) -> float | None:
         return self._shipping_from(tree.iter_nodes())
 
     def _shipping_from(self, nodes: Iterable[UiNode]) -> float | None:
         """从可见文字提取运费：明确包邮为 0，明确金额取数值，其余保持 None。"""
-        items = list(nodes)
-        for node in items:
-            text = node.text.strip()
+        texts = [self._node_text(node) for node in nodes]
+        for text in texts:
             if not text or "不包邮" in text:
                 continue
             if "包邮" in text and "满" not in text:
                 return 0.0
-        for node in items:
-            match = _SHIPPING_FEE_RE.search(node.text or "")
+        for text in texts:
+            match = _SHIPPING_FEE_RE.search(text)
             if not match:
                 continue
             try:
@@ -357,6 +424,24 @@ class ProductParser:
             except ValueError:
                 continue
         return None
+
+    @staticmethod
+    def _node_text(node: UiNode | None) -> str:
+        """淘宝等页面把长文本放在 contentDescription，需与 text 同时读取。"""
+        if node is None:
+            return ""
+        return (node.text or node.description or "").strip()
+
+    def _price_after_markers(self, text: str) -> float | None:
+        match = re.search(
+            r"(?:优惠前|原价|划线价)[^\d¥￥]{0,4}[¥￥]?\s*(\d+(?:\.\d{1,2})?)", text
+        )
+        if match:
+            try:
+                return round(float(match.group(1)), 2)
+            except ValueError:
+                return None
+        return extract_price(text, self.profile.price_regex) if text else None
 
     # ---------- 内部工具 ----------
     def _find_card(self, tree: UiTree, price_node: UiNode) -> UiNode:
@@ -395,6 +480,10 @@ class ProductParser:
         if re.match(r"^[¥￥]", text) or re.search(r"\d+(?:\.\d+)?\s*元$", text):
             return False
         if re.search(self.profile.sales_regex, text):
+            return False
+        if re.search(r"\d+\s*[-~至]?\s*\d*\s*元", text):
+            return False
+        if any(separator in text for separator in _SPEC_SEPARATORS):
             return False
         return not any(keyword in text for keyword in _TITLE_EXCLUDE)
 
@@ -436,29 +525,43 @@ class ProductParser:
 
     def _pick_detail_title(self, tree: UiTree) -> UiNode | None:
         for node in tree.iter_nodes():
-            if node.text and _matches_any(node.resource_id, self.profile.title_resource_ids):
-                return node
-        titles = [node for node in tree.iter_nodes() if self._is_title(node.text)]
-        titles.sort(key=lambda node: (node.bounds.top, node.bounds.left))
-        return titles[0] if titles else None
+            if _matches_any(node.resource_id, self.profile.title_resource_ids):
+                if self._node_text(node):
+                    return node
+        titles: list[tuple[int, int, UiNode]] = []
+        for node in tree.iter_nodes():
+            value = self._node_text(node)
+            if not value or not self._is_title(value):
+                continue
+            if any(keyword in value for keyword in _DETAIL_TITLE_EXCLUDE):
+                continue
+            if re.search(r"[¥￥]\s*\d", value):
+                continue
+            titles.append((len(value), -node.bounds.top, node))
+        if not titles:
+            return None
+        titles.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return titles[0][2]
 
     def _pick_detail_price(self, tree: UiTree) -> UiNode | None:
         for node in tree.iter_nodes():
-            if node.text and _matches_any(node.resource_id, self.profile.price_resource_ids):
-                return node
-        for node in tree.iter_nodes():
-            if node.text and "原价" not in node.text and "划线价" not in node.text:
-                if extract_price(node.text, self.profile.price_regex) is not None:
+            if _matches_any(node.resource_id, self.profile.price_resource_ids):
+                if extract_price(self._node_text(node), self.profile.price_regex) is not None:
                     return node
+        for node in tree.iter_nodes():
+            value = self._node_text(node)
+            if not value or "原价" in value or "划线价" in value:
+                continue
+            if extract_price(value, self.profile.price_regex) is not None:
+                return node
         return None
 
     def _find_original_price(self, tree: UiTree) -> UiNode | None:
         for node in tree.iter_nodes():
-            if node.text and _matches_any(
-                node.resource_id, self.profile.original_price_resource_ids
-            ):
+            if _matches_any(node.resource_id, self.profile.original_price_resource_ids):
                 return node
         for node in tree.iter_nodes():
-            if node.text and ("原价" in node.text or "划线价" in node.text):
+            value = self._node_text(node)
+            if "原价" in value or "划线价" in value or "优惠前" in value:
                 return node
         return None

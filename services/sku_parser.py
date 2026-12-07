@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from core.ui_tree import UiNode, UiTree
 from models.sku import SKU
-from services.product_parser import PlatformProfile
+from services.product_parser import PlatformProfile, TextLineLike, extract_price
 
 _ACTION_KEYWORDS = (
     "加入购物车",
@@ -57,6 +58,104 @@ class SkuParser:
             ],
             notes,
         )
+
+    def parse_text_lines(
+        self, lines: list[TextLineLike], price: float | None = None
+    ) -> tuple[list[SKU], list[str]]:
+        """从 OCR 文本行解析规格面板：标题行与右侧价格行按垂直重叠配对。"""
+        items = [line for line in lines if line.text and line.text.strip()]
+        header = next((line for line in items if "分类" in line.text), None)
+        label = "规格"
+        header_top: int | None = None
+        if header is not None:
+            label = re.sub(r"[（(].*?[)）]", "", header.text).strip().rstrip("：:") or "规格"
+            header_bounds = self._bounds(header)
+            if header_bounds is not None:
+                header_top = header_bounds[3]
+
+        options: list[tuple[str, float]] = []
+        seen: set[tuple[str, float]] = set()
+        for line in items:
+            bounds = self._bounds(line)
+            if header_top is not None and bounds is not None and bounds[1] < header_top:
+                continue
+            option_price = extract_price(line.text)
+            if option_price is None:
+                continue
+            prefix = re.split(r"[¥￥]", line.text, maxsplit=1)[0].strip()
+            if (
+                len(prefix) >= 4
+                and not any(keyword in prefix for keyword in _ACTION_KEYWORDS)
+                and not re.fullmatch(r"[\d\s.]+", prefix)
+            ):
+                title = prefix
+            else:
+                title = self._option_title(items, line, min_top=header_top)
+            if title is None:
+                continue
+            key = (title, option_price)
+            if key in seen:
+                continue
+            seen.add(key)
+            options.append(key)
+        if not options:
+            return [], ["未从 OCR 文本识别到规格选项"]
+
+        skus = [
+            SKU(
+                sku_id="sku_"
+                + hashlib.sha1(
+                    json.dumps(
+                        {label: title}, ensure_ascii=False, sort_keys=True
+                    ).encode("utf-8")
+                ).hexdigest()[:8],
+                attributes={label: title},
+                price=option_price,
+                available=True,
+                selected=price is not None and abs(option_price - price) < 0.01,
+                price_verified=True,
+            )
+            for title, option_price in options
+        ]
+        return skus, [f"OCR 识别 {len(skus)} 个规格选项"]
+
+    def _option_title(
+        self,
+        lines: list[TextLineLike],
+        price_line: TextLineLike,
+        min_top: int | None = None,
+    ) -> str | None:
+        price_bounds = self._bounds(price_line)
+        if price_bounds is None:
+            return None
+        best: tuple[int, str] | None = None
+        for line in lines:
+            if line is price_line or extract_price(line.text) is not None:
+                continue
+            text = line.text.strip()
+            if len(text) < 4 or any(keyword in text for keyword in _ACTION_KEYWORDS):
+                continue
+            bounds = self._bounds(line)
+            if bounds is None:
+                continue
+            if min_top is not None and bounds[1] < min_top:
+                continue
+            overlap = min(bounds[3], price_bounds[3]) - max(bounds[1], price_bounds[1])
+            if overlap <= 0:
+                continue
+            if bounds[2] > price_bounds[0] + 10:
+                continue
+            gap = price_bounds[0] - bounds[2]
+            if best is None or gap < best[0]:
+                best = (gap, text)
+        return best[1] if best else None
+
+    @staticmethod
+    def _bounds(line: TextLineLike) -> tuple[int, int, int, int] | None:
+        bounds = line.bounds
+        if bounds and len(bounds) == 4:
+            return (int(bounds[0]), int(bounds[1]), int(bounds[2]), int(bounds[3]))
+        return None
 
     def _find_groups(self, tree: UiTree) -> list[tuple[UiNode, list[UiNode]]]:
         groups: list[tuple[UiNode, list[UiNode]]] = []

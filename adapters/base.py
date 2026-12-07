@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 import time
 from collections.abc import Callable
 
@@ -53,10 +55,31 @@ class BaseShoppingAdapter:
             tree = self.device.get_ui_tree(refresh=False)
             self.device.click_node(node_id, page_version=tree.page_version)
 
-        input_node = self.device.wait_for(
-            (self.profile.search_input, *self.profile.search_entry), timeout=8
-        )
-        if input_node is not None and not self.profile.search_input.matches(input_node):
+        # 部分平台需要先切换到商城等入口页，再进行搜索
+        for step in self.profile.search_steps:
+            step_node = self.device.wait_for(step, timeout=3)
+            if step_node is not None:
+                click_current(step_node.short_id)
+                self._sleep(0.9)
+
+        input_node = None
+        for attempt in range(4):
+            input_node = self.device.wait_for(
+                (self.profile.search_input, *self.profile.search_entry), timeout=2.5
+            )
+            if input_node is not None:
+                break
+            if attempt < 2:
+                # 结果页滚动后顶部搜索栏会收起，先回到页面顶部
+                self.device.scroll("down")
+                self._sleep(0.6)
+            else:
+                # 上一次任务可能停在详情页，退回首页后重试
+                self.device.back()
+                self._sleep(0.8)
+        if input_node is None:
+            raise DeviceError(f"{self.platform}: search input not found")
+        if not self.profile.search_input.matches(input_node):
             click_current(input_node.short_id)
             input_node = self.device.wait_for(self.profile.search_input, timeout=8)
         if input_node is None:
@@ -96,7 +119,14 @@ class BaseShoppingAdapter:
     def open_product(self, product_ref: str | None) -> bool:
         if not product_ref:
             raise DeviceError(f"{self.platform}: product ref missing, cannot open product")
-        self.device.click_node(product_ref)
+        if product_ref.startswith("ocr:"):
+            try:
+                x_text, y_text = product_ref[4:].split(",", 1)
+                self.device.click_point(int(x_text), int(y_text))
+            except ValueError as exc:
+                raise DeviceError(f"{self.platform}: invalid ocr ref {product_ref}") from exc
+        else:
+            self.device.click_node(product_ref)
         self._sleep(0.8)
         return True
 
@@ -106,13 +136,38 @@ class BaseShoppingAdapter:
         return self.parser.parse_detail(tree)
 
     def get_skus(self) -> list[SKU]:
+        opened = self._open_sku_panel()
         tree = self.device.get_ui_tree(refresh=True)
         self._assert_no_manual(tree)
         price = self.parser.extract_first_price(tree)
         skus, notes = self.sku_parser.parse(tree, price=price)
+        if not skus and self.perception is not None:
+            lines, error = self.perception.ocr.extract(self.device.screenshot())
+            if error is None:
+                skus, ocr_notes = self.sku_parser.parse_text_lines(lines, price=price)
+                notes.extend(ocr_notes)
         for note in notes:
             logger.debug("%s: %s", self.platform, note)
+        if opened:
+            self.device.back()
+            self._sleep(0.8)
         return skus
+
+    def _open_sku_panel(self) -> bool:
+        """规格面板常为自绘弹层，先点开入口，内容再按控件树或 OCR 读取。"""
+        if self.profile.sku_entry is None:
+            return False
+        for _ in range(2):
+            node = self.device.wait_for(self.profile.sku_entry, timeout=2)
+            if node is None:
+                return False
+            self.device.click_node(node.short_id)
+            self._sleep(1.2)
+            # 面板打开后入口控件会消失，以此确认点击生效
+            if self.device.get_ui_tree(refresh=True).find(self.profile.sku_entry) is None:
+                return True
+            self._sleep(0.6)
+        return False
 
     def get_actual_price(self, sku: SKU, shipping: float | None = None) -> PriceResult:
         promotion = sku.promotion
@@ -129,15 +184,62 @@ class BaseShoppingAdapter:
     def get_product_link(self) -> str | None:
         tree = self.device.get_ui_tree(refresh=True)
         self._assert_no_manual(tree)
-        return self.parser.find_product_url(tree)
+        url = self.parser.find_product_url(tree)
+        if url or self.perception is None or self.profile.share_button is None:
+            return url
+        for _ in range(2):
+            share = self.device.wait_for(self.profile.share_button, timeout=3)
+            if share is None:
+                return None
+            self.device.click_node(share.short_id)
+            self._sleep(1.2)
+            try:
+                lines, error = self.perception.ocr.extract(self.device.screenshot())
+                if error is not None:
+                    logger.debug("%s: link OCR unavailable: %s", self.platform, error)
+                    return None
+                target = next(
+                    (line for line in lines if self.profile.copy_link_text in line.text), None
+                )
+                if target is None or not target.bounds or len(target.bounds) != 4:
+                    continue
+                x = (int(target.bounds[0]) + int(target.bounds[2])) // 2
+                y = (int(target.bounds[1]) + int(target.bounds[3])) // 2
+                previous = self.device.clipboard_text()
+                self.device.click_point(x, y)
+                for _ in range(5):
+                    self._sleep(0.4)
+                    value = self.device.clipboard_text()
+                    if not value or value == previous:
+                        continue
+                    match = re.search(r"https?://\S+", value)
+                    if match:
+                        return match.group(0).rstrip("，。；;、")
+                return None
+            finally:
+                self.device.back()
+                self._sleep(0.8)
+        return None
 
     def scroll_next(self) -> bool:
         # 复用上一次读取的控件树作为翻页前快照，减少一次 uiautomator dump
         before = self.device.get_ui_tree(refresh=False).fingerprint
+        before_shot = self._screenshot_digest() if self.perception is not None else None
         self.device.scroll("up")
         self._sleep(0.8)
         after = self.device.get_ui_tree(refresh=True)
-        return before != after.fingerprint
+        if before != after.fingerprint:
+            return True
+        if before_shot is not None:
+            digest = self._screenshot_digest()
+            return digest is not None and digest != before_shot
+        return False
+
+    def _screenshot_digest(self) -> str | None:
+        try:
+            return hashlib.md5(self.device.screenshot()).hexdigest()
+        except Exception:  # noqa: BLE001 - 截图失败时退回控件树指纹
+            return None
 
     def back_to_list(self) -> None:
         self.device.back()

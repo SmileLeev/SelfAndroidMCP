@@ -35,6 +35,15 @@ def test_duplicate_by_title_fingerprint_and_specs() -> None:
     assert dedup.add(_product(title="A4 打印纸 80g", specifications={"数量": 500})) is None
 
 
+def test_duplicate_by_title_variant_with_same_price() -> None:
+    dedup = Deduplicator()
+    full = _product(title="晨光A4打印纸单包a4纸整箱500张复印纸", display_price=9.6)
+    fragment = _product(title="包a4纸整箱500张复印纸", display_price=9.6)
+    assert dedup.add(full) is None
+    assert dedup.add(fragment) == "duplicate_title_variant"
+    assert dedup.add(_product(title="整箱500张复印纸", display_price=12.6)) is None
+
+
 def test_disabled_deduplicator_accepts_everything() -> None:
     dedup = Deduplicator(enabled=False)
     assert dedup.add(_product(product_id="1")) is None

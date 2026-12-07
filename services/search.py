@@ -231,6 +231,8 @@ class SearchService:
             stat.status = "completed"
             stat.collected = len(products)
             stat.excluded = len(excluded)
+            stat.pages = collection.pages_scanned
+            stat.duplicates = collection.duplicates
             save(TaskStatus.COMPLETED)
             return products, excluded, stat
 
@@ -341,6 +343,12 @@ class SearchService:
                 sku_price=product.display_price,
                 shipping=product.shipping,
             )
+
+        if not product.product_url:
+            try:
+                product.product_url = adapter.get_product_link()
+            except Exception as exc:  # noqa: BLE001 - 分享链接失败不影响核价
+                logger.debug("link extraction failed for %s: %s", product.title, exc)
 
         product.actual_price = price.final_price
         product.price_verified = price.verified
