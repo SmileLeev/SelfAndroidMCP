@@ -41,7 +41,10 @@ class RetryPolicy(BaseModel):
 
 def classify_error(error: Exception) -> ErrorKind:
     message = str(error).lower()
-    if any(hint in message for hint in ("验证码", "captcha", "安全验证", "滑动验证")):
+    if any(
+        hint in message
+        for hint in ("验证码", "captcha", "安全验证", "滑动验证", "人工接管", "manual")
+    ):
         return ErrorKind.MANUAL_REQUIRED
     if "adb" in message or "device offline" in message or "no devices" in message:
         return ErrorKind.ADB_DISCONNECT
