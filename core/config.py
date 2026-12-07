@@ -28,6 +28,7 @@ class SearchConfig(BaseModel):
 
 class LoggingConfig(BaseModel):
     level: str = "INFO"
+    file: str | None = "logs/shopping.log"
 
 
 class PlatformConfig(BaseModel):
