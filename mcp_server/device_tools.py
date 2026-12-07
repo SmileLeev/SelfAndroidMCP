@@ -11,11 +11,13 @@ def build_controller(
     driver: str = "adb",
     serial: str | None = None,
     reconnect_attempts: int = 1,
+    read_only: bool = True,
 ) -> DeviceController:
     if driver == "uiautomator2":
-        return DeviceController(Uiautomator2Driver(serial=serial))
+        return DeviceController(Uiautomator2Driver(serial=serial), read_only=read_only)
     return DeviceController(
-        AdbDriver(serial=serial, reconnect_attempts=reconnect_attempts)
+        AdbDriver(serial=serial, reconnect_attempts=reconnect_attempts),
+        read_only=read_only,
     )
 
 

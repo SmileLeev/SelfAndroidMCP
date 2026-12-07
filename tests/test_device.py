@@ -18,6 +18,16 @@ def make_controller(xml: str) -> tuple[DeviceController, FakeDriver]:
     return DeviceController(driver, sleep=lambda _: None), driver
 
 
+FORBIDDEN_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+    <node index="0" class="android.widget.FrameLayout" package="com.taobao.taobao"
+          clickable="false" bounds="[0,0][1080,2400]">
+        <node index="0" text="加入购物车" class="android.widget.Button"
+              clickable="true" bounds="[100,2000][500,2100]" />
+    </node>
+</hierarchy>"""
+
+
 def test_screen_size_and_scroll_direction() -> None:
     controller, driver = make_controller(load_fixture("taobao_list.xml"))
 
@@ -42,6 +52,24 @@ def test_click_missing_node_raises() -> None:
 
     with pytest.raises(DeviceError):
         controller.click_node("n999")
+
+
+def test_read_only_blocks_transaction_click() -> None:
+    driver = FakeDriver(FORBIDDEN_XML)
+    controller = DeviceController(driver, sleep=lambda _: None)
+    node = controller.get_ui_tree().find(Selector(text="加入购物车"))
+    assert node is not None
+
+    with pytest.raises(DeviceError, match="只读"):
+        controller.click_node(node.short_id)
+    assert driver.clicks == []
+
+    writable = DeviceController(
+        FakeDriver(FORBIDDEN_XML), read_only=False, sleep=lambda _: None
+    )
+    target = writable.get_ui_tree().find(Selector(text="加入购物车"))
+    assert target is not None
+    writable.click_node(target.short_id)
 
 
 def test_batch_execute_stops_on_error() -> None:

@@ -146,6 +146,7 @@ def build_server(config: Config | None = None) -> McpServer:
             driver=active.device.driver,
             serial=active.device.serial,
             reconnect_attempts=active.device.reconnect_attempts,
+            read_only=active.safety.read_only,
         )
 
     return McpServer(build_tools(active, controller_factory))
