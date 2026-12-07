@@ -15,6 +15,7 @@ description: 通过 ADB 操作 Android 电商 App，按结构化控件树检索�
 2. 需要分步控制时，按顺序调用设备级工具：`launchApp` → `getUiTree` → `click` → `input` → `scroll` → `getUiTree`。
 3. 候选商品需要核价时调用 `getProductDetail`、`getProductSkus`、`verifyPrice`。
 4. 多平台结果汇总使用 `compareProducts`。
+5. 任务中断后使用 `resumeSearch(taskId)` 从上次页码继续采集。
 
 ## 输出约定
 

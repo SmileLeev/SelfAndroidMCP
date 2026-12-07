@@ -3,8 +3,12 @@ from __future__ import annotations
 import io
 import json
 
-from core.config import Config
+import pytest
+
+from core.config import Config, SearchConfig
 from mcp_server.server import McpServer, build_server
+from mcp_server.shopping_tools import tool_specs
+from models.result import SearchResult
 
 
 def _tools() -> list[dict]:
@@ -121,4 +125,63 @@ def test_default_server_registers_all_tools() -> None:
         "searchProducts",
         "compareProducts",
     } <= names
-    assert len(names) == 17
+    assert len(names) == 18
+
+
+def test_resume_search_tool_delegates_to_service() -> None:
+    class FakeService:
+        def __init__(self) -> None:
+            self.resumed: list[str] = []
+
+        def resume(self, task_id: str) -> SearchResult:
+            self.resumed.append(task_id)
+            return SearchResult(keyword="A4打印纸", platforms=["taobao"])
+
+    service = FakeService()
+    specs = {spec["name"]: spec for spec in tool_specs(lambda: service, lambda: None)}
+
+    result = specs["resumeSearch"]["handler"]({"taskId": "task-1"})
+
+    assert service.resumed == ["task-1"]
+    assert result["keyword"] == "A4打印纸"
+
+    with pytest.raises(ValueError):
+        specs["resumeSearch"]["handler"]({})
+
+
+def test_search_tool_applies_config_defaults_and_options() -> None:
+    class FakeService:
+        def __init__(self) -> None:
+            self.params = []
+
+        def search(self, params):
+            self.params.append(params)
+            return SearchResult(keyword=params.keyword, platforms=params.platforms)
+
+    service = FakeService()
+    specs = {
+        spec["name"]: spec
+        for spec in tool_specs(
+            lambda: service,
+            lambda: None,
+            SearchConfig(limit=7, verify_sku=False, verify_limit=3),
+        )
+    }
+
+    specs["searchProducts"]["handler"]({"platforms": ["taobao"], "keyword": "A4纸"})
+    first = service.params[0]
+    assert first.limit == 7
+    assert first.verify_sku is False
+    assert first.verify_limit == 3
+
+    specs["searchProducts"]["handler"](
+        {
+            "platforms": ["taobao"],
+            "keyword": "A4纸",
+            "options": {"limit": 2, "verify_sku": True},
+        }
+    )
+    second = service.params[1]
+    assert second.limit == 2
+    assert second.verify_sku is True
+    assert second.verify_limit == 3

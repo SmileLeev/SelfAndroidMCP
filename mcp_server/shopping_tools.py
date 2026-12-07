@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 from adapters import build_adapter
 from adapters.base import BaseShoppingAdapter
-from core.config import Config
+from core.config import Config, SearchConfig
 from core.device import DeviceController
 from models.product import Product
 from models.result import SearchParams
@@ -46,29 +46,53 @@ def _lazy_service(factory: Callable[[], SearchService]) -> Callable[[], SearchSe
 def tool_specs(
     service_factory: Callable[[], SearchService],
     controller_factory: Callable[[], DeviceController],
+    search_config: SearchConfig | None = None,
 ) -> list[dict]:
     """业务级 MCP 工具，对应 README 9.2。"""
     get_service = _lazy_service(service_factory)
 
-    def search_products(arguments: dict) -> dict:
+    def _search_params(arguments: dict) -> SearchParams:
+        provided = set(arguments)
+        options = arguments.get("options")
+        if isinstance(options, dict):
+            provided.update(options)
         params = SearchParams.model_validate(arguments)
-        return get_service().search(params).model_dump(mode="json")
+        if search_config is None:
+            return params
+        updates = {}
+        if "limit" not in provided:
+            updates["limit"] = search_config.limit
+        if "verify_sku" not in provided:
+            updates["verify_sku"] = search_config.verify_sku
+        if "verify_limit" not in provided:
+            updates["verify_limit"] = search_config.verify_limit
+        return params.model_copy(update=updates)
+
+    def search_products(arguments: dict) -> dict:
+        return get_service().search(_search_params(arguments)).model_dump(mode="json")
 
     def collect_products(arguments: dict) -> dict:
         platform = arguments.get("platform")
         keyword = arguments.get("keyword")
         if not platform or not keyword:
             raise ValueError("platform and keyword are required")
+        default_limit = search_config.limit if search_config is not None else 50
         params = SearchParams(
             platforms=[platform],
             keyword=keyword,
             filters=arguments.get("filters") or {},
-            limit=int(arguments.get("limit", 50)),
+            limit=int(arguments.get("limit", default_limit)),
             verify_sku=False,
             sort_by=None,
         )
         result = get_service().search(params)
         return {"products": [product.model_dump(mode="json") for product in result.products]}
+
+    def resume_search(arguments: dict) -> dict:
+        task_id = arguments.get("taskId")
+        if not task_id:
+            raise ValueError("taskId is required")
+        return get_service().resume(str(task_id)).model_dump(mode="json")
 
     def _adapter(platform: str) -> BaseShoppingAdapter:
         service = get_service()
@@ -146,6 +170,18 @@ def tool_specs(
             "handler": collect_products,
         },
         {
+            "name": "resumeSearch",
+            "description": "按任务 ID 从上次保存的页码继续采集，已采集商品自动跳过",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "taskId": {"type": "string"},
+                },
+                "required": ["taskId"],
+            },
+            "handler": resume_search,
+        },
+        {
             "name": "getProductDetail",
             "description": "读取指定商品的详情数据",
             "inputSchema": {
@@ -219,4 +255,6 @@ def build_tools(
 
     return device_tools.tool_specs(
         shared_controller, allowed_packages=config.safety.allowed_packages
-    ) + tool_specs(service_factory, shared_controller)
+    ) + tool_specs(
+        service_factory, shared_controller, search_config=config.search
+    )
