@@ -16,6 +16,7 @@ from services.product_parser import ProductParser
 logger = logging.getLogger(__name__)
 
 MANUAL_KEYWORDS = ("验证码", "安全验证", "滑动验证", "人机验证")
+EMPTY_RESULT_KEYWORDS = ("没有找到", "暂无相关", "无搜索结果", "未找到相关", "换个关键词")
 
 VISION_PROMPT = (
     "识别界面中的商品标题、价格和销量，每行一个字段；"
@@ -130,6 +131,15 @@ class PerceptionPipeline:
             return None
         reasons.extend(notes)
         if not products:
+            if self._is_empty_result(tree):
+                reasons.append("L1 控件树确认页面无搜索结果")
+                return PipelineResult(
+                    level=PerceptionLevel.ACCESSIBILITY,
+                    data_source="accessibility",
+                    confidence=0.5,
+                    products=[],
+                    reasons=reasons,
+                )
             reasons.append("L1 控件树未解析到商品")
             return None
         return PipelineResult(
@@ -233,6 +243,14 @@ class PerceptionPipeline:
         except Exception as exc:  # noqa: BLE001 - 截图失败时继续尝试其他层级
             reasons.append(f"截图获取失败: {exc}")
             return None
+
+    @staticmethod
+    def _is_empty_result(tree: UiTree) -> bool:
+        for node in tree.iter_nodes():
+            content = f"{node.text} {node.description}"
+            if any(keyword in content for keyword in EMPTY_RESULT_KEYWORDS):
+                return True
+        return False
 
     @staticmethod
     def _manual_hint(tree: UiTree) -> str | None:

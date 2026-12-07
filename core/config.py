@@ -35,6 +35,11 @@ class PlatformConfig(BaseModel):
     )
 
 
+class PerceptionConfig(BaseModel):
+    enabled: bool = False
+    ocr_lang: str = "ch"
+
+
 class SafetyConfig(BaseModel):
     read_only: bool = True
     min_action_interval: float = Field(default=0.2, ge=0.0)
@@ -57,6 +62,7 @@ class Config(BaseModel):
     search: SearchConfig = Field(default_factory=SearchConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     platforms: PlatformConfig = Field(default_factory=PlatformConfig)
+    perception: PerceptionConfig = Field(default_factory=PerceptionConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
 
 

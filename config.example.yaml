@@ -27,6 +27,11 @@ platforms:
     - douyin
     - "1688"
 
+perception:
+  # 启用后列表页按 README 5.1 逐级降级；L2 OCR 需安装 paddleocr
+  enabled: false
+  ocr_lang: ch
+
 safety:
   # 只读商品检索模式，禁止加购、下单、支付及账号操作
   read_only: true
