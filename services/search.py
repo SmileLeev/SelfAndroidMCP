@@ -165,6 +165,8 @@ class SearchService:
             machine.transition(TaskStatus.LAUNCHING)
             save(TaskStatus.LAUNCHING)
             self._throttle()
+            if adapter.device.is_screen_on() is False:
+                raise RuntimeError("设备锁屏，任务已暂停，解锁后调用 resumeSearch 继续")
             adapter.launch()
             self._assert_no_manual(adapter)
 
@@ -237,7 +239,11 @@ class SearchService:
             logger.warning("%s search failed (%s): %s", adapter.platform, kind.value, exc)
             self._enter_recovery(machine, adapter, kind)
             stat.status = (
-                "manual_required" if machine.status is TaskStatus.MANUAL_REQUIRED else "failed"
+                "manual_required"
+                if machine.status is TaskStatus.MANUAL_REQUIRED
+                else "paused"
+                if machine.status is TaskStatus.PAUSED
+                else "failed"
             )
             stat.error = str(exc)
             stat.excluded = len(excluded) + 1
@@ -380,6 +386,8 @@ class SearchService:
         target = (
             TaskStatus.MANUAL_REQUIRED
             if kind is ErrorKind.MANUAL_REQUIRED
+            else TaskStatus.PAUSED
+            if kind is ErrorKind.DEVICE_LOCKED
             else TaskStatus.FAILED
         )
         try:

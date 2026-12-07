@@ -167,3 +167,17 @@ class AdbClient:
             return None
         width, height = matches[-1]
         return int(width), int(height)
+
+    def is_screen_on(self) -> bool | None:
+        """通过 dumpsys power 判断亮屏状态，用于锁屏暂停；无法判断返回 None。"""
+        try:
+            output = self.shell("dumpsys", "power")
+        except AdbError:
+            return None
+        for line in output.splitlines():
+            if "mWakefulness=" in line:
+                state = line.split("mWakefulness=", 1)[1].split()[0]
+                return state in ("Awake", "ON")
+            if "Display Power: state=" in line:
+                return "state=ON" in line
+        return None

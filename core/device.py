@@ -49,6 +49,10 @@ class DeviceDriver(ABC):
     def get_screen_size(self) -> tuple[int, int] | None:
         return None
 
+    def is_screen_on(self) -> bool | None:
+        """返回屏幕状态；驱动不支持时返回 None，由上层决定是否继续。"""
+        return None
+
 
 class AdbDriver(DeviceDriver):
     def __init__(
@@ -92,6 +96,9 @@ class AdbDriver(DeviceDriver):
 
     def get_screen_size(self) -> tuple[int, int] | None:
         return self.client.get_screen_size()
+
+    def is_screen_on(self) -> bool | None:
+        return self.client.is_screen_on()
 
 
 class Uiautomator2Driver(DeviceDriver):
@@ -142,6 +149,14 @@ class Uiautomator2Driver(DeviceDriver):
             return int(width), int(height)
         return None
 
+    def is_screen_on(self) -> bool | None:
+        try:
+            info = self._device.info or {}
+        except Exception:  # noqa: BLE001 - 状态读取失败不阻断主流程
+            return None
+        value = info.get("screenOn")
+        return bool(value) if value is not None else None
+
 
 class DeviceController:
     """统一设备操作层：控件树缓存、版本管理、节点点击与批量执行。"""
@@ -165,6 +180,12 @@ class DeviceController:
     @property
     def screen_size(self) -> tuple[int, int] | None:
         return self._screen_size
+
+    def is_screen_on(self) -> bool | None:
+        try:
+            return self.driver.is_screen_on()
+        except Exception:  # noqa: BLE001 - 屏幕状态仅用于暂停判断
+            return None
 
     def refresh_tree(self) -> UiTree:
         try:
