@@ -188,8 +188,15 @@ class DeviceController:
     def invalidate(self) -> None:
         self._tree = None
 
-    def click_node(self, node_id: str) -> None:
-        tree = self.get_ui_tree()
+    def click_node(self, node_id: str, page_version: int | None = None) -> None:
+        if page_version is None:
+            tree = self.get_ui_tree()
+        else:
+            tree = self.get_ui_tree(refresh=False)
+            if tree.page_version != page_version:
+                raise DeviceError(
+                    f"stale node reference: version {page_version} != {tree.page_version}"
+                )
         node = tree.get(node_id)
         if node is None:
             raise DeviceError(f"node {node_id} not found or stale, please refresh ui tree")
