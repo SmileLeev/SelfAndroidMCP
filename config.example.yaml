@@ -3,6 +3,8 @@ device:
   driver: adb
   # 多设备时指定序列号，单设备可留空
   serial: null
+  # ADB 断开后的有限重连次数
+  reconnect_attempts: 1
 
 storage:
   database: data/shopping.db

@@ -7,10 +7,16 @@ from core.device import AdbDriver, DeviceController, DeviceError, Uiautomator2Dr
 from core.selector import Selector
 
 
-def build_controller(driver: str = "adb", serial: str | None = None) -> DeviceController:
+def build_controller(
+    driver: str = "adb",
+    serial: str | None = None,
+    reconnect_attempts: int = 1,
+) -> DeviceController:
     if driver == "uiautomator2":
         return DeviceController(Uiautomator2Driver(serial=serial))
-    return DeviceController(AdbDriver(serial=serial))
+    return DeviceController(
+        AdbDriver(serial=serial, reconnect_attempts=reconnect_attempts)
+    )
 
 
 def _lazy_controller(factory: Callable[[], DeviceController]) -> Callable[[], DeviceController]:

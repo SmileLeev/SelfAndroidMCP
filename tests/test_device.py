@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import io
+from types import SimpleNamespace
 
 import pytest
 
 from core.action import Action, ActionType
+from core.adb import AdbClient, AdbError
 from core.device import DeviceController, DeviceError
 from core.selector import Selector
 from mcp_server.device_tools import tool_specs
@@ -116,3 +118,53 @@ def test_screenshot_tool_accepts_region() -> None:
 
     with pytest.raises(DeviceError):
         specs["screenshot"]["handler"]({"region": {"x": 0, "y": 0, "width": 0, "height": 1}})
+
+
+class _FlakyAdbClient(AdbClient):
+    def __init__(
+        self, stderr: bytes = b"error: device offline", reconnect_ok: bool = True
+    ) -> None:
+        super().__init__()
+        self.stderr = stderr
+        self.reconnect_ok = reconnect_ok
+        self.executions = 0
+        self.reconnects = 0
+
+    def _execute(self, command, timeout):
+        self.executions += 1
+        failed = self.executions == 1
+        return SimpleNamespace(
+            returncode=1 if failed else 0,
+            stdout=b"ok",
+            stderr=self.stderr if failed else b"",
+        )
+
+    def reconnect(self) -> bool:
+        self.reconnects += 1
+        return self.reconnect_ok
+
+
+def test_adb_reconnects_once_after_disconnect() -> None:
+    client = _FlakyAdbClient()
+
+    assert client.shell("wm", "size") == "ok"
+    assert client.executions == 2
+    assert client.reconnects == 1
+
+
+def test_adb_raises_when_reconnect_fails() -> None:
+    client = _FlakyAdbClient(reconnect_ok=False)
+
+    with pytest.raises(AdbError):
+        client.shell("wm", "size")
+    assert client.executions == 1
+    assert client.reconnects == 1
+
+
+def test_adb_does_not_reconnect_for_other_errors() -> None:
+    client = _FlakyAdbClient(stderr=b"permission denied")
+
+    with pytest.raises(AdbError):
+        client.shell("wm", "size")
+    assert client.executions == 1
+    assert client.reconnects == 0

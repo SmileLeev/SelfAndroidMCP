@@ -142,7 +142,11 @@ def build_server(config: Config | None = None) -> McpServer:
     active = config or load_config()
 
     def controller_factory():
-        return build_controller(driver=active.device.driver, serial=active.device.serial)
+        return build_controller(
+            driver=active.device.driver,
+            serial=active.device.serial,
+            reconnect_attempts=active.device.reconnect_attempts,
+        )
 
     return McpServer(build_tools(active, controller_factory))
 

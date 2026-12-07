@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 class DeviceConfig(BaseModel):
     driver: str = "adb"
     serial: str | None = None
+    reconnect_attempts: int = Field(default=1, ge=0, le=5)
 
 
 class StorageConfig(BaseModel):
