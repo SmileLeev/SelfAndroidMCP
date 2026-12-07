@@ -82,3 +82,26 @@ def test_detects_manual_verification_page() -> None:
         adapter.get_product_list()
     with pytest.raises(DeviceError, match="人工接管"):
         adapter.get_product_detail()
+
+
+class CountingDriver(FakeDriver):
+    def __init__(self, xml: str) -> None:
+        super().__init__(xml)
+        self.dumps = 0
+
+    def dump_hierarchy(self) -> str:
+        self.dumps += 1
+        return super().dump_hierarchy()
+
+
+def test_scroll_next_reuses_cached_tree() -> None:
+    driver = CountingDriver(load_fixture("taobao_list.xml"))
+    adapter = TaobaoAdapter(
+        DeviceController(driver), sleep=lambda _: None
+    )
+
+    adapter.get_product_list()
+    assert driver.dumps == 1
+
+    assert adapter.scroll_next() is False
+    assert driver.dumps == 2

@@ -125,7 +125,8 @@ class BaseShoppingAdapter:
         return self.parser.find_product_url(tree)
 
     def scroll_next(self) -> bool:
-        before = self.device.get_ui_tree(refresh=True).fingerprint
+        # 复用上一次读取的控件树作为翻页前快照，减少一次 uiautomator dump
+        before = self.device.get_ui_tree(refresh=False).fingerprint
         self.device.scroll("up")
         self._sleep(0.8)
         after = self.device.get_ui_tree(refresh=True)
