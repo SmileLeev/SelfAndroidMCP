@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from models.product import Product
+
+
+class PriceResult(BaseModel):
+    """价格验证结果，无法确认的字段保持 None 并记录原因。"""
+
+    display_price: float | None = None
+    sku_price: float | None = None
+    coupon_price: float | None = None
+    conditional_price: float | None = None
+    member_price: float | None = None
+    shipping: float | None = None
+    final_price: float | None = None
+    unit_price: float | None = None
+    verified: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class ExcludedItem(BaseModel):
+    product_ref: str | None = None
+    title: str | None = None
+    reason: str
+
+
+class PlatformStat(BaseModel):
+    platform: str
+    collected: int = 0
+    verified: int = 0
+    excluded: int = 0
+    status: str = "completed"
+    error: str | None = None
+
+
+class CompareResult(BaseModel):
+    sorted_by: str
+    products: list[Product] = Field(default_factory=list)
+    platform_counts: dict[str, int] = Field(default_factory=dict)
+    excluded: list[ExcludedItem] = Field(default_factory=list)
+
+
+class SearchParams(BaseModel):
+    platforms: list[str]
+    keyword: str
+    filters: dict[str, Any] = Field(default_factory=dict)
+    limit: int = 50
+    verify_sku: bool = True
+    verify_limit: int = 10
+    deduplicate: bool = True
+    sort_by: str | None = "unit_price"
+
+
+class SearchResult(BaseModel):
+    keyword: str
+    platforms: list[str]
+    products: list[Product] = Field(default_factory=list)
+    excluded: list[ExcludedItem] = Field(default_factory=list)
+    stats: list[PlatformStat] = Field(default_factory=list)
+    duration_ms: int = 0

@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shopping-agent"
+version = "0.1.0"
+description = "Android 电商 App 智能商品检索系统"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.7",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+device = ["uiautomator2>=2.16"]
+ocr = ["paddlepaddle", "paddleocr"]
+vision = ["opencv-python-headless>=4.8"]
+dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10"]
+
+[project.scripts]
+shopping-mcp = "mcp_server.server:main"
+
+[tool.setuptools.packages.find]
+include = [
+    "core*",
+    "perception*",
+    "adapters*",
+    "services*",
+    "models*",
+    "storage*",
+    "mcp_server*",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["UP042"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true

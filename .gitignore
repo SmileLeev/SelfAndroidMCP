@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.eggs/
+*.egg-info/
+build/
+dist/
+
+# 测试与工具缓存
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# 运行时数据
+data/*.db
+data/*.db-*
+logs/
+output/
+*.log
+
+# 本地配置与敏感信息
+.env
+config.local.yaml
+config.local.yml
+
+# 编辑器
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,40 @@
+device:
+  # adb：仅依赖 ADB，适合控件树读取；uiautomator2：支持中文输入，推荐日常使用
+  driver: adb
+  # 多设备时指定序列号，单设备可留空
+  serial: null
+
+storage:
+  database: data/shopping.db
+  cache_ttl_seconds: 300
+
+search:
+  limit: 50
+  max_pages: 10
+  page_interval: 1.0
+  verify_sku: true
+  verify_limit: 10
+
+logging:
+  level: INFO
+
+platforms:
+  enabled:
+    - taobao
+    - jd
+    - pdd
+    - xianyu
+    - douyin
+    - "1688"
+
+safety:
+  # 只读商品检索模式，禁止加购、下单、支付及账号操作
+  read_only: true
+  allowed_packages:
+    - com.taobao.taobao
+    - com.tmall.wireless
+    - com.jingdong.app.mall
+    - com.xunmeng.pinduoduo
+    - com.taobao.idlefish
+    - com.ss.android.ugc.aweme
+    - com.alibaba.wireless

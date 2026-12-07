@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+
+from core.device import DeviceController, DeviceError
+from core.selector import Selector
+from models.product import Product, ProductDetail
+from models.result import PriceResult
+from models.sku import SKU
+from services.price_calculator import calculate_actual_price
+from services.product_parser import PlatformProfile, ProductParser
+from services.sku_parser import SkuParser
+
+logger = logging.getLogger(__name__)
+
+
+class BaseShoppingAdapter:
+    """平台适配器基类：统一接口，平台子类只声明差异配置。"""
+
+    platform: str
+    profile: PlatformProfile
+
+    def __init__(
+        self,
+        device: DeviceController,
+        parser: ProductParser | None = None,
+        sku_parser: SkuParser | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if not getattr(self, "platform", "") or not hasattr(self, "profile"):
+            raise ValueError("adapter must define platform and profile")
+        self.device = device
+        self.parser = parser or ProductParser(self.profile)
+        self.sku_parser = sku_parser or SkuParser(self.profile)
+        self._sleep = sleep
+
+    # ---------- 生命周期 ----------
+    def launch(self) -> bool:
+        self.device.launch_app(self.profile.package_name)
+        self._sleep(1.0)
+        return True
+
+    def search(self, keyword: str) -> bool:
+        entry = self.device.wait_for(self.profile.search_entry, timeout=8)
+        if entry is not None and not self.profile.search_input.matches(entry):
+            self.device.click_node(entry.short_id)
+
+        input_node = self.device.wait_for(self.profile.search_input, timeout=8)
+        if input_node is None:
+            raise DeviceError(f"{self.platform}: search input not found")
+        self.device.click_node(input_node.short_id)
+        self.device.input_text(keyword)
+
+        if self.profile.search_confirm is not None:
+            confirm = self.device.wait_for(self.profile.search_confirm, timeout=5)
+            if confirm is not None and confirm.short_id != input_node.short_id:
+                self.device.click_node(confirm.short_id)
+        self._sleep(0.8)
+        return True
+
+    def apply_filters(self, filters: dict) -> None:
+        # 平台筛选控件差异较大，默认由业务层在本地完成确定性筛选
+        logger.debug("%s: filters applied locally: %s", self.platform, filters)
+
+    # ---------- 商品读取 ----------
+    def get_product_list(self) -> list[Product]:
+        tree = self.device.get_ui_tree(refresh=True)
+        products, notes = self.parser.parse_list(tree)
+        for note in notes:
+            logger.debug("%s: %s", self.platform, note)
+        return products
+
+    def open_product(self, product_ref: str | None) -> bool:
+        if not product_ref:
+            raise DeviceError(f"{self.platform}: product ref missing, cannot open product")
+        self.device.click_node(product_ref)
+        self._sleep(0.8)
+        return True
+
+    def get_product_detail(self) -> ProductDetail:
+        tree = self.device.get_ui_tree(refresh=True)
+        return self.parser.parse_detail(tree)
+
+    def get_skus(self) -> list[SKU]:
+        tree = self.device.get_ui_tree(refresh=True)
+        price = self.parser.extract_first_price(tree)
+        skus, notes = self.sku_parser.parse(tree, price=price)
+        for note in notes:
+            logger.debug("%s: %s", self.platform, note)
+        return skus
+
+    def get_actual_price(self, sku: SKU) -> PriceResult:
+        promotion = sku.promotion
+        return calculate_actual_price(
+            display_price=sku.price,
+            sku_price=sku.price,
+            coupon=promotion.coupon if promotion else None,
+            conditional_discount=promotion.conditional_discount if promotion else None,
+            member_price=promotion.member_price if promotion else None,
+            quantity=sku.quantity,
+        )
+
+    def get_product_link(self) -> str | None:
+        tree = self.device.get_ui_tree(refresh=True)
+        return self.parser.find_product_url(tree)
+
+    def scroll_next(self) -> bool:
+        before = self.device.get_ui_tree(refresh=True).fingerprint
+        self.device.scroll("up")
+        self._sleep(0.8)
+        after = self.device.get_ui_tree(refresh=True)
+        return before != after.fingerprint
+
+    def back_to_list(self) -> None:
+        self.device.back()
+        self._sleep(0.8)
+
+    def recover(self) -> None:
+        """按明确的关闭控件处理广告及普通弹窗，不盲目返回。"""
+        tree = self.device.get_ui_tree(refresh=True)
+        closed = 0
+        for text in self.profile.popup_close_texts:
+            matches = tree.find_all(Selector(text=text, clickable=True))
+            if matches:
+                self.device.click_node(matches[0].short_id)
+                closed += 1
+                tree = self.device.get_ui_tree(refresh=True)
+        if closed:
+            logger.info("%s: closed %s popup(s)", self.platform, closed)
+        self.device.invalidate()

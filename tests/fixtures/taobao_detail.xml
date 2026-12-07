@@ -1,0 +1,20 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+    <node index="0" class="android.widget.FrameLayout" package="com.taobao.taobao" clickable="false" enabled="true" bounds="[0,0][1080,2400]">
+        <node index="0" text="A4打印纸 80g 2500张 整箱办公用纸" resource-id="com.taobao.taobao:id/tv_detail_title" class="android.widget.TextView" clickable="false" bounds="[20,100][1060,200]" />
+        <node index="1" text="¥79.9" resource-id="com.taobao.taobao:id/tv_detail_price" class="android.widget.TextView" clickable="false" bounds="[20,300][300,380]" />
+        <node index="2" text="原价¥99.9" resource-id="com.taobao.taobao:id/tv_original_price" class="android.widget.TextView" clickable="false" bounds="[20,400][300,460]" />
+        <node index="3" text="示例旗舰店" resource-id="com.taobao.taobao:id/tv_shop" class="android.widget.TextView" clickable="false" bounds="[20,500][300,560]" />
+        <node index="4" text="https://item.taobao.com/item.htm?id=123456" resource-id="com.taobao.taobao:id/tv_link" class="android.widget.TextView" clickable="false" bounds="[20,600][1000,660]" />
+        <node index="5" class="android.widget.LinearLayout" resource-id="com.taobao.taobao:id/sku_group" clickable="false" bounds="[20,700][1060,800]">
+            <node index="0" text="规格" class="android.widget.TextView" clickable="false" bounds="[20,700][120,760]" />
+            <node index="1" text="A4" resource-id="com.taobao.taobao:id/sku_option" class="android.widget.TextView" clickable="true" selected="true" bounds="[140,700][260,760]" />
+            <node index="2" text="A5" resource-id="com.taobao.taobao:id/sku_option" class="android.widget.TextView" clickable="true" selected="false" bounds="[280,700][400,760]" />
+        </node>
+        <node index="6" class="android.widget.LinearLayout" resource-id="com.taobao.taobao:id/sku_group" clickable="false" bounds="[20,820][1060,920]">
+            <node index="0" text="数量" class="android.widget.TextView" clickable="false" bounds="[20,820][120,880]" />
+            <node index="1" text="2500张" resource-id="com.taobao.taobao:id/sku_option" class="android.widget.TextView" clickable="true" selected="true" bounds="[140,820][300,880]" />
+            <node index="2" text="500张" resource-id="com.taobao.taobao:id/sku_option" class="android.widget.TextView" clickable="true" selected="false" bounds="[320,820][460,880]" />
+        </node>
+    </node>
+</hierarchy>
