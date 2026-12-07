@@ -214,3 +214,24 @@ def test_adb_does_not_reconnect_for_other_errors() -> None:
         client.shell("wm", "size")
     assert client.executions == 1
     assert client.reconnects == 0
+
+
+def test_adb_screen_state_and_foreground_parsing() -> None:
+    client = AdbClient()
+    client._run = lambda *args, **kwargs: "mWakefulness=Awake\n"  # type: ignore[method-assign]
+    assert client.is_screen_on() is True
+
+    client._run = lambda *args, **kwargs: "mWakefulness=Asleep\n"  # type: ignore[method-assign]
+    assert client.is_screen_on() is False
+
+    client._run = lambda *args, **kwargs: (  # type: ignore[method-assign]
+        "mCurrentFocus=Window{25d3 u0 com.taobao.taobao/com.taobao.taobao.MainActivity}\n"
+    )
+    assert client.current_package() == "com.taobao.taobao"
+
+    def fail(*args, **kwargs):
+        raise AdbError("dumpsys failed")
+
+    client._run = fail  # type: ignore[method-assign]
+    assert client.is_screen_on() is None
+    assert client.current_package() is None
