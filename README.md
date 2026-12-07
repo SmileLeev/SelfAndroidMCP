@@ -870,11 +870,11 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 84 passed
+python3 -m pytest      # 86 passed
 python3 -m ruff check .  # All checks passed
 ```
 
-已实现的安全约束：App 白名单校验、设备操作最小间隔（`safety.min_action_interval`）、只读点击拦截（加入购物车/领券/下单/支付等关键词，`safety.read_only`）、只读检索与验证码转人工。
+已实现的安全约束：App 白名单全局校验（启动与前台切换）、设备操作最小间隔（`safety.min_action_interval`）、只读点击拦截（加入购物车/领券/下单/支付等关键词，`safety.read_only`）、只读检索与验证码转人工。
 
 感知降级说明：`PerceptionPipeline.collect_products()` 依次尝试 L1 控件树、L2 本地 OCR、L3 模板匹配、L4 视觉模型（默认未注入则跳过），全部失败才返回 L5 人工接管；每级结果携带 `level`、`data_source`、`confidence` 与降级原因，且不推测缺失字段。L0 官方 API/DOM 需平台授权，当前未接入。在 `config.yaml` 中设置 `perception.enabled: true` 可由 MCP Server 自动装配该管线（L2 需安装 paddleocr），默认关闭以保持原有行为；`collect_products(ocr_region=...)` 可仅对指定区域执行 OCR，降低识别成本。
 
