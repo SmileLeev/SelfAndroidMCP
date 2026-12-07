@@ -244,6 +244,25 @@ def test_resume_rejects_completed_task() -> None:
         service.resume(task_id)
 
 
+def test_locked_device_pauses_and_resumes() -> None:
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    adapter.device.is_screen_on = lambda: False  # type: ignore[method-assign]
+    service, _, tasks = _service(adapter)
+
+    paused = service.search(SearchParams(platforms=["taobao"], keyword="A4打印纸", limit=2))
+
+    assert paused.stats[0].status == "paused"
+    assert adapter.launched is False
+    context = tasks.list_all()[0]
+    assert context.status.value == "paused"
+
+    adapter.device.is_screen_on = lambda: True  # type: ignore[method-assign]
+    resumed = service.resume(context.task_id)
+
+    assert resumed.stats[0].status == "completed"
+    assert len(resumed.products) == 2
+
+
 def test_disallowed_package_is_rejected() -> None:
     adapter = FakeAdapter(load_fixture("taobao_list.xml"))
     database = Database(":memory:")

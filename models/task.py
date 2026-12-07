@@ -16,6 +16,7 @@ class TaskStatus(str, Enum):
     COLLECTING = "collecting"
     VERIFYING = "verifying"
     COMPLETED = "completed"
+    PAUSED = "paused"
     RECOVERING = "recovering"
     MANUAL_REQUIRED = "manual_required"
     FAILED = "failed"
