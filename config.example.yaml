@@ -30,6 +30,8 @@ platforms:
 safety:
   # 只读商品检索模式，禁止加购、下单、支付及账号操作
   read_only: true
+  # 两次设备操作之间的最小间隔（秒），避免高频操作
+  min_action_interval: 0.2
   allowed_packages:
     - com.taobao.taobao
     - com.tmall.wireless

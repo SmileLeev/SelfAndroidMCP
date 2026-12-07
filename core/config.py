@@ -37,6 +37,7 @@ class PlatformConfig(BaseModel):
 
 class SafetyConfig(BaseModel):
     read_only: bool = True
+    min_action_interval: float = Field(default=0.2, ge=0.0)
     allowed_packages: list[str] = Field(
         default_factory=lambda: [
             "com.taobao.taobao",

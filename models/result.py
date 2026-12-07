@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from models.product import Product
 
@@ -53,6 +53,19 @@ class SearchParams(BaseModel):
     verify_limit: int = 10
     deduplicate: bool = True
     sort_by: str | None = "unit_price"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _flatten_options(cls, data: Any) -> Any:
+        """兼容 README 9.3 的 options 嵌套写法。"""
+        if isinstance(data, dict):
+            data = dict(data)
+            options = data.pop("options", None)
+            if isinstance(options, dict):
+                for key in ("limit", "verify_sku", "verify_limit", "deduplicate", "sort_by"):
+                    if key in options and key not in data:
+                        data[key] = options[key]
+        return data
 
 
 class SearchResult(BaseModel):

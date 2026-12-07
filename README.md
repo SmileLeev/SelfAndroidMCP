@@ -726,6 +726,8 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 
 系统需要保存任务进度，避免发生异常后从头开始检索。
 
+实现上由 `TaskRepository` 按页持久化页码与已采集商品，异常后可用 `SearchService.resume(task_id)` 从上次页码继续采集，已采集商品通过去重器跳过。
+
 ## **14. 兼容性测试与验收标准**
 
 目前缺少足够可靠的公开数据，证明某个自动化框架在国内全部电商 App 中的成功率最高。因此必须进行真机测试。
@@ -849,17 +851,19 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 | 阶段 | 交付内容 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | 第一阶段：可行性验证 | ADB / Mobile MCP / uiautomator2 真机验证 | 未开始（需真机） | 当前环境无 ADB 与 Android 设备，控件树覆盖率、中文输入成功率待实测 |
-| 第二阶段：基础自动化 | 统一设备操作层、控件树裁剪、短 ID、增量 Diff、状态机、异常恢复、OCR 降级接口 | 代码完成，待真机联调 | 已实现 ADB 与 uiautomator2 双驱动、页面指纹、节点映射、超时重试与降级封装 |
+| 第二阶段：基础自动化 | 统一设备操作层、控件树裁剪、短 ID、增量 Diff、状态机、异常恢复、OCR 降级接口 | 代码完成，待真机联调 | 已实现 ADB 与 uiautomator2 双驱动、页面指纹、节点映射、超时重试、降级封装与任务断点续采 |
 | 第三阶段：电商平台适配 | 淘宝、京东、拼多多、闲鱼、抖音商城、1688 适配器及商品解析 | 框架完成，待校准 | 解析、券后价计算、去重、比较逻辑已实现并通过单测；平台控件选择器需按真机控件树校准 |
-| 第四阶段：Agent 集成 | Shopping MCP Server、设备/业务工具、Codex Skill | 部分完成 | stdio MCP Server 与 17 个工具、SKILL.md 已完成，端到端流程待真机验证 |
+| 第四阶段：Agent 集成 | Shopping MCP Server、设备/业务工具、Codex Skill | 部分完成 | stdio MCP Server 与 17 个工具、SKILL.md 已完成，兼容 README 9.3 的 `options` 请求格式；端到端流程待真机验证 |
 | 第五阶段：性能与稳定性优化 | 增量同步、批量执行、缓存、Token 统计、回归测试 | 未开始 | 增量 Diff 与 SQLite 缓存基础已具备，批量优化与 Token 统计待补充 |
 
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 50 passed
+python3 -m pytest      # 59 passed
 python3 -m ruff check .  # All checks passed
 ```
+
+已实现的安全约束：App 白名单校验、设备操作最小间隔（`safety.min_action_interval`）、只读检索与验证码转人工。
 
 ## **17. 技术决策记录（ADR）**
 

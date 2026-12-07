@@ -27,6 +27,8 @@ def build_service(config: Config, controller: DeviceController) -> SearchService
         task_repository=TaskRepository(database),
         page_interval=config.search.page_interval,
         max_pages=config.search.max_pages,
+        allowed_packages=config.safety.allowed_packages,
+        min_action_interval=config.safety.min_action_interval,
     )
 
 

@@ -75,6 +75,24 @@ class ProductRepository:
             )
         return [Product.model_validate_json(row["product_json"]) for row in rows]
 
+    def get_many(self, ids: list[str]) -> list[Product]:
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        rows = self.database.query(
+            f"SELECT product_json FROM products WHERE id IN ({placeholders})", tuple(ids)
+        )
+        return [Product.model_validate_json(row["product_json"]) for row in rows]
+
+    def delete_many(self, ids: list[str]) -> int:
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        cursor = self.database.execute(
+            f"DELETE FROM products WHERE id IN ({placeholders})", tuple(ids)
+        )
+        return cursor.rowcount
+
     def count(self, platform: str | None = None) -> int:
         if platform:
             rows = self.database.query(
@@ -122,5 +140,11 @@ class TaskRepository:
             "SELECT payload_json FROM tasks WHERE status NOT IN ('completed', 'failed') "
             "ORDER BY updated_at DESC LIMIT ?",
             (limit,),
+        )
+        return [TaskContext.model_validate_json(row["payload_json"]) for row in rows]
+
+    def list_all(self, limit: int = 50) -> list[TaskContext]:
+        rows = self.database.query(
+            "SELECT payload_json FROM tasks ORDER BY updated_at DESC LIMIT ?", (limit,)
         )
         return [TaskContext.model_validate_json(row["payload_json"]) for row in rows]

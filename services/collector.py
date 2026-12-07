@@ -15,6 +15,7 @@ class CollectionResult(BaseModel):
     pages_scanned: int = 0
     duplicates: int = 0
     stop_reason: str = "limit"
+    last_page: int = 0
 
 
 class Collector:
@@ -32,16 +33,32 @@ class Collector:
         self._sleep = sleep
         self.page_interval = page_interval
 
-    def collect(self, limit: int = 50, max_pages: int = 10) -> CollectionResult:
-        products = []
+    def collect(
+        self,
+        limit: int = 50,
+        max_pages: int = 10,
+        start_page: int = 1,
+        on_page: Callable[[int, list[Product]], None] | None = None,
+    ) -> CollectionResult:
+        products: list[Product] = []
         duplicates = 0
         pages = 0
+        last_page = 0
         stop_reason = "limit"
+        page = max(1, start_page)
 
-        while pages < max_pages and len(products) < limit:
+        if page > 1:
+            for _ in range(page - 1):
+                if not self.adapter.scroll_next():
+                    return CollectionResult(stop_reason="no_more")
+                self._sleep(self.page_interval)
+
+        while page <= max_pages and len(products) < limit:
             page_products = self.adapter.get_product_list()
             pages += 1
+            last_page = page
 
+            added: list[Product] = []
             for product in page_products:
                 if len(products) >= limit:
                     break
@@ -50,21 +67,27 @@ class Collector:
                     duplicates += 1
                     continue
                 products.append(product)
+                added.append(product)
+
+            if on_page is not None:
+                on_page(page, added)
 
             if len(products) >= limit:
                 stop_reason = "limit"
                 break
-            if pages >= max_pages:
+            if page >= max_pages:
                 stop_reason = "max_pages"
                 break
             if not self.adapter.scroll_next():
                 stop_reason = "no_more"
                 break
             self._sleep(self.page_interval)
+            page += 1
 
         return CollectionResult(
             products=products,
             pages_scanned=pages,
             duplicates=duplicates,
             stop_reason=stop_reason,
+            last_page=last_page,
         )
