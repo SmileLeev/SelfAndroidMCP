@@ -5,7 +5,9 @@ import time
 from collections.abc import Callable
 
 from core.device import DeviceController, DeviceError
+from core.recovery import MANUAL_KEYWORDS
 from core.selector import Selector
+from core.ui_tree import UiTree
 from models.product import Product, ProductDetail
 from models.result import PriceResult
 from models.sku import SKU
@@ -78,6 +80,7 @@ class BaseShoppingAdapter:
                 logger.info("%s: perception degraded to %s", self.platform, result.level.value)
             return result.products
         tree = self.device.get_ui_tree(refresh=True)
+        self._assert_no_manual(tree)
         products, notes = self.parser.parse_list(tree)
         for note in notes:
             logger.debug("%s: %s", self.platform, note)
@@ -92,10 +95,12 @@ class BaseShoppingAdapter:
 
     def get_product_detail(self) -> ProductDetail:
         tree = self.device.get_ui_tree(refresh=True)
+        self._assert_no_manual(tree)
         return self.parser.parse_detail(tree)
 
     def get_skus(self) -> list[SKU]:
         tree = self.device.get_ui_tree(refresh=True)
+        self._assert_no_manual(tree)
         price = self.parser.extract_first_price(tree)
         skus, notes = self.sku_parser.parse(tree, price=price)
         for note in notes:
@@ -116,6 +121,7 @@ class BaseShoppingAdapter:
 
     def get_product_link(self) -> str | None:
         tree = self.device.get_ui_tree(refresh=True)
+        self._assert_no_manual(tree)
         return self.parser.find_product_url(tree)
 
     def scroll_next(self) -> bool:
@@ -128,6 +134,14 @@ class BaseShoppingAdapter:
     def back_to_list(self) -> None:
         self.device.back()
         self._sleep(0.8)
+
+    def _assert_no_manual(self, tree: UiTree) -> None:
+        for node in tree.iter_nodes():
+            content = f"{node.text} {node.description}"
+            if any(keyword in content for keyword in MANUAL_KEYWORDS):
+                raise DeviceError(
+                    f"{self.platform}: 检测到验证码或安全验证，需要人工接管"
+                )
 
     def recover(self) -> None:
         """按明确的关闭控件处理广告及普通弹窗，不盲目返回。"""

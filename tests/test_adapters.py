@@ -1,8 +1,19 @@
 from __future__ import annotations
 
+import pytest
+
 from adapters.taobao import TaobaoAdapter
-from core.device import DeviceController
+from core.device import DeviceController, DeviceError
 from tests.helpers import FakeDriver, load_fixture
+
+MANUAL_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+    <node index="0" class="android.widget.FrameLayout" package="com.taobao.taobao"
+          clickable="false" bounds="[0,0][1080,2400]">
+        <node index="0" text="请输入验证码" class="android.widget.TextView"
+              clickable="false" bounds="[200,1000][880,1100]" />
+    </node>
+</hierarchy>"""
 
 
 def make_adapter(xml: str) -> tuple[TaobaoAdapter, FakeDriver]:
@@ -62,3 +73,12 @@ def test_scroll_next_detects_change() -> None:
         fake, "xml", load_fixture("taobao_list_page2.xml")
     )
     assert adapter.scroll_next() is True
+
+
+def test_detects_manual_verification_page() -> None:
+    adapter, _ = make_adapter(MANUAL_XML)
+
+    with pytest.raises(DeviceError, match="人工接管"):
+        adapter.get_product_list()
+    with pytest.raises(DeviceError, match="人工接管"):
+        adapter.get_product_detail()

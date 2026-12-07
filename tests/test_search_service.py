@@ -137,6 +137,23 @@ def test_search_verifies_and_persists() -> None:
     assert products_repo.count() == 2
 
 
+class ManualVerifyAdapter(FakeAdapter):
+    def get_product_detail(self) -> ProductDetail:
+        raise RuntimeError("检测到验证码")
+
+
+def test_manual_verification_aborts_platform() -> None:
+    adapter = ManualVerifyAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+
+    result = service.search(
+        SearchParams(platforms=["taobao"], keyword="A4打印纸", limit=10, verify_limit=10)
+    )
+
+    assert result.stats[0].status == "manual_required"
+    assert result.products == []
+
+
 def test_search_applies_price_filter_locally() -> None:
     adapter = FakeAdapter(load_fixture("taobao_list.xml"))
     service, _, _ = _service(adapter)

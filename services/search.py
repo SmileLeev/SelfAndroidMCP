@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable
 
 from adapters.base import BaseShoppingAdapter
-from core.recovery import ErrorKind, classify_error
+from core.recovery import MANUAL_KEYWORDS, ErrorKind, classify_error
 from core.state import InvalidTransition, TaskStateMachine
 from models.product import Product
 from models.result import ExcludedItem, PlatformStat, PriceResult, SearchParams, SearchResult
@@ -18,8 +18,6 @@ from services.price_calculator import calculate_actual_price, compute_unit_price
 from storage.repository import ProductRepository, TaskRepository, product_storage_id
 
 logger = logging.getLogger(__name__)
-
-_MANUAL_KEYWORDS = ("验证码", "安全验证", "滑动验证", "人机验证")
 
 
 class SearchService:
@@ -274,6 +272,8 @@ class SearchService:
             try:
                 price = self._verify_product(adapter, product)
             except Exception as exc:  # noqa: BLE001 - 单个商品核价失败不阻断整批
+                if classify_error(exc) is ErrorKind.MANUAL_REQUIRED:
+                    raise
                 logger.warning("verify failed for %s: %s", product.title, exc)
                 excluded_products.append(product)
                 excluded.append(
@@ -359,7 +359,7 @@ class SearchService:
         tree = adapter.device.get_ui_tree(refresh=True)
         for node in tree.iter_nodes():
             content = f"{node.text} {node.description}"
-            if any(keyword in content for keyword in _MANUAL_KEYWORDS):
+            if any(keyword in content for keyword in MANUAL_KEYWORDS):
                 raise RuntimeError("检测到安全验证码或安全验证，需要人工接管")
 
     def _enter_recovery(
