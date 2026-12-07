@@ -27,11 +27,13 @@ class Collector:
         deduplicator: Deduplicator | None = None,
         sleep: Callable[[float], None] = time.sleep,
         page_interval: float = 1.0,
+        empty_retries: int = 2,
     ) -> None:
         self.adapter = adapter
         self.deduplicator = deduplicator or Deduplicator()
         self._sleep = sleep
         self.page_interval = page_interval
+        self.empty_retries = max(0, empty_retries)
 
     def collect(
         self,
@@ -54,9 +56,13 @@ class Collector:
                 self._sleep(self.page_interval)
 
         while page <= max_pages and len(products) < limit:
-            page_products = self.adapter.get_product_list()
+            page_products = self._read_page()
             pages += 1
             last_page = page
+
+            if not page_products:
+                stop_reason = "empty"
+                break
 
             added: list[Product] = []
             for product in page_products:
@@ -91,3 +97,12 @@ class Collector:
             stop_reason=stop_reason,
             last_page=last_page,
         )
+
+    def _read_page(self) -> list[Product]:
+        """页面可能仍在加载，空结果有限次重试后再判定为无数据。"""
+        for attempt in range(self.empty_retries + 1):
+            products = self.adapter.get_product_list()
+            if products or attempt >= self.empty_retries:
+                return products
+            self._sleep(self.page_interval)
+        return []
