@@ -16,6 +16,18 @@ MANUAL_XML = """<?xml version="1.0" encoding="UTF-8"?>
 </hierarchy>"""
 
 
+POPUP_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+    <node index="0" class="android.widget.FrameLayout" package="com.taobao.taobao"
+          clickable="false" bounds="[0,0][1080,2400]">
+        <node index="0" text="活动弹窗" class="android.widget.TextView"
+              clickable="false" bounds="[100,700][980,900]" />
+        <node index="1" text="关闭" class="android.widget.TextView"
+              clickable="true" bounds="[900,200][1020,300]" />
+    </node>
+</hierarchy>"""
+
+
 def make_adapter(xml: str) -> tuple[TaobaoAdapter, FakeDriver]:
     driver = FakeDriver(xml)
     adapter = TaobaoAdapter(DeviceController(driver), sleep=lambda _: None)
@@ -92,6 +104,15 @@ class CountingDriver(FakeDriver):
     def dump_hierarchy(self) -> str:
         self.dumps += 1
         return super().dump_hierarchy()
+
+
+def test_launch_closes_popup() -> None:
+    adapter, driver = make_adapter(POPUP_XML)
+
+    assert adapter.launch() is True
+
+    assert driver.packages == ["com.taobao.taobao"]
+    assert driver.clicks == [(960, 250)]
 
 
 def test_scroll_next_reuses_cached_tree() -> None:

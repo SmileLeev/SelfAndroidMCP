@@ -40,6 +40,15 @@ EMPTY_RESULT_XML = """<?xml version="1.0" encoding="UTF-8"?>
     </node>
 </hierarchy>"""
 
+LOADING_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+    <node index="0" class="android.widget.FrameLayout" package="com.taobao.taobao"
+          clickable="false" bounds="[0,0][1080,2400]">
+        <node index="0" text="正在加载..." class="android.widget.TextView"
+              clickable="false" bounds="[300,1000][780,1100]" />
+    </node>
+</hierarchy>"""
+
 OCR_LINES = [
     OcrText(text="A4打印纸 80g 2500张 整箱办公用纸", confidence=0.95, bounds=[10, 240, 530, 340]),
     OcrText(text="¥79.9", confidence=0.98, bounds=[10, 600, 200, 660]),
@@ -222,6 +231,17 @@ def test_pipeline_returns_empty_accessibility_for_no_results() -> None:
     assert result.products == []
     assert result.manual_required is False
     assert any("无搜索结果" in reason for reason in result.reasons)
+
+
+def test_pipeline_reports_loading_page() -> None:
+    result = PerceptionPipeline(ProductParser(PROFILE)).collect_products(
+        tree=parse_ui_tree(LOADING_XML)
+    )
+
+    assert result.level is PerceptionLevel.ACCESSIBILITY
+    assert result.products == []
+    assert result.manual_required is False
+    assert any("加载" in reason for reason in result.reasons)
 
 
 def test_pipeline_requires_manual_on_captcha() -> None:
