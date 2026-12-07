@@ -4,6 +4,8 @@ import argparse
 import json
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Any, TextIO
 
 from core.config import Config, load_config
@@ -152,17 +154,34 @@ def build_server(config: Config | None = None) -> McpServer:
     return McpServer(build_tools(active, controller_factory))
 
 
+def configure_logging(config: Config, stream: TextIO | None = None) -> None:
+    """同时输出到 stderr 与可选的滚动日志文件，便于任务失败后排查。"""
+    handlers: list[logging.Handler] = [
+        logging.StreamHandler(stream if stream is not None else sys.stderr)
+    ]
+    if config.logging.file:
+        path = Path(config.logging.file)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(
+            RotatingFileHandler(
+                path, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
+            )
+        )
+    logging.basicConfig(
+        level=getattr(logging, config.logging.level.upper(), logging.INFO),
+        handlers=handlers,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        force=True,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Shopping Agent MCP Server")
     parser.add_argument("--config", default=None, help="配置文件路径")
     args = parser.parse_args(argv)
 
     config = load_config(args.config)
-    logging.basicConfig(
-        level=getattr(logging, config.logging.level.upper(), logging.INFO),
-        stream=sys.stderr,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    configure_logging(config)
     server = build_server(config)
     server.serve(sys.stdin, sys.stdout)
     return 0

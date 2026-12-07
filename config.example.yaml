@@ -19,6 +19,8 @@ search:
 
 logging:
   level: INFO
+  # 滚动日志文件；设为 null 则仅输出到 stderr
+  file: logs/shopping.log
 
 platforms:
   enabled:

@@ -5,10 +5,10 @@ import json
 
 import pytest
 
-from core.config import Config, SearchConfig
+from core.config import Config, LoggingConfig, SearchConfig
 from core.device import DeviceController
 from core.token_stats import estimate_tokens
-from mcp_server.server import McpServer, build_server
+from mcp_server.server import McpServer, build_server, configure_logging
 from mcp_server.shopping_tools import build_service, tool_specs
 from models.result import SearchResult
 from tests.helpers import FakeDriver
@@ -229,3 +229,25 @@ def test_build_service_wires_pipeline_only_when_enabled() -> None:
         controller,
     )
     assert enabled.adapters["taobao"].perception is not None
+
+
+def test_configure_logging_writes_file(tmp_path) -> None:
+    import logging
+
+    root = logging.getLogger()
+    original_handlers = list(root.handlers)
+    original_level = root.level
+    try:
+        config = Config(
+            logging=LoggingConfig(level="INFO", file=str(tmp_path / "logs" / "test.log"))
+        )
+        configure_logging(config, stream=io.StringIO())
+        logging.getLogger("test.logging").info("hello file log")
+
+        content = (tmp_path / "logs" / "test.log").read_text("utf-8")
+        assert "hello file log" in content
+    finally:
+        for handler in list(root.handlers):
+            handler.close()
+        root.handlers = original_handlers
+        root.setLevel(original_level)
