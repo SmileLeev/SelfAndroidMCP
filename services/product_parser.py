@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from typing import Protocol
 
 from core.selector import Selector
 from core.ui_tree import UiNode, UiTree
@@ -12,6 +13,14 @@ DEFAULT_SALES_REGEX = (
     r"(?:已售|销量|月销|付款人数)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(万)?"
     r"|(\d+(?:\.\d+)?)\s*(万)?\s*(?:\+|人付款|人已买|人已购|人收货|件已售)"
 )
+class TextLineLike(Protocol):
+    """OCR / 视觉文本行的最小结构，避免业务层反向依赖感知层实现。"""
+
+    text: str
+    confidence: float
+    bounds: list[int] | None
+
+
 _TITLE_EXCLUDE = (
     "包邮",
     "优惠券",
@@ -209,6 +218,112 @@ class ProductParser:
 
     def find_product_url(self, tree: UiTree) -> str | None:
         return self._find_url(tree, None)
+
+    # ---------- OCR / 视觉文本 ----------
+    def parse_text_lines(
+        self, lines: Iterable[TextLineLike]
+    ) -> tuple[list[Product], list[str]]:
+        """从 OCR 或视觉模型返回的文本行构造商品，只使用行内已有信息。"""
+        items = [line for line in lines if line.text and line.text.strip()]
+        products: list[Product] = []
+        notes: list[str] = []
+        seen: set[tuple[str, float]] = set()
+
+        for index, line in enumerate(items):
+            price = extract_price(line.text, self.profile.price_regex)
+            if price is None:
+                continue
+            title_line = self._nearest_title(items, index)
+            if title_line is None:
+                notes.append(f"文本价格行 {line.text.strip()!r} 未找到标题")
+                continue
+            title = title_line.text.strip()
+            key = (title, price)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            sales_line = self._nearest_sales(items, index)
+            products.append(
+                Product(
+                    platform=self.profile.platform,
+                    title=title,
+                    display_price=price,
+                    sales=(
+                        parse_sales(sales_line.text, self.profile.sales_regex)
+                        if sales_line is not None
+                        else None
+                    ),
+                    sales_text=sales_line.text.strip() if sales_line is not None else None,
+                    data_source="ocr",
+                    confidence=self._text_confidence(title_line, line),
+                    collected_at=now_cn(),
+                )
+            )
+        return products, notes
+
+    @staticmethod
+    def _line_bounds(line: TextLineLike) -> tuple[int, int, int, int] | None:
+        bounds = line.bounds
+        if bounds and len(bounds) == 4:
+            return (int(bounds[0]), int(bounds[1]), int(bounds[2]), int(bounds[3]))
+        return None
+
+    def _nearest_title(
+        self, lines: list[TextLineLike], price_index: int
+    ) -> TextLineLike | None:
+        price_bounds = self._line_bounds(lines[price_index])
+        candidates = [
+            (index, line)
+            for index, line in enumerate(lines[:price_index])
+            if self._is_title(line.text)
+        ]
+        if price_bounds is not None:
+            scored: list[tuple[int, int, TextLineLike]] = []
+            for index, line in candidates:
+                bounds = self._line_bounds(line)
+                if bounds is None:
+                    continue
+                overlap = min(bounds[2], price_bounds[2]) - max(bounds[0], price_bounds[0])
+                if overlap <= 0:
+                    continue
+                vertical = price_bounds[1] - bounds[3]
+                if vertical < -40:
+                    continue
+                scored.append((max(vertical, 0), index, line))
+            if scored:
+                scored.sort(key=lambda item: (item[0], -item[1]))
+                return scored[0][2]
+        for index, line in reversed(candidates):
+            if price_index - index <= 4:
+                return line
+        return None
+
+    def _nearest_sales(
+        self, lines: list[TextLineLike], price_index: int
+    ) -> TextLineLike | None:
+        price_line = lines[price_index]
+        if re.search(self.profile.sales_regex, price_line.text):
+            return price_line
+        next_price = next(
+            (
+                index
+                for index in range(price_index + 1, len(lines))
+                if extract_price(lines[index].text, self.profile.price_regex) is not None
+            ),
+            len(lines),
+        )
+        for index in range(price_index + 1, min(next_price, price_index + 4)):
+            if re.search(self.profile.sales_regex, lines[index].text):
+                return lines[index]
+        return None
+
+    @staticmethod
+    def _text_confidence(*lines: TextLineLike) -> float:
+        values = [line.confidence for line in lines if line.confidence > 0]
+        if not values:
+            return 0.5
+        return min(round(min(values) * 0.9 + 0.05, 2), 0.85)
 
     def extract_first_price(self, tree: UiTree) -> float | None:
         node = self._pick_detail_price(tree)

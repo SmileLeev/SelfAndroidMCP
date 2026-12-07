@@ -9,6 +9,7 @@ class TemplateMatchResult(BaseModel):
     width: int
     height: int
     score: float
+    label: str | None = None
 
 
 class TemplateMatcher:

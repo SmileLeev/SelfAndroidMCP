@@ -9,6 +9,7 @@ from core.selector import Selector
 from models.product import Product, ProductDetail
 from models.result import PriceResult
 from models.sku import SKU
+from perception.pipeline import PerceptionLevel, PerceptionPipeline
 from services.price_calculator import calculate_actual_price
 from services.product_parser import PlatformProfile, ProductParser
 from services.sku_parser import SkuParser
@@ -27,6 +28,7 @@ class BaseShoppingAdapter:
         device: DeviceController,
         parser: ProductParser | None = None,
         sku_parser: SkuParser | None = None,
+        perception: PerceptionPipeline | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if not getattr(self, "platform", "") or not hasattr(self, "profile"):
@@ -34,6 +36,7 @@ class BaseShoppingAdapter:
         self.device = device
         self.parser = parser or ProductParser(self.profile)
         self.sku_parser = sku_parser or SkuParser(self.profile)
+        self.perception = perception
         self._sleep = sleep
 
     # ---------- 生命周期 ----------
@@ -66,6 +69,14 @@ class BaseShoppingAdapter:
 
     # ---------- 商品读取 ----------
     def get_product_list(self) -> list[Product]:
+        if self.perception is not None:
+            result = self.perception.collect_products()
+            if result.manual_required and not result.products:
+                detail = "；".join(result.reasons[-2:]) or "感知降级失败"
+                raise DeviceError(f"{self.platform}: 需要人工接管：{detail}")
+            if result.level is not PerceptionLevel.ACCESSIBILITY:
+                logger.info("%s: perception degraded to %s", self.platform, result.level.value)
+            return result.products
         tree = self.device.get_ui_tree(refresh=True)
         products, notes = self.parser.parse_list(tree)
         for note in notes:
