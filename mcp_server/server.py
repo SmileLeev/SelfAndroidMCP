@@ -7,6 +7,7 @@ import sys
 from typing import Any, TextIO
 
 from core.config import Config, load_config
+from core.token_stats import TokenStats
 from mcp_server.shopping_tools import build_tools
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -33,6 +34,7 @@ class McpServer:
         self.name = name
         self.version = version
         self._tools = {tool["name"]: tool for tool in tools}
+        self.token_stats = TokenStats()
 
     def handle(self, message: Any) -> dict | None:
         if not isinstance(message, dict):
@@ -96,13 +98,26 @@ class McpServer:
         try:
             payload = tool["handler"](arguments)
             text = json.dumps(payload, ensure_ascii=False, default=str)
+            tokens = self.token_stats.record(str(name), text)
             return _result(
-                message_id, {"content": [{"type": "text", "text": text}], "isError": False}
+                message_id,
+                {
+                    "content": [{"type": "text", "text": text}],
+                    "isError": False,
+                    "_meta": {"estimatedTokens": tokens},
+                },
             )
         except Exception as exc:  # noqa: BLE001 - 工具错误通过 isError 返回给调用方
             logger.warning("tool %s failed: %s", name, exc)
+            text = str(exc)
+            tokens = self.token_stats.record(str(name), text)
             return _result(
-                message_id, {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+                message_id,
+                {
+                    "content": [{"type": "text", "text": text}],
+                    "isError": True,
+                    "_meta": {"estimatedTokens": tokens},
+                },
             )
 
     def serve(self, stdin: TextIO, stdout: TextIO) -> None:

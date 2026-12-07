@@ -6,6 +6,7 @@ import json
 import pytest
 
 from core.config import Config, SearchConfig
+from core.token_stats import estimate_tokens
 from mcp_server.server import McpServer, build_server
 from mcp_server.shopping_tools import tool_specs
 from models.result import SearchResult
@@ -86,6 +87,28 @@ def test_unknown_method_and_notification() -> None:
     assert unknown["error"]["code"] == -32601
 
     assert server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+
+
+def test_token_estimate_and_stats() -> None:
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("你好") == 2
+    assert estimate_tokens("abcd") == 1
+
+    server = McpServer(_tools())
+    response = server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "echo", "arguments": {"text": "你好"}},
+        }
+    )
+
+    tokens = response["result"]["_meta"]["estimatedTokens"]
+    assert tokens >= 2
+    snapshot = server.token_stats.snapshot()
+    assert snapshot["calls"] == 1
+    assert snapshot["tools"]["echo"] == {"calls": 1, "tokens": tokens}
 
 
 def test_serve_json_lines() -> None:

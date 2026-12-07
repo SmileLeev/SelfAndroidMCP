@@ -259,6 +259,8 @@ flowchart TD
 | 延迟视觉识别 | 其他方案失败后才调用视觉模型  |
 | 确定性流程  | 固定业务流程不交给模型逐步决策 |
 
+实现上，MCP Server 对每次工具响应估算输出 Token（CJK 约 1 Token/字，其余约 4 字符/Token），写入 `result._meta.estimatedTokens` 并按工具累计到 `TokenStats`，用于本地观测与回归对比；该数值为启发式估算，不代表真实模型计费。
+
 ### **6.2 数据量示意**
 
 原始 XML 控件树
@@ -532,7 +534,8 @@ shopping-agent/
 │   ├── selector.py
 │   ├── action.py
 │   ├── state.py
-│   └── recovery.py
+│   ├── recovery.py
+│   └── token_stats.py
 │
 ├── perception/
 │   ├── accessibility.py
@@ -859,12 +862,12 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 | 第二阶段：基础自动化 | 统一设备操作层、控件树裁剪、短 ID、增量 Diff、状态机、异常恢复、OCR 降级接口 | 代码完成，待真机联调 | 已实现 ADB 与 uiautomator2 双驱动、页面指纹、节点映射、超时重试、§5.1 多级降级管线（L1 控件树 → L2 OCR → L3 模板 → L4 视觉 → L5 人工）、降级结果标注 data_source/confidence 与任务断点续采 |
 | 第三阶段：电商平台适配 | 淘宝、京东、拼多多、闲鱼、抖音商城、1688 适配器及商品解析 | 框架完成，待校准 | 解析、券后价计算、去重、比较逻辑已实现并通过单测；平台控件选择器需按真机控件树校准 |
 | 第四阶段：Agent 集成 | Shopping MCP Server、设备/业务工具、Codex Skill | 部分完成 | stdio MCP Server 与 18 个工具（含 `resumeSearch` 断点续采）、SKILL.md 已完成，兼容 README 9.3 的 `options` 请求格式并应用 `search` 配置默认值；端到端流程待真机验证 |
-| 第五阶段：性能与稳定性优化 | 增量同步、批量执行、缓存、Token 统计、回归测试 | 未开始 | 增量 Diff 与 SQLite 缓存基础已具备，批量优化与 Token 统计待补充 |
+| 第五阶段：性能与稳定性优化 | 增量同步、批量执行、缓存、Token 统计、回归测试 | 部分完成 | 增量 Diff、SQLite 缓存、批量执行工具与回归测试已具备；MCP 响应携带 `_meta.estimatedTokens` 并按工具累计估算 Token（本地启发式，非真实计费），批量优化待补充 |
 
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 69 passed
+python3 -m pytest      # 70 passed
 python3 -m ruff check .  # All checks passed
 ```
 
