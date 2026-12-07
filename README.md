@@ -862,19 +862,19 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 | 阶段 | 交付内容 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | 第一阶段：可行性验证 | ADB / Mobile MCP / uiautomator2 真机验证 | 未开始（需真机） | 当前环境无 ADB 与 Android 设备，控件树覆盖率、中文输入成功率待实测 |
-| 第二阶段：基础自动化 | 统一设备操作层、控件树裁剪、短 ID、增量 Diff、状态机、异常恢复、OCR 降级接口 | 代码完成，待真机联调 | 已实现 ADB 与 uiautomator2 双驱动、页面指纹、节点映射与短 ID 页面版本校验（`pageVersion`）、超时重试、ADB 断开有限重连（`device.reconnect_attempts`）、§5.1 多级降级管线（L1 控件树 → L2 OCR → L3 模板 → L4 视觉 → L5 人工，`perception.enabled` 可启用）、无结果页识别、弹窗有限等待与关闭（先等待、再按关闭文本关闭、最后跳过）、局部截图与整屏回退裁剪、列表/详情/核价阶段验证码检测、降级结果标注 data_source/confidence 与任务断点续采 |
+| 第二阶段：基础自动化 | 统一设备操作层、控件树裁剪、短 ID、增量 Diff、状态机、异常恢复、OCR 降级接口 | 代码完成，待真机联调 | 已实现 ADB 与 uiautomator2 双驱动、页面指纹、节点映射与短 ID 页面版本校验（`pageVersion`）、超时重试、ADB 断开有限重连（`device.reconnect_attempts`）、§5.1 多级降级管线（L1 控件树 → L2 OCR → L3 模板 → L4 视觉 → L5 人工，`perception.enabled` 可启用）、无结果/加载中识别、启动与搜索后按关闭文本关闭已知弹窗、局部区域 OCR、列表/详情/核价阶段验证码检测、降级结果标注 data_source/confidence 与任务断点续采 |
 | 第三阶段：电商平台适配 | 淘宝、京东、拼多多、闲鱼、抖音商城、1688 适配器及商品解析 | 框架完成，待校准 | 解析、券后价计算、运费识别（包邮/运费金额，模糊条件保持 null）、去重、比较逻辑已实现并通过单测；平台控件选择器需按真机控件树校准 |
-| 第四阶段：Agent 集成 | Shopping MCP Server、设备/业务工具、Codex Skill | 部分完成 | stdio MCP Server 与 19 个工具（12 设备 + 7 业务，含 `resumeSearch` 断点续采、`pauseTask`/`resumePausedTask`/`cancelTask` 任务控制）、SKILL.md 已完成，兼容 README 9.3 的 `options` 请求格式并应用 `search` 配置默认值；端到端流程待真机验证 |
-| 第五阶段：性能与稳定性优化 | 增量同步、批量执行、缓存、Token 统计、回归测试 | 部分完成 | 增量 Diff、SQLite 缓存、批量执行工具、翻页复用控件树快照（每页少一次 dump）、OCR 文本短时缓存（布局变化即失效）与回归测试已具备；MCP 响应携带 `_meta.estimatedTokens` 并按工具累计估算 Token（本地启发式，非真实计费），批量优化待补充 |
+| 第四阶段：Agent 集成 | Shopping MCP Server、设备/业务工具、Codex Skill | 部分完成 | stdio MCP Server 与 18 个工具（11 设备 + 7 业务，含 `resumeSearch` 断点续采）、SKILL.md 已完成，兼容 README 9.3 的 `options` 请求格式并应用 `search` 配置默认值；任务暂停/取消与端到端流程待补充或真机验证 |
+| 第五阶段：性能与稳定性优化 | 增量同步、批量执行、缓存、Token 统计、回归测试 | 部分完成 | 增量 Diff、SQLite 缓存、批量执行工具、翻页复用控件树快照（每页少一次 dump）与回归测试已具备；MCP 响应携带 `_meta.estimatedTokens` 并按工具累计估算 Token（本地启发式，非真实计费），批量优化待补充 |
 
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 97 passed
+python3 -m pytest      # 86 passed
 python3 -m ruff check .  # All checks passed
 ```
 
-已实现的安全约束：App 白名单全局校验（启动与前台切换）、运行时黑名单（`blockApp`，优先级高于白名单）、设备操作最小间隔（`safety.min_action_interval`）、只读点击拦截（加入购物车/领券/下单/支付等关键词，`safety.read_only`）、只读检索与验证码转人工。
+已实现的安全约束：App 白名单校验（MCP `launchApp` 与业务检索）、设备操作最小间隔（`safety.min_action_interval`）、只读点击拦截（加入购物车/领券/下单/支付等关键词，`safety.read_only`）、只读检索与验证码转人工。
 
 感知降级说明：`PerceptionPipeline.collect_products()` 依次尝试 L1 控件树、L2 本地 OCR、L3 模板匹配、L4 视觉模型（默认未注入则跳过），全部失败才返回 L5 人工接管；每级结果携带 `level`、`data_source`、`confidence` 与降级原因，且不推测缺失字段。L0 官方 API/DOM 需平台授权，当前未接入。在 `config.yaml` 中设置 `perception.enabled: true` 可由 MCP Server 自动装配该管线（L2 需安装 paddleocr），默认关闭以保持原有行为；`collect_products(ocr_region=...)` 可仅对指定区域执行 OCR，降低识别成本。
 

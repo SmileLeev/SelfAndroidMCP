@@ -45,6 +45,7 @@ class BaseShoppingAdapter:
     def launch(self) -> bool:
         self.device.launch_app(self.profile.package_name)
         self._sleep(1.0)
+        self._dismiss_popups()
         return True
 
     def search(self, keyword: str) -> bool:
@@ -63,6 +64,7 @@ class BaseShoppingAdapter:
             if confirm is not None and confirm.short_id != input_node.short_id:
                 self.device.click_node(confirm.short_id)
         self._sleep(0.8)
+        self._dismiss_popups()
         return True
 
     def apply_filters(self, filters: dict) -> None:
@@ -143,6 +145,13 @@ class BaseShoppingAdapter:
                 raise DeviceError(
                     f"{self.platform}: 检测到验证码或安全验证，需要人工接管"
                 )
+
+    def _dismiss_popups(self) -> None:
+        """启动/搜索后按关闭控件处理广告与活动弹窗，失败不影响主流程。"""
+        try:
+            self.recover()
+        except DeviceError as exc:
+            logger.debug("%s: popup handling skipped: %s", self.platform, exc)
 
     def recover(self) -> None:
         """按明确的关闭控件处理广告及普通弹窗，不盲目返回。"""
