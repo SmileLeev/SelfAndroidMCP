@@ -181,3 +181,12 @@ class AdbClient:
             if "Display Power: state=" in line:
                 return "state=ON" in line
         return None
+
+    def current_package(self) -> str | None:
+        """解析当前前台包名，用于 App 意外退出后的恢复。"""
+        try:
+            output = self.shell("dumpsys", "window")
+        except AdbError:
+            return None
+        match = re.search(r"mCurrentFocus=.*?([A-Za-z][A-Za-z0-9_.]*)/", output)
+        return match.group(1) if match else None

@@ -53,6 +53,10 @@ class DeviceDriver(ABC):
         """返回屏幕状态；驱动不支持时返回 None，由上层决定是否继续。"""
         return None
 
+    def current_package(self) -> str | None:
+        """返回当前前台包名；驱动不支持时返回 None。"""
+        return None
+
 
 class AdbDriver(DeviceDriver):
     def __init__(
@@ -99,6 +103,9 @@ class AdbDriver(DeviceDriver):
 
     def is_screen_on(self) -> bool | None:
         return self.client.is_screen_on()
+
+    def current_package(self) -> str | None:
+        return self.client.current_package()
 
 
 class Uiautomator2Driver(DeviceDriver):
@@ -157,6 +164,13 @@ class Uiautomator2Driver(DeviceDriver):
         value = info.get("screenOn")
         return bool(value) if value is not None else None
 
+    def current_package(self) -> str | None:
+        try:
+            package = (self._device.app_current() or {}).get("package")
+        except Exception:  # noqa: BLE001 - 前台包名仅用于恢复判断
+            return None
+        return str(package) if package else None
+
 
 class DeviceController:
     """统一设备操作层：控件树缓存、版本管理、节点点击与批量执行。"""
@@ -185,6 +199,12 @@ class DeviceController:
         try:
             return self.driver.is_screen_on()
         except Exception:  # noqa: BLE001 - 屏幕状态仅用于暂停判断
+            return None
+
+    def current_package(self) -> str | None:
+        try:
+            return self.driver.current_package()
+        except Exception:  # noqa: BLE001 - 前台包名仅用于恢复判断
             return None
 
     def refresh_tree(self) -> UiTree:

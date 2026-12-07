@@ -165,4 +165,9 @@ class BaseShoppingAdapter:
                 tree = self.device.get_ui_tree(refresh=True)
         if closed:
             logger.info("%s: closed %s popup(s)", self.platform, closed)
+        current = self.device.current_package()
+        if current and current != self.profile.package_name:
+            logger.info("%s: app not foreground (%s), relaunching", self.platform, current)
+            self.device.launch_app(self.profile.package_name)
+            self._sleep(1.0)
         self.device.invalidate()
