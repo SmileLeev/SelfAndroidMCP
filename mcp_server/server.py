@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from typing import Any, TextIO
+
+from core.config import Config, load_config
+from mcp_server.shopping_tools import build_tools
+
+PROTOCOL_VERSION = "2024-11-05"
+logger = logging.getLogger(__name__)
+
+
+def _error(message_id: Any, code: int, message: str) -> dict:
+    return {"jsonrpc": "2.0", "id": message_id, "error": {"code": code, "message": message}}
+
+
+def _result(message_id: Any, result: Any) -> dict:
+    return {"jsonrpc": "2.0", "id": message_id, "result": result}
+
+
+class McpServer:
+    """最小 MCP stdio 服务：initialize / tools.list / tools.call。"""
+
+    def __init__(
+        self,
+        tools: list[dict],
+        name: str = "shopping-agent",
+        version: str = "0.1.0",
+    ) -> None:
+        self.name = name
+        self.version = version
+        self._tools = {tool["name"]: tool for tool in tools}
+
+    def handle(self, message: Any) -> dict | None:
+        if not isinstance(message, dict):
+            return _error(None, -32600, "invalid request")
+        if message.get("jsonrpc") != "2.0":
+            return _error(message.get("id"), -32600, "invalid jsonrpc version")
+
+        method = message.get("method")
+        if not isinstance(method, str):
+            return _error(message.get("id"), -32600, "method is required")
+
+        message_id = message.get("id")
+        if message_id is None:
+            # 通知消息无需响应
+            return None
+
+        if method == "initialize":
+            params = message.get("params") or {}
+            return _result(
+                message_id,
+                {
+                    "protocolVersion": params.get("protocolVersion") or PROTOCOL_VERSION,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": self.name, "version": self.version},
+                },
+            )
+
+        if method in {"ping", "notifications/initialized", "initialized"}:
+            return _result(message_id, {})
+
+        if method == "tools/list":
+            return _result(
+                message_id,
+                {
+                    "tools": [
+                        {
+                            "name": tool["name"],
+                            "description": tool["description"],
+                            "inputSchema": tool["inputSchema"],
+                        }
+                        for tool in self._tools.values()
+                    ]
+                },
+            )
+
+        if method == "tools/call":
+            return self._call_tool(message_id, message.get("params") or {})
+
+        return _error(message_id, -32601, f"method not found: {method}")
+
+    def _call_tool(self, message_id: Any, params: Any) -> dict:
+        if not isinstance(params, dict):
+            return _error(message_id, -32602, "params must be an object")
+        name = params.get("name")
+        tool = self._tools.get(name)
+        if tool is None:
+            return _error(message_id, -32602, f"unknown tool: {name}")
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return _error(message_id, -32602, "arguments must be an object")
+        try:
+            payload = tool["handler"](arguments)
+            text = json.dumps(payload, ensure_ascii=False, default=str)
+            return _result(
+                message_id, {"content": [{"type": "text", "text": text}], "isError": False}
+            )
+        except Exception as exc:  # noqa: BLE001 - 工具错误通过 isError 返回给调用方
+            logger.warning("tool %s failed: %s", name, exc)
+            return _result(
+                message_id, {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+            )
+
+    def serve(self, stdin: TextIO, stdout: TextIO) -> None:
+        for line in stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError as exc:
+                response: dict | None = _error(None, -32700, f"parse error: {exc}")
+            else:
+                response = self.handle(message)
+            if response is not None:
+                stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+                stdout.flush()
+
+
+def build_server(config: Config | None = None) -> McpServer:
+    from mcp_server.device_tools import build_controller
+
+    active = config or load_config()
+
+    def controller_factory():
+        return build_controller(driver=active.device.driver, serial=active.device.serial)
+
+    return McpServer(build_tools(active, controller_factory))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Shopping Agent MCP Server")
+    parser.add_argument("--config", default=None, help="配置文件路径")
+    args = parser.parse_args(argv)
+
+    config = load_config(args.config)
+    logging.basicConfig(
+        level=getattr(logging, config.logging.level.upper(), logging.INFO),
+        stream=sys.stderr,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    server = build_server(config)
+    server.serve(sys.stdin, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

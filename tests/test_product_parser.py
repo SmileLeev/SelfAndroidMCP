@@ -1,0 +1,49 @@
+from __future__ import annotations
+
+from core.ui_tree import parse_ui_tree
+from services.product_parser import PlatformProfile, ProductParser, extract_price, parse_sales
+from tests.helpers import load_fixture
+
+PROFILE = PlatformProfile(platform="taobao", package_name="com.taobao.taobao")
+
+
+def test_parse_list_products() -> None:
+    tree = parse_ui_tree(load_fixture("taobao_list.xml"))
+    products, notes = ProductParser(PROFILE).parse_list(tree)
+
+    assert len(products) == 2
+    assert notes == []
+
+    first = products[0]
+    assert first.platform == "taobao"
+    assert "80g" in first.title
+    assert first.display_price == 79.9
+    assert first.sales == 2000
+    assert first.shop_name == "示例旗舰店"
+    assert first.price_verified is False
+    assert first.source_ref is not None
+
+    assert products[1].display_price == 19.9
+    assert products[1].sales == 1000
+
+
+def test_parse_detail() -> None:
+    tree = parse_ui_tree(load_fixture("taobao_detail.xml"))
+    detail = ProductParser(PROFILE).parse_detail(tree)
+
+    assert "2500张" in detail.title
+    assert detail.display_price == 79.9
+    assert detail.original_price == 99.9
+    assert detail.shop_name == "示例旗舰店"
+    assert detail.product_url is not None
+    assert "item.taobao.com" in detail.product_url
+
+
+def test_price_and_sales_helpers() -> None:
+    assert extract_price("¥79.9") == 79.9
+    assert extract_price("￥1.99") == 1.99
+    assert extract_price("暂无报价") is None
+    assert parse_sales("2000+人付款") == 2000
+    assert parse_sales("已售2.5万") == 25000
+    assert parse_sales("1000+人已买") == 1000
+    assert parse_sales("暂无销量") is None

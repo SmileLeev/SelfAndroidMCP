@@ -1,0 +1,60 @@
+from __future__ import annotations
+
+from adapters.taobao import TaobaoAdapter
+from core.device import DeviceController
+from tests.helpers import FakeDriver, load_fixture
+
+
+def make_adapter(xml: str) -> tuple[TaobaoAdapter, FakeDriver]:
+    driver = FakeDriver(xml)
+    adapter = TaobaoAdapter(DeviceController(driver), sleep=lambda _: None)
+    return adapter, driver
+
+
+def test_launch_and_search() -> None:
+    adapter, driver = make_adapter(load_fixture("taobao_list.xml"))
+
+    assert adapter.launch() is True
+    assert driver.packages == ["com.taobao.taobao"]
+
+    assert adapter.search("A4打印纸 80g") is True
+    assert driver.inputs == ["A4打印纸 80g"]
+    assert len(driver.clicks) >= 3
+
+
+def test_get_product_list_and_open_product() -> None:
+    adapter, driver = make_adapter(load_fixture("taobao_list.xml"))
+
+    products = adapter.get_product_list()
+
+    assert len(products) == 2
+    assert adapter.open_product(products[0].source_ref) is True
+    assert driver.clicks
+
+
+def test_detail_skus_and_price() -> None:
+    adapter, _ = make_adapter(load_fixture("taobao_detail.xml"))
+
+    detail = adapter.get_product_detail()
+    assert detail.display_price == 79.9
+    assert detail.original_price == 99.9
+
+    skus = adapter.get_skus()
+    assert len(skus) == 1
+    assert skus[0].attributes == {"规格": "A4", "数量": "2500张"}
+
+    price = adapter.get_actual_price(skus[0])
+    assert price.final_price == 79.9
+    assert price.verified is True
+    assert adapter.get_product_link() is not None
+
+
+def test_scroll_next_detects_change() -> None:
+    adapter, _ = make_adapter(load_fixture("taobao_list.xml"))
+    assert adapter.scroll_next() is False
+
+    adapter, driver = make_adapter(load_fixture("taobao_list.xml"))
+    driver.on_swipe = lambda fake: setattr(
+        fake, "xml", load_fixture("taobao_list_page2.xml")
+    )
+    assert adapter.scroll_next() is True

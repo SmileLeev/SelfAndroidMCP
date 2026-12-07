@@ -1,0 +1,281 @@
+from __future__ import annotations
+
+import io
+import logging
+import time
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+
+from core.action import Action, ActionResult, ActionType
+from core.adb import AdbClient, AdbError
+from core.recovery import RecoveryManager
+from core.selector import Selector
+from core.ui_diff import UiDiff, diff_ui_trees
+from core.ui_tree import UiNode, UiTree, parse_ui_tree
+
+logger = logging.getLogger(__name__)
+
+
+class DeviceError(RuntimeError):
+    pass
+
+
+class DeviceDriver(ABC):
+    """设备驱动抽象，屏蔽 ADB 与 uiautomator2 的差异。"""
+
+    @abstractmethod
+    def dump_hierarchy(self) -> str: ...
+
+    @abstractmethod
+    def click(self, x: int, y: int) -> None: ...
+
+    @abstractmethod
+    def input_text(self, text: str) -> None: ...
+
+    @abstractmethod
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None: ...
+
+    @abstractmethod
+    def press_back(self) -> None: ...
+
+    @abstractmethod
+    def app_start(self, package_name: str) -> None: ...
+
+    @abstractmethod
+    def screenshot(self, path: str | None = None) -> bytes: ...
+
+    def get_screen_size(self) -> tuple[int, int] | None:
+        return None
+
+
+class AdbDriver(DeviceDriver):
+    def __init__(
+        self, serial: str | None = None, adb_path: str = "adb", timeout: float = 30.0
+    ) -> None:
+        self.client = AdbClient(serial=serial, adb_path=adb_path, timeout=timeout)
+
+    @staticmethod
+    def list_devices(adb_path: str = "adb") -> list[dict[str, str]]:
+        return AdbClient.list_devices(adb_path=adb_path)
+
+    def dump_hierarchy(self) -> str:
+        return self.client.dump_hierarchy()
+
+    def click(self, x: int, y: int) -> None:
+        self.client.click(x, y)
+
+    def input_text(self, text: str) -> None:
+        self.client.input_text(text)
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None:
+        self.client.swipe(x1, y1, x2, y2, duration_ms)
+
+    def press_back(self) -> None:
+        self.client.press_back()
+
+    def app_start(self, package_name: str) -> None:
+        self.client.app_start(package_name)
+
+    def screenshot(self, path: str | None = None) -> bytes:
+        return self.client.screenshot(path)
+
+    def get_screen_size(self) -> tuple[int, int] | None:
+        return self.client.get_screen_size()
+
+
+class Uiautomator2Driver(DeviceDriver):
+    """推荐驱动：支持中文输入，需要设备安装 ATX 及 app 服务。"""
+
+    def __init__(self, serial: str | None = None) -> None:
+        try:
+            import uiautomator2 as u2
+        except ImportError as exc:
+            raise DeviceError("uiautomator2 未安装，请执行 pip install uiautomator2") from exc
+        try:
+            self._device = u2.connect(serial) if serial else u2.connect()
+        except Exception as exc:  # noqa: BLE001 - 底层连接异常统一包装
+            raise DeviceError(f"uiautomator2 连接设备失败: {exc}") from exc
+
+    def dump_hierarchy(self) -> str:
+        return self._device.dump_hierarchy(compressed=True)
+
+    def click(self, x: int, y: int) -> None:
+        self._device.click(x, y)
+
+    def input_text(self, text: str) -> None:
+        self._device.send_keys(text)
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None:
+        self._device.swipe(x1, y1, x2, y2, duration=duration_ms / 1000)
+
+    def press_back(self) -> None:
+        self._device.press("back")
+
+    def app_start(self, package_name: str) -> None:
+        self._device.app_start(package_name)
+
+    def screenshot(self, path: str | None = None) -> bytes:
+        image = self._device.screenshot()
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        data = buffer.getvalue()
+        if path:
+            with open(path, "wb") as handle:
+                handle.write(data)
+        return data
+
+    def get_screen_size(self) -> tuple[int, int] | None:
+        info = self._device.info or {}
+        width, height = info.get("displayWidth"), info.get("displayHeight")
+        if width and height:
+            return int(width), int(height)
+        return None
+
+
+class DeviceController:
+    """统一设备操作层：控件树缓存、版本管理、节点点击与批量执行。"""
+
+    def __init__(
+        self,
+        driver: DeviceDriver,
+        screen_size: tuple[int, int] | None = None,
+        recovery: RecoveryManager | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.driver = driver
+        self.recovery = recovery or RecoveryManager()
+        self._sleep = sleep
+        self._screen_size = screen_size or driver.get_screen_size()
+        self._tree: UiTree | None = None
+        self._version = 0
+
+    @property
+    def screen_size(self) -> tuple[int, int] | None:
+        return self._screen_size
+
+    def refresh_tree(self) -> UiTree:
+        try:
+            xml = self.driver.dump_hierarchy()
+        except AdbError as exc:
+            raise DeviceError(str(exc)) from exc
+        self._version += 1
+        tree = parse_ui_tree(xml, page_version=self._version, screen_size=self._screen_size)
+        self._tree = tree
+        return tree
+
+    def get_ui_tree(self, refresh: bool = True) -> UiTree:
+        if refresh or self._tree is None:
+            return self.refresh_tree()
+        return self._tree
+
+    def get_ui_diff(self) -> UiDiff:
+        previous = self._tree
+        return diff_ui_trees(previous, self.refresh_tree())
+
+    def invalidate(self) -> None:
+        self._tree = None
+
+    def click_node(self, node_id: str) -> None:
+        tree = self.get_ui_tree()
+        node = tree.get(node_id)
+        if node is None:
+            raise DeviceError(f"node {node_id} not found or stale, please refresh ui tree")
+        x, y = node.center
+        self.driver.click(x, y)
+
+    def input_text(self, text: str) -> None:
+        try:
+            self.driver.input_text(text)
+        except AdbError as exc:
+            raise DeviceError(str(exc)) from exc
+
+    def scroll(self, direction: str = "up", scale: float = 0.8) -> None:
+        if self._screen_size is None:
+            raise DeviceError("screen size unknown, cannot scroll")
+        width, height = self._screen_size
+        distance = 0.5 * scale
+        if direction == "up":
+            x1, y1 = width // 2, int(height * 0.8)
+            x2, y2 = width // 2, int(height * (0.8 - distance))
+        elif direction == "down":
+            x1, y1 = width // 2, int(height * 0.3)
+            x2, y2 = width // 2, int(height * (0.3 + distance))
+        elif direction == "left":
+            x1, y1 = int(width * 0.8), height // 2
+            x2, y2 = int(width * (0.8 - distance)), height // 2
+        elif direction == "right":
+            x1, y1 = int(width * 0.2), height // 2
+            x2, y2 = int(width * (0.2 + distance)), height // 2
+        else:
+            raise DeviceError(f"unsupported scroll direction: {direction}")
+        self.driver.swipe(x1, y1, x2, y2, 300)
+
+    def back(self) -> None:
+        self.driver.press_back()
+
+    def launch_app(self, package_name: str) -> None:
+        try:
+            self.driver.app_start(package_name)
+        except AdbError as exc:
+            raise DeviceError(str(exc)) from exc
+
+    def screenshot(self, path: str | None = None) -> bytes:
+        return self.driver.screenshot(path)
+
+    def wait_for(
+        self, selector: Selector, timeout: float = 10.0, interval: float = 0.5
+    ) -> UiNode | None:
+        deadline = time.monotonic() + timeout
+        while True:
+            node = self.get_ui_tree(refresh=True).find(selector)
+            if node is not None:
+                return node
+            if time.monotonic() >= deadline:
+                return None
+            self._sleep(interval)
+
+    def batch_execute(
+        self, actions: list[Action], stop_on_error: bool = True
+    ) -> list[ActionResult]:
+        results: list[ActionResult] = []
+        mutating = {
+            ActionType.CLICK,
+            ActionType.INPUT,
+            ActionType.SCROLL,
+            ActionType.BACK,
+            ActionType.LAUNCH_APP,
+        }
+        for index, action in enumerate(actions):
+            try:
+                if action.type is ActionType.CLICK:
+                    if not action.node_id:
+                        raise DeviceError("click action requires node_id")
+                    self.click_node(action.node_id)
+                elif action.type is ActionType.INPUT:
+                    self.input_text(action.text or "")
+                elif action.type is ActionType.SCROLL:
+                    self.scroll(action.direction or "up")
+                elif action.type is ActionType.BACK:
+                    self.back()
+                elif action.type is ActionType.WAIT:
+                    if action.text:
+                        self.wait_for(Selector(text=action.text), timeout=action.timeout)
+                    else:
+                        self._sleep(action.timeout)
+                elif action.type is ActionType.LAUNCH_APP:
+                    if not action.package:
+                        raise DeviceError("launch_app action requires package")
+                    self.launch_app(action.package)
+                elif action.type is ActionType.SCREENSHOT:
+                    self.screenshot()
+                results.append(ActionResult(index=index, type=action.type, ok=True))
+                if action.type in mutating:
+                    self.invalidate()
+            except Exception as exc:  # noqa: BLE001 - 批量执行需要逐条返回错误
+                logger.warning("batch action %s failed: %s", index, exc)
+                results.append(
+                    ActionResult(index=index, type=action.type, ok=False, message=str(exc))
+                )
+                if stop_on_error:
+                    break
+        return results

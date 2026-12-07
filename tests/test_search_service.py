@@ -1,0 +1,243 @@
+from __future__ import annotations
+
+import pytest
+
+from core.device import DeviceController
+from models.product import ProductDetail, now_cn
+from models.result import SearchParams
+from models.sku import SKU
+from services.price_calculator import calculate_actual_price
+from services.product_parser import PlatformProfile, ProductParser
+from services.search import SearchService
+from storage.database import Database
+from storage.repository import ProductRepository, TaskRepository
+from tests.helpers import FakeDriver, load_fixture
+
+PROFILE = PlatformProfile(platform="taobao", package_name="com.taobao.taobao")
+
+MANUAL_XML = """<?xml version='1.0' encoding='UTF-8'?>
+<hierarchy rotation="0">
+  <node class="android.widget.TextView" text="请输入验证码" bounds="[0,0][500,100]" />
+</hierarchy>"""
+
+
+class FakeAdapter:
+    platform = "taobao"
+    profile = PROFILE
+
+    def __init__(self, xml: str) -> None:
+        self.driver = FakeDriver(xml)
+        self.device = DeviceController(self.driver)
+        self.parser = ProductParser(PROFILE)
+        self.launched = False
+        self.opened = 0
+        self.keyword = None
+
+    def launch(self) -> bool:
+        self.launched = True
+        return True
+
+    def search(self, keyword: str) -> bool:
+        self.keyword = keyword
+        return True
+
+    def apply_filters(self, filters: dict) -> None:
+        return None
+
+    def get_product_list(self) -> list:
+        return self.parser.parse_list(self.device.get_ui_tree())[0]
+
+    def scroll_next(self) -> bool:
+        return False
+
+    def open_product(self, product_ref: str | None) -> bool:
+        self.opened += 1
+        return True
+
+    def get_product_detail(self) -> ProductDetail:
+        return ProductDetail(
+            platform="taobao",
+            title=f"A4打印纸 80g 2500张 整箱办公用纸 #{self.opened}",
+            display_price=79.9,
+            original_price=99.9,
+            shop_name="示例旗舰店",
+            product_url="https://item.taobao.com/item.htm?id=1",
+            confidence=0.9,
+            collected_at=now_cn(),
+        )
+
+    def get_skus(self) -> list[SKU]:
+        return [
+            SKU(
+                sku_id="sku1",
+                attributes={"规格": "A4", "数量": "2500张"},
+                price=79.9,
+                available=True,
+                selected=True,
+            )
+        ]
+
+    def get_actual_price(self, sku: SKU):
+        return calculate_actual_price(display_price=sku.price, sku_price=sku.price)
+
+    def back_to_list(self) -> None:
+        return None
+
+    def recover(self) -> None:
+        return None
+
+
+class ResumableAdapter(FakeAdapter):
+    """首次运行在第二页失败，用于验证断点续采。"""
+
+    def __init__(self) -> None:
+        super().__init__(load_fixture("taobao_list.xml"))
+        self.calls = 0
+        self.failing = True
+
+    def get_product_list(self) -> list:
+        self.calls += 1
+        if self.failing and self.calls >= 2:
+            raise RuntimeError("timeout")
+        return super().get_product_list()
+
+    def scroll_next(self) -> bool:
+        return self.failing
+
+
+def _service(adapter: FakeAdapter) -> tuple[SearchService, ProductRepository, TaskRepository]:
+    database = Database(":memory:")
+    products = ProductRepository(database)
+    tasks = TaskRepository(database)
+    service = SearchService(
+        adapters={"taobao": adapter},  # type: ignore[dict-item]
+        repository=products,
+        task_repository=tasks,
+        sleep=lambda _: None,
+    )
+    return service, products, tasks
+
+
+def test_search_verifies_and_persists() -> None:
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, products_repo, _ = _service(adapter)
+
+    result = service.search(
+        SearchParams(platforms=["taobao"], keyword="A4打印纸", limit=10, verify_limit=10)
+    )
+
+    assert adapter.launched is True
+    assert adapter.keyword == "A4打印纸"
+    assert len(result.products) == 2
+    assert all(product.price_verified for product in result.products)
+    assert result.products[0].actual_price == 79.9
+    assert result.stats[0].status == "completed"
+    assert products_repo.count() == 2
+
+
+def test_search_applies_price_filter_locally() -> None:
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            filters={"price_max": 50},
+            limit=10,
+        )
+    )
+
+    assert result.products == []
+    assert len(result.excluded) == 2
+    assert all(item.reason == "price_above_max" for item in result.excluded)
+
+
+def test_search_enters_manual_state_on_captcha() -> None:
+    adapter = FakeAdapter(MANUAL_XML)
+    service, _, _ = _service(adapter)
+
+    result = service.search(SearchParams(platforms=["taobao"], keyword="A4打印纸"))
+
+    assert result.products == []
+    assert result.stats[0].status == "manual_required"
+    assert result.stats[0].error is not None
+
+
+def test_unknown_platform_is_reported() -> None:
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+
+    result = service.search(SearchParams(platforms=["jd"], keyword="A4打印纸"))
+
+    assert result.products == []
+    assert result.stats[0].status == "failed"
+
+
+def test_search_params_accept_nested_options() -> None:
+    params = SearchParams.model_validate(
+        {
+            "platforms": ["taobao"],
+            "keyword": "A4打印纸",
+            "options": {"limit": 5, "verify_sku": False, "sort_by": "sales"},
+        }
+    )
+
+    assert params.limit == 5
+    assert params.verify_sku is False
+    assert params.sort_by == "sales"
+
+
+def test_resume_continues_from_saved_page() -> None:
+    adapter = ResumableAdapter()
+    service, products_repo, tasks = _service(adapter)
+
+    failed = service.search(
+        SearchParams(platforms=["taobao"], keyword="A4打印纸", limit=10, verify_limit=10)
+    )
+    assert failed.products == []
+    assert failed.stats[0].status == "failed"
+
+    context = tasks.list_all()[0]
+    assert context.page == 1
+    assert len(context.collected_ids) == 2
+    assert products_repo.count() == 2
+
+    adapter.failing = False
+    adapter.calls = 0
+    resumed = service.resume(context.task_id)
+
+    assert resumed.stats[0].status == "completed"
+    assert len(resumed.products) == 2
+    assert products_repo.count() == 2
+    assert adapter.opened == 0
+    assert tasks.load(context.task_id).status.value == "completed"
+
+
+def test_resume_rejects_completed_task() -> None:
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, _, tasks = _service(adapter)
+
+    service.search(SearchParams(platforms=["taobao"], keyword="A4打印纸", limit=1))
+    task_id = tasks.list_all()[0].task_id
+
+    with pytest.raises(ValueError):
+        service.resume(task_id)
+
+
+def test_disallowed_package_is_rejected() -> None:
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    database = Database(":memory:")
+    service = SearchService(
+        adapters={"taobao": adapter},  # type: ignore[dict-item]
+        repository=ProductRepository(database),
+        task_repository=TaskRepository(database),
+        sleep=lambda _: None,
+        allowed_packages=["com.jingdong.app.mall"],
+    )
+
+    result = service.search(SearchParams(platforms=["taobao"], keyword="A4打印纸"))
+
+    assert result.stats[0].status == "failed"
+    assert "allowed list" in (result.stats[0].error or "")
+    assert adapter.launched is False

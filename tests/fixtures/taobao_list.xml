@@ -1,0 +1,23 @@
+<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+    <node index="0" class="android.widget.FrameLayout" package="com.taobao.taobao" clickable="false" enabled="true" bounds="[0,0][1080,2400]">
+        <node index="0" class="android.widget.LinearLayout" clickable="false" bounds="[0,100][1080,200]">
+            <node index="0" text="搜索" resource-id="com.taobao.taobao:id/search_btn" class="android.widget.Button" clickable="true" enabled="true" bounds="[0,100][200,200]" />
+            <node index="1" text="A4打印纸" resource-id="com.taobao.taobao:id/search_input" class="android.widget.EditText" clickable="true" enabled="true" bounds="[200,100][1080,200]" />
+        </node>
+        <node index="1" class="android.widget.LinearLayout" clickable="false" bounds="[0,220][1080,2400]">
+            <node index="0" class="android.widget.FrameLayout" clickable="true" enabled="true" bounds="[0,220][540,900]">
+                <node index="0" text="A4打印纸 80g 2500张 整箱办公用纸" resource-id="com.taobao.taobao:id/tv_title" class="android.widget.TextView" clickable="false" bounds="[10,240][530,340]" />
+                <node index="1" text="¥79.9" resource-id="com.taobao.taobao:id/tv_price" class="android.widget.TextView" clickable="false" bounds="[10,600][200,660]" />
+                <node index="2" text="2000+人付款" resource-id="com.taobao.taobao:id/tv_sales" class="android.widget.TextView" clickable="false" bounds="[210,600][450,660]" />
+                <node index="3" text="示例旗舰店" resource-id="com.taobao.taobao:id/tv_shop" class="android.widget.TextView" clickable="false" bounds="[10,680][300,740]" />
+                <node index="4" class="android.view.View" clickable="false" bounds="[0,0][0,0]" />
+            </node>
+            <node index="1" class="android.widget.FrameLayout" clickable="true" enabled="true" bounds="[540,220][1080,900]">
+                <node index="0" text="A4打印纸 70g 500张" resource-id="com.taobao.taobao:id/tv_title" class="android.widget.TextView" clickable="false" bounds="[550,240][1070,340]" />
+                <node index="1" text="¥19.9" resource-id="com.taobao.taobao:id/tv_price" class="android.widget.TextView" clickable="false" bounds="[550,600][740,660]" />
+                <node index="2" text="1000+人付款" resource-id="com.taobao.taobao:id/tv_sales" class="android.widget.TextView" clickable="false" bounds="[750,600][990,660]" />
+            </node>
+        </node>
+    </node>
+</hierarchy>

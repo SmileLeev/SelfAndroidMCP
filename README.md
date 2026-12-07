@@ -454,6 +454,10 @@ interface ShoppingTools {
   compareProducts(
     params: CompareParams
   ): CompareResult;
+
+  resumeSearch(
+    taskId: string
+  ): SearchResult;
 }
 ```
 
@@ -534,6 +538,7 @@ shopping-agent/
 │   ├── accessibility.py
 │   ├── ocr.py
 │   ├── template_match.py
+│   ├── pipeline.py
 │   └── vision.py
 │
 ├── adapters/
@@ -726,6 +731,8 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 
 系统需要保存任务进度，避免发生异常后从头开始检索。
 
+实现上由 `TaskRepository` 按页持久化页码与已采集商品，异常后可用 `SearchService.resume(task_id)` 从上次页码继续采集，已采集商品通过去重器跳过。
+
 ## **14. 兼容性测试与验收标准**
 
 目前缺少足够可靠的公开数据，证明某个自动化框架在国内全部电商 App 中的成功率最高。因此必须进行真机测试。
@@ -842,6 +849,29 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 
 实施周期为初步估算，实际取决于 App 控件树覆盖率、平台适配难度及开发投入。
 
+### **16.1 当前开发进度**
+
+> 更新时间：2026-12-07
+
+| 阶段 | 交付内容 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 第一阶段：可行性验证 | ADB / Mobile MCP / uiautomator2 真机验证 | 未开始（需真机） | 当前环境无 ADB 与 Android 设备，控件树覆盖率、中文输入成功率待实测 |
+| 第二阶段：基础自动化 | 统一设备操作层、控件树裁剪、短 ID、增量 Diff、状态机、异常恢复、OCR 降级接口 | 代码完成，待真机联调 | 已实现 ADB 与 uiautomator2 双驱动、页面指纹、节点映射、超时重试、§5.1 多级降级管线（L1 控件树 → L2 OCR → L3 模板 → L4 视觉 → L5 人工）、降级结果标注 data_source/confidence 与任务断点续采 |
+| 第三阶段：电商平台适配 | 淘宝、京东、拼多多、闲鱼、抖音商城、1688 适配器及商品解析 | 框架完成，待校准 | 解析、券后价计算、去重、比较逻辑已实现并通过单测；平台控件选择器需按真机控件树校准 |
+| 第四阶段：Agent 集成 | Shopping MCP Server、设备/业务工具、Codex Skill | 部分完成 | stdio MCP Server 与 18 个工具（含 `resumeSearch` 断点续采）、SKILL.md 已完成，兼容 README 9.3 的 `options` 请求格式并应用 `search` 配置默认值；端到端流程待真机验证 |
+| 第五阶段：性能与稳定性优化 | 增量同步、批量执行、缓存、Token 统计、回归测试 | 未开始 | 增量 Diff 与 SQLite 缓存基础已具备，批量优化与 Token 统计待补充 |
+
+当前自动化测试与静态检查：
+
+```
+python3 -m pytest      # 69 passed
+python3 -m ruff check .  # All checks passed
+```
+
+已实现的安全约束：App 白名单校验、设备操作最小间隔（`safety.min_action_interval`）、只读检索与验证码转人工。
+
+感知降级说明：`PerceptionPipeline.collect_products()` 依次尝试 L1 控件树、L2 本地 OCR、L3 模板匹配、L4 视觉模型（默认未注入则跳过），全部失败才返回 L5 人工接管；每级结果携带 `level`、`data_source`、`confidence` 与降级原因，且不推测缺失字段。L0 官方 API/DOM 需平台授权，当前未接入。
+
 ## **17. 技术决策记录（ADR）**
 
 | 编号      | 决策                     | 原因             |
@@ -891,7 +921,7 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 | scope       | 对应模块                  |
 | ----------- | --------------------- |
 | `core`      | 设备操作、控件树、状态管理         |
-| `perception`| 无障碍、OCR、模板匹配、视觉兜底      |
+| `perception`| 无障碍、OCR、模板匹配、视觉兜底与多级降级编排 |
 | `adapter`   | 平台适配器（需注明平台，如 `adapter/taobao`） |
 | `service`   | 检索、解析、比价、去重           |
 | `mcp`       | MCP 接口定义及 Server      |
