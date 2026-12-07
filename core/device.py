@@ -51,9 +51,18 @@ class DeviceDriver(ABC):
 
 class AdbDriver(DeviceDriver):
     def __init__(
-        self, serial: str | None = None, adb_path: str = "adb", timeout: float = 30.0
+        self,
+        serial: str | None = None,
+        adb_path: str = "adb",
+        timeout: float = 30.0,
+        reconnect_attempts: int = 1,
     ) -> None:
-        self.client = AdbClient(serial=serial, adb_path=adb_path, timeout=timeout)
+        self.client = AdbClient(
+            serial=serial,
+            adb_path=adb_path,
+            timeout=timeout,
+            reconnect_attempts=reconnect_attempts,
+        )
 
     @staticmethod
     def list_devices(adb_path: str = "adb") -> list[dict[str, str]]:

@@ -5,6 +5,13 @@ import shlex
 import subprocess
 
 _SCREEN_RE = re.compile(r"(\d+)x(\d+)")
+_DISCONNECT_HINTS = (
+    "device offline",
+    "device not found",
+    "no devices",
+    "cannot connect",
+    "connection reset",
+)
 
 
 class AdbError(RuntimeError):
@@ -15,23 +22,35 @@ class AdbClient:
     """ADB 命令封装，仅负责通信层，不包含业务逻辑。"""
 
     def __init__(
-        self, serial: str | None = None, adb_path: str = "adb", timeout: float = 30.0
+        self,
+        serial: str | None = None,
+        adb_path: str = "adb",
+        timeout: float = 30.0,
+        reconnect_attempts: int = 1,
     ) -> None:
         self.serial = serial
         self.adb_path = adb_path
         self.timeout = timeout
+        self.reconnect_attempts = reconnect_attempts
 
     def _base_args(self) -> list[str]:
         return ["-s", self.serial] if self.serial else []
 
-    def _run(self, args: list[str], *, timeout: float | None = None, binary: bool = False):
+    def _execute(self, command: list[str], timeout: float):
+        return subprocess.run(command, capture_output=True, timeout=timeout, check=False)
+
+    def _run(
+        self,
+        args: list[str],
+        *,
+        timeout: float | None = None,
+        binary: bool = False,
+        allow_reconnect: bool = True,
+    ):
         command = [self.adb_path, *self._base_args(), *args]
         try:
-            process = subprocess.run(
-                command,
-                capture_output=True,
-                timeout=timeout if timeout is not None else self.timeout,
-                check=False,
+            process = self._execute(
+                command, timeout if timeout is not None else self.timeout
             )
         except FileNotFoundError as exc:
             raise AdbError(f"adb not found: {self.adb_path}") from exc
@@ -40,10 +59,44 @@ class AdbClient:
 
         if process.returncode != 0:
             stderr = process.stderr.decode("utf-8", errors="replace").strip()
-            raise AdbError(f"adb command failed ({process.returncode}): {stderr or command}")
+            if allow_reconnect and self._is_disconnected(stderr):
+                for _ in range(max(0, self.reconnect_attempts)):
+                    if self.reconnect():
+                        return self._run(
+                            args,
+                            timeout=timeout,
+                            binary=binary,
+                            allow_reconnect=False,
+                        )
+            raise AdbError(
+                f"adb command failed ({process.returncode}): {stderr or command}"
+            )
         if binary:
             return process.stdout
         return process.stdout.decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _is_disconnected(message: str) -> bool:
+        lowered = message.lower()
+        return any(hint in lowered for hint in _DISCONNECT_HINTS)
+
+    def reconnect(self) -> bool:
+        """断开后执行有限次数重连，并确认设备重新在线。"""
+        command = [self.adb_path]
+        if self.serial:
+            command.extend(["-s", self.serial])
+        command.append("reconnect")
+        try:
+            subprocess.run(command, capture_output=True, timeout=10, check=False)
+            devices = self.list_devices(self.adb_path)
+        except (FileNotFoundError, subprocess.TimeoutExpired, AdbError):
+            return False
+        if self.serial:
+            return any(
+                device["serial"] == self.serial and device["state"] == "device"
+                for device in devices
+            )
+        return any(device["state"] == "device" for device in devices)
 
     @staticmethod
     def list_devices(adb_path: str = "adb") -> list[dict[str, str]]:
