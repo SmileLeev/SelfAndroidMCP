@@ -115,6 +115,20 @@ def test_launch_closes_popup() -> None:
     assert driver.clicks == [(960, 250)]
 
 
+class AppExitDriver(FakeDriver):
+    def current_package(self) -> str | None:
+        return "com.example.other"
+
+
+def test_recover_relaunches_after_app_exit() -> None:
+    driver = AppExitDriver(load_fixture("taobao_list.xml"))
+    adapter = TaobaoAdapter(DeviceController(driver), sleep=lambda _: None)
+
+    adapter.recover()
+
+    assert driver.packages == ["com.taobao.taobao"]
+
+
 def test_scroll_next_reuses_cached_tree() -> None:
     driver = CountingDriver(load_fixture("taobao_list.xml"))
     adapter = TaobaoAdapter(
