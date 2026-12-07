@@ -10,6 +10,7 @@ from core.action import Action, ActionResult, ActionType
 from core.adb import AdbClient, AdbError
 from core.image import crop_png
 from core.recovery import RecoveryManager
+from core.safety import find_forbidden_action
 from core.selector import Selector
 from core.ui_diff import UiDiff, diff_ui_trees
 from core.ui_tree import UiNode, UiTree, parse_ui_tree
@@ -151,6 +152,7 @@ class DeviceController:
         screen_size: tuple[int, int] | None = None,
         recovery: RecoveryManager | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        read_only: bool = True,
     ) -> None:
         self.driver = driver
         self.recovery = recovery or RecoveryManager()
@@ -158,6 +160,7 @@ class DeviceController:
         self._screen_size = screen_size or driver.get_screen_size()
         self._tree: UiTree | None = None
         self._version = 0
+        self.read_only = read_only
 
     @property
     def screen_size(self) -> tuple[int, int] | None:
@@ -190,6 +193,10 @@ class DeviceController:
         node = tree.get(node_id)
         if node is None:
             raise DeviceError(f"node {node_id} not found or stale, please refresh ui tree")
+        if self.read_only:
+            forbidden = find_forbidden_action(f"{node.text} {node.description}")
+            if forbidden is not None:
+                raise DeviceError(f"只读模式禁止点击包含“{forbidden}”的控件")
         x, y = node.center
         self.driver.click(x, y)
 
