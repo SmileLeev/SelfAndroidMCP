@@ -141,9 +141,12 @@ class AdbClient:
     def click(self, x: int, y: int) -> None:
         self.shell("input", "tap", str(x), str(y))
 
-    def input_text(self, text: str) -> None:
+    def input_text(self, text: str, *, replace: bool = False) -> None:
         if any(ord(char) > 127 for char in text):
             raise AdbError("adb input 不支持中文输入，请切换 uiautomator2 驱动")
+        if replace:
+            self.shell("input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
+            self.shell("input", "keyevent", "KEYCODE_DEL")
         escaped = text.replace(" ", "%s")
         self.shell("input", "text", shlex.quote(escaped))
 

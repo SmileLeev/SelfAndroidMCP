@@ -42,7 +42,39 @@ def test_launch_and_search() -> None:
 
     assert adapter.search("A4打印纸 80g") is True
     assert driver.inputs == ["A4打印纸 80g"]
-    assert len(driver.clicks) >= 3
+    assert driver.clicks == [(640, 150), (100, 150)]
+
+
+@pytest.mark.parametrize(
+    "entry_attribute",
+    ['content-desc="搜索栏"', 'resource-id="com.taobao.taobao:id/search_bar_wrapper"'],
+)
+def test_taobao_search_opens_home_or_results_entry(entry_attribute: str) -> None:
+    class SearchDriver(FakeDriver):
+        def replace_text(self, text: str) -> None:
+            self.inputs.append(text)
+
+        def input_text(self, text: str) -> None:
+            pytest.fail("search must replace the previous query")
+
+        def click(self, x: int, y: int) -> None:
+            super().click(x, y)
+            if len(self.clicks) == 1:
+                self.xml = """<hierarchy>
+                    <node class="android.widget.EditText" clickable="true"
+                          bounds="[0,0][200,100]" />
+                    <node content-desc="搜索" clickable="true" bounds="[200,0][300,100]" />
+                </hierarchy>"""
+
+    driver = SearchDriver(f"""<hierarchy>
+        <node content-desc="搜索" clickable="true" bounds="[500,100][600,200]" />
+        <node {entry_attribute} clickable="true" bounds="[100,100][500,200]" />
+    </hierarchy>""")
+    adapter = TaobaoAdapter(DeviceController(driver), sleep=lambda _: None)
+
+    assert adapter.search("A4 打印纸") is True
+    assert driver.inputs == ["A4 打印纸"]
+    assert driver.clicks == [(300, 150), (100, 50), (250, 50)]
 
 
 def test_get_product_list_and_open_product() -> None:

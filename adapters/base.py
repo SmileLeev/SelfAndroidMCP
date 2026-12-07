@@ -49,20 +49,25 @@ class BaseShoppingAdapter:
         return True
 
     def search(self, keyword: str) -> bool:
-        entry = self.device.wait_for(self.profile.search_entry, timeout=8)
-        if entry is not None and not self.profile.search_input.matches(entry):
-            self.device.click_node(entry.short_id)
+        def click_current(node_id: str) -> None:
+            tree = self.device.get_ui_tree(refresh=False)
+            self.device.click_node(node_id, page_version=tree.page_version)
 
-        input_node = self.device.wait_for(self.profile.search_input, timeout=8)
+        input_node = self.device.wait_for(
+            (self.profile.search_input, *self.profile.search_entry), timeout=8
+        )
+        if input_node is not None and not self.profile.search_input.matches(input_node):
+            click_current(input_node.short_id)
+            input_node = self.device.wait_for(self.profile.search_input, timeout=8)
         if input_node is None:
             raise DeviceError(f"{self.platform}: search input not found")
-        self.device.click_node(input_node.short_id)
-        self.device.input_text(keyword)
+        click_current(input_node.short_id)
+        self.device.input_text(keyword, replace=True)
 
         if self.profile.search_confirm is not None:
             confirm = self.device.wait_for(self.profile.search_confirm, timeout=5)
-            if confirm is not None and confirm.short_id != input_node.short_id:
-                self.device.click_node(confirm.short_id)
+            if confirm is not None and not self.profile.search_input.matches(confirm):
+                click_current(confirm.short_id)
         self._sleep(0.8)
         self._dismiss_popups()
         return True

@@ -50,7 +50,7 @@ class PlatformProfile:
         platform: str,
         package_name: str,
         *,
-        search_entry: Selector | None = None,
+        search_entry: Selector | tuple[Selector, ...] | None = None,
         search_input: Selector | None = None,
         search_confirm: Selector | None = None,
         product_card: Selector | None = None,
@@ -67,7 +67,8 @@ class PlatformProfile:
     ) -> None:
         self.platform = platform
         self.package_name = package_name
-        self.search_entry = search_entry or Selector(text="搜索", clickable=True)
+        entry = search_entry or Selector(text="搜索", clickable=True)
+        self.search_entry = (entry,) if isinstance(entry, Selector) else entry
         self.search_input = search_input or Selector(class_name="android.widget.EditText")
         self.search_confirm = search_confirm or Selector(text="搜索", clickable=True)
         self.product_card = product_card

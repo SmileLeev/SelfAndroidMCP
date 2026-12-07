@@ -19,6 +19,7 @@ class Selector(BaseModel):
     description: str | None = None
     clickable: bool | None = None
     index: int | None = None
+    labels: tuple[str, ...] | None = None
 
     def matches(self, node: UiNode) -> bool:
         if self.text is not None and node.text != self.text:
@@ -35,6 +36,12 @@ class Selector(BaseModel):
         if self.class_name is not None and node.class_name != self.class_name:
             return False
         if self.description is not None and node.description != self.description:
+            return False
+        if (
+            self.labels is not None
+            and node.text not in self.labels
+            and node.description not in self.labels
+        ):
             return False
         if self.clickable is not None and node.clickable != self.clickable:
             return False

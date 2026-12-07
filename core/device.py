@@ -34,6 +34,9 @@ class DeviceDriver(ABC):
     @abstractmethod
     def input_text(self, text: str) -> None: ...
 
+    def replace_text(self, text: str) -> None:
+        self.input_text(text)
+
     @abstractmethod
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None: ...
 
@@ -86,6 +89,9 @@ class AdbDriver(DeviceDriver):
     def input_text(self, text: str) -> None:
         self.client.input_text(text)
 
+    def replace_text(self, text: str) -> None:
+        self.client.input_text(text, replace=True)
+
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None:
         self.client.swipe(x1, y1, x2, y2, duration_ms)
 
@@ -129,6 +135,9 @@ class Uiautomator2Driver(DeviceDriver):
 
     def input_text(self, text: str) -> None:
         self._device.send_keys(text)
+
+    def replace_text(self, text: str) -> None:
+        self._device.send_keys(text, clear=True)
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None:
         self._device.swipe(x1, y1, x2, y2, duration=duration_ms / 1000)
@@ -248,9 +257,12 @@ class DeviceController:
         x, y = node.center
         self.driver.click(x, y)
 
-    def input_text(self, text: str) -> None:
+    def input_text(self, text: str, *, replace: bool = False) -> None:
         try:
-            self.driver.input_text(text)
+            if replace:
+                self.driver.replace_text(text)
+            else:
+                self.driver.input_text(text)
         except AdbError as exc:
             raise DeviceError(str(exc)) from exc
 
@@ -295,13 +307,19 @@ class DeviceController:
         return crop_png(data, region) or data
 
     def wait_for(
-        self, selector: Selector, timeout: float = 10.0, interval: float = 0.5
+        self,
+        selector: Selector | tuple[Selector, ...],
+        timeout: float = 10.0,
+        interval: float = 0.5,
     ) -> UiNode | None:
         deadline = time.monotonic() + timeout
+        selectors = (selector,) if isinstance(selector, Selector) else selector
         while True:
-            node = self.get_ui_tree(refresh=True).find(selector)
-            if node is not None:
-                return node
+            tree = self.get_ui_tree(refresh=True)
+            for candidate in selectors:
+                node = tree.find(candidate)
+                if node is not None:
+                    return node
             if time.monotonic() >= deadline:
                 return None
             self._sleep(interval)
