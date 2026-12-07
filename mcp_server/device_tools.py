@@ -80,9 +80,22 @@ def tool_specs(
         return {"found": node is not None, "node": node.to_dict() if node else None}
 
     def screenshot(arguments: dict) -> dict:
-        if arguments.get("region"):
-            raise DeviceError("region screenshot is not supported in this version")
-        data = get_controller().screenshot(arguments.get("path"))
+        region = arguments.get("region")
+        box: tuple[int, int, int, int] | None = None
+        if region is not None:
+            if not isinstance(region, dict):
+                raise DeviceError("region must be an object with x, y, width, height")
+            try:
+                x = int(region["x"])
+                y = int(region["y"])
+                width = int(region["width"])
+                height = int(region["height"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise DeviceError("region requires x, y, width, height") from exc
+            if width <= 0 or height <= 0:
+                raise DeviceError("region width and height must be positive")
+            box = (x, y, x + width, y + height)
+        data = get_controller().screenshot(arguments.get("path"), region=box)
         return {"ok": True, "bytes": len(data)}
 
     def batch_execute(arguments: dict) -> dict:
@@ -175,7 +188,7 @@ def tool_specs(
         },
         {
             "name": "screenshot",
-            "description": "截取当前屏幕，默认仅返回字节数",
+            "description": "截取屏幕，可按 region 裁剪，默认仅返回字节数",
             "inputSchema": {
                 "type": "object",
                 "properties": {

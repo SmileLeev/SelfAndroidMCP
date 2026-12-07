@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import io
+
 import pytest
 
 from core.action import Action, ActionType
 from core.device import DeviceController, DeviceError
 from core.selector import Selector
+from mcp_server.device_tools import tool_specs
 from tests.helpers import FakeDriver, load_fixture
 
 
@@ -69,3 +72,47 @@ def test_diff_marks_page_change() -> None:
 
     assert diff.changed is True
     assert diff.changed_nodes
+
+
+def test_screenshot_region_crops_png() -> None:
+    Image = pytest.importorskip("PIL.Image")
+    buffer = io.BytesIO()
+    Image.new("RGB", (100, 80), "white").save(buffer, format="PNG")
+    png = buffer.getvalue()
+
+    class PngDriver(FakeDriver):
+        def screenshot(self, path: str | None = None) -> bytes:
+            return png
+
+    controller = DeviceController(
+        PngDriver(load_fixture("taobao_list.xml")), sleep=lambda _: None
+    )
+
+    cropped = controller.screenshot(region=(10, 20, 60, 70))
+    with Image.open(io.BytesIO(cropped)) as image:
+        assert image.size == (50, 50)
+
+    assert controller.screenshot(region=(10, 10, 5, 5)) == png
+
+
+def test_screenshot_tool_accepts_region() -> None:
+    class StubController:
+        def __init__(self) -> None:
+            self.calls: list[tuple[int, int, int, int] | None] = []
+
+        def screenshot(self, path=None, region=None):
+            self.calls.append(region)
+            return b"0123456789"
+
+    stub = StubController()
+    specs = {spec["name"]: spec for spec in tool_specs(lambda: stub)}
+
+    result = specs["screenshot"]["handler"](
+        {"region": {"x": 1, "y": 2, "width": 3, "height": 4}}
+    )
+
+    assert result["bytes"] == 10
+    assert stub.calls == [(1, 2, 4, 6)]
+
+    with pytest.raises(DeviceError):
+        specs["screenshot"]["handler"]({"region": {"x": 0, "y": 0, "width": 0, "height": 1}})

@@ -73,6 +73,31 @@ def test_ocr_without_engine_returns_reason() -> None:
     assert reason == "ocr engine not configured"
 
 
+def test_ocr_extract_crops_region() -> None:
+    Image = pytest.importorskip("PIL.Image")
+    import io
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (100, 80), "white").save(buffer, format="PNG")
+    png = buffer.getvalue()
+
+    class SizeEngine:
+        def __init__(self) -> None:
+            self.size: tuple[int, int] | None = None
+
+        def recognize(self, image: bytes) -> list[OcrText]:
+            with Image.open(io.BytesIO(image)) as opened:
+                self.size = opened.size
+            return [OcrText(text="ok", confidence=0.9)]
+
+    engine = SizeEngine()
+    lines, error = OcrFallback(engine).extract(png, region=(10, 20, 60, 70))
+
+    assert error is None
+    assert len(lines) == 1
+    assert engine.size == (50, 50)
+
+
 def test_template_match_finds_patch() -> None:
     matcher = TemplateMatcher(threshold=0.9)
     if not matcher.available():

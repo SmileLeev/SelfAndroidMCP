@@ -5,6 +5,8 @@ from typing import Protocol
 
 from pydantic import BaseModel
 
+from core.image import crop_png
+
 
 class PerceptionUnavailable(RuntimeError):
     pass
@@ -71,9 +73,15 @@ class OcrFallback:
     def __init__(self, engine: OcrEngine | None = None) -> None:
         self.engine = engine
 
-    def extract(self, image: bytes) -> tuple[list[OcrText], str | None]:
+    def extract(
+        self,
+        image: bytes,
+        region: tuple[int, int, int, int] | None = None,
+    ) -> tuple[list[OcrText], str | None]:
         if self.engine is None:
             return [], "ocr engine not configured"
+        if region is not None:
+            image = crop_png(image, region) or image
         try:
             return self.engine.recognize(image), None
         except PerceptionUnavailable as exc:
