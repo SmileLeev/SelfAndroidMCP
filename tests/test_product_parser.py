@@ -76,3 +76,36 @@ def test_parse_shipping_from_visible_text() -> None:
     assert shipping("快递费：12.5") == 12.5
     assert shipping("满99包邮") is None
     assert shipping("不包邮") is None
+
+
+def test_parse_list_prefers_product_title_over_shop_name() -> None:
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+    <node index="0" class="android.widget.FrameLayout" package="com.jingdong.app.mall"
+          clickable="false" bounds="[0,0][1080,2340]">
+        <node index="1" class="android.view.ViewGroup" clickable="true" bounds="[0,100][1080,700]">
+            <node index="2" text="天​章​（​T​A​N​G​O​）​A​4​打印纸50张/包"
+                  class="android.widget.TextView" clickable="false" bounds="[40,120][1000,190]" />
+            <node index="3" class="android.view.ViewGroup" clickable="false"
+                  bounds="[40,300][1080,520]">
+                <node index="4" text="¥13.9" class="android.widget.TextView"
+                      clickable="false" bounds="[40,310][160,380]" />
+                <node index="5" text="已售20万+" class="android.widget.TextView"
+                      clickable="false" bounds="[40,400][300,450]" />
+                <node index="6" text="天章标签打印京东自营旗舰店" class="android.widget.TextView"
+                      clickable="false" bounds="[40,460][700,510]" />
+                <node index="7" text="¥20" class="android.widget.TextView"
+                      clickable="false" bounds="[40,530][160,600]" />
+            </node>
+        </node>
+    </node>
+</hierarchy>"""
+    profile = PlatformProfile(platform="jd", package_name="com.jingdong.app.mall")
+    products, notes = ProductParser(profile).parse_list(parse_ui_tree(xml))
+
+    assert notes == []
+    assert len(products) == 1
+    assert products[0].title == "天章（TANGO）A4打印纸50张/包"
+    assert products[0].display_price == 13.9
+    assert products[0].sales == 200000
+    assert products[0].shop_name == "天章标签打印京东自营旗舰店"

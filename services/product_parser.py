@@ -27,6 +27,11 @@ _SHIPPING_FEE_RE = re.compile(
 
 _TITLE_EXCLUDE = (
     "热销榜",
+    "人浏览",
+    "人加购",
+    "种草",
+    "来逛",
+    "好评",
     "包邮",
     "优惠券",
     "分期",
@@ -168,6 +173,7 @@ class ProductParser:
         products: list[Product] = []
         notes: list[str] = []
         seen: set[tuple[str, float]] = set()
+        seen_cards: set[str] = set()
 
         for node in tree.iter_nodes():
             if not node.text:
@@ -181,18 +187,18 @@ class ProductParser:
                 continue
 
             card = self._find_card(tree, node)
-            title_node = self._find_title(tree, card)
+            if card.short_id in seen_cards:
+                continue
+            title_node = self._find_title(tree, card, node)
             if title_node is None:
                 notes.append(f"价格节点 {node.short_id} 未找到对应标题")
                 continue
-            key = (title_node.text, price)
+            key = (self._clean_text(self._node_text(title_node)), price)
             if key in seen:
                 continue
             seen.add(key)
 
-            sales_node = self._find_by_resource_or_regex(
-                tree, card, self.profile.sales_resource_ids, self.profile.sales_regex
-            )
+            sales_node = self._find_sales(tree, card)
             shop_node = self._find_shop(tree, card)
             url = self._find_url(tree, card)
             confidence = 0.55
@@ -203,11 +209,12 @@ class ProductParser:
             if sales_node:
                 confidence += 0.05
 
+            seen_cards.add(card.short_id)
             products.append(
                 Product(
                     platform=self.profile.platform,
                     product_id=self._extract_product_id(card),
-                    title=title_node.text.strip(),
+                    title=self._clean_text(self._node_text(title_node)),
                     shop_name=shop_node.text.strip() if shop_node else None,
                     display_price=price,
                     sales=(
@@ -237,7 +244,7 @@ class ProductParser:
         original_text = self._node_text(original_node)
         return ProductDetail(
             platform=self.profile.platform,
-            title=self._node_text(title_node),
+            title=self._clean_text(self._node_text(title_node)),
             shop_name=shop_node.text.strip() if shop_node else None,
             display_price=extract_price(price_text, self.profile.price_regex),
             original_price=self._price_after_markers(original_text),
@@ -309,7 +316,7 @@ class ProductParser:
         candidates = [
             (index, line)
             for index, line in enumerate(lines[:price_index])
-            if self._is_title(line.text)
+            if self._is_ocr_title(line.text)
         ]
         if price_bounds is not None:
             scored: list[tuple[int, int, TextLineLike]] = []
@@ -342,7 +349,7 @@ class ProductParser:
             return [fallback] if fallback else []
         candidates: list[tuple[tuple[int, int, int, int], int, TextLineLike]] = []
         for index, line in enumerate(lines):
-            if index == price_index or not self._is_title(line.text):
+            if index == price_index or not self._is_ocr_title(line.text):
                 continue
             bounds = self._line_bounds(line)
             if bounds is None or bounds[3] > price_bounds[1]:
@@ -450,10 +457,32 @@ class ProductParser:
             if matched is not None:
                 return matched
 
+        chain: list[UiNode] = []
         current = tree.get(price_node.parent) if price_node.parent else None
-        fallback = current or price_node
         while current is not None:
-            if any(self._is_title(candidate.text) for candidate in tree.subtree(current.short_id)):
+            chain.append(current)
+            current = tree.get(current.parent) if current.parent else None
+
+        def has_title_above(card: UiNode) -> bool:
+            return any(
+                self._is_title(self._node_text(candidate))
+                and not self._is_shop_name(self._node_text(candidate))
+                and candidate.bounds.bottom <= price_node.bounds.top + 4
+                for candidate in tree.subtree(card.short_id)
+            )
+
+        # 京东等列表的卡片是可点击容器，优先取最近的可点击祖先，避免停在价格行内
+        for card in chain:
+            if card.clickable and has_title_above(card):
+                return card
+
+        fallback = chain[0] if chain else price_node
+        for current in chain:
+            if any(
+                self._is_title(self._node_text(candidate))
+                and not self._is_shop_name(self._node_text(candidate))
+                for candidate in tree.subtree(current.short_id)
+            ):
                 return current
             if current.clickable:
                 fallback = current
@@ -462,16 +491,44 @@ class ProductParser:
             current = tree.get(current.parent) if current.parent else None
         return fallback
 
-    def _find_title(self, tree: UiTree, card: UiNode) -> UiNode | None:
+    def _find_title(
+        self, tree: UiTree, card: UiNode, price_node: UiNode | None = None
+    ) -> UiNode | None:
         candidates = tree.subtree(card.short_id)
         for node in candidates:
-            if _matches_any(node.resource_id, self.profile.title_resource_ids) and node.text:
+            if _matches_any(
+                node.resource_id, self.profile.title_resource_ids
+            ) and self._node_text(node):
                 return node
-        titles = [node for node in candidates if self._is_title(node.text)]
+        titles = [
+            node
+            for node in candidates
+            if self._is_title(self._node_text(node))
+            and not self._is_shop_name(self._node_text(node))
+        ]
         if not titles:
             return None
+        if price_node is not None:
+            above = [node for node in titles if node.bounds.bottom <= price_node.bounds.top + 4]
+            if above:
+                # 取价格上方最近的标题节点，避免跨卡片误取顶部标题
+                above.sort(key=lambda node: node.bounds.bottom, reverse=True)
+                return above[0]
         titles.sort(key=lambda node: (node.bounds.top, node.bounds.left))
         return titles[0]
+
+    @staticmethod
+    def _is_shop_name(text: str) -> bool:
+        value = text.strip()
+        return len(value) <= 20 and value.endswith(("旗舰店", "专营店", "专卖店", "店"))
+
+    @staticmethod
+    def _clean_text(text: str) -> str:
+        """去掉零宽字符、京东卡片前缀标签并压缩空白。"""
+        value = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text)
+        value = re.sub(r"^(?:自营|广告|买过的店|京东自营)[,，]\s*", "", value)
+        value = re.sub(r"^(?:自营|广告|买过的店|京东自营)[,，]\s*", "", value)
+        return re.sub(r"\s+", " ", value).strip()
 
     def _is_title(self, text: str) -> bool:
         text = text.strip()
@@ -483,9 +540,15 @@ class ProductParser:
             return False
         if re.search(r"\d+\s*[-~至]?\s*\d*\s*元", text):
             return False
-        if any(separator in text for separator in _SPEC_SEPARATORS):
+        if re.search(r"榜[·•]?\s*第?\s*\d*\s*名", text):
             return False
         return not any(keyword in text for keyword in _TITLE_EXCLUDE)
+
+    def _is_ocr_title(self, text: str) -> bool:
+        """OCR 规格行形如「1x500张|木浆|纸盒」，可点击标题自身允许包含竖线。"""
+        return self._is_title(text) and not any(
+            separator in text for separator in _SPEC_SEPARATORS
+        )
 
     def _find_by_resource_or_regex(
         self, tree: UiTree, card: UiNode, resource_ids: Iterable[str], pattern: str
@@ -500,13 +563,36 @@ class ProductParser:
                 return node
         return None
 
+    def _find_sales(self, tree: UiTree, card: UiNode) -> UiNode | None:
+        """销量优先取「已售/销量」，排除浏览、加购等非成交口径。"""
+        nodes = tree.subtree(card.short_id)
+        for node in nodes:
+            if node.text and _matches_any(node.resource_id, self.profile.sales_resource_ids):
+                return node
+        texts = [
+            node
+            for node in nodes
+            if node.text and re.search(self.profile.sales_regex, node.text)
+        ]
+        for node in texts:
+            if re.search(r"已售|销量|月销|付款人数", node.text):
+                return node
+        skip = ("浏览", "加购", "种草", "来逛")
+        for node in texts:
+            if not any(keyword in node.text for keyword in skip):
+                return node
+        return None
+
     def _find_shop(self, tree: UiTree, card: UiNode | None) -> UiNode | None:
         nodes = tree.subtree(card.short_id) if card else tree.iter_nodes()
         for node in nodes:
             if node.text and _matches_any(node.resource_id, self.profile.shop_resource_ids):
                 return node
+        skip = {"买过的店", "进店", "店铺", "关注店铺", "逛店铺"}
         for node in nodes:
             text = node.text.strip()
+            if text in skip:
+                continue
             if text and len(text) <= 20 and text.endswith(("店", "旗舰店", "专营店", "专卖店")):
                 return node
         return None
