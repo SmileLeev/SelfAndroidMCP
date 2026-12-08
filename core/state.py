@@ -9,17 +9,19 @@ class InvalidTransition(RuntimeError):
 
 # 状态机允许的流转，对应 README 13.1
 _ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
-    TaskStatus.IDLE: {TaskStatus.LAUNCHING, TaskStatus.FAILED},
+    TaskStatus.IDLE: {TaskStatus.LAUNCHING, TaskStatus.CANCELLED, TaskStatus.FAILED},
     TaskStatus.LAUNCHING: {
         TaskStatus.SEARCHING,
         TaskStatus.RECOVERING,
         TaskStatus.PAUSED,
+        TaskStatus.CANCELLED,
         TaskStatus.FAILED,
     },
     TaskStatus.SEARCHING: {
         TaskStatus.COLLECTING,
         TaskStatus.RECOVERING,
         TaskStatus.PAUSED,
+        TaskStatus.CANCELLED,
         TaskStatus.FAILED,
     },
     TaskStatus.COLLECTING: {
@@ -27,6 +29,7 @@ _ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
         TaskStatus.VERIFYING,
         TaskStatus.RECOVERING,
         TaskStatus.PAUSED,
+        TaskStatus.CANCELLED,
         TaskStatus.FAILED,
     },
     TaskStatus.VERIFYING: {
@@ -35,6 +38,7 @@ _ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
         TaskStatus.RECOVERING,
         TaskStatus.PAUSED,
         TaskStatus.MANUAL_REQUIRED,
+        TaskStatus.CANCELLED,
         TaskStatus.FAILED,
     },
     TaskStatus.RECOVERING: {
@@ -44,12 +48,22 @@ _ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
         TaskStatus.VERIFYING,
         TaskStatus.PAUSED,
         TaskStatus.MANUAL_REQUIRED,
+        TaskStatus.CANCELLED,
         TaskStatus.FAILED,
     },
-    TaskStatus.PAUSED: {TaskStatus.LAUNCHING, TaskStatus.FAILED},
-    TaskStatus.MANUAL_REQUIRED: {TaskStatus.RECOVERING, TaskStatus.FAILED},
+    TaskStatus.PAUSED: {
+        TaskStatus.LAUNCHING,
+        TaskStatus.CANCELLED,
+        TaskStatus.FAILED,
+    },
+    TaskStatus.MANUAL_REQUIRED: {
+        TaskStatus.RECOVERING,
+        TaskStatus.CANCELLED,
+        TaskStatus.FAILED,
+    },
     TaskStatus.COMPLETED: set(),
     TaskStatus.FAILED: set(),
+    TaskStatus.CANCELLED: set(),
 }
 
 

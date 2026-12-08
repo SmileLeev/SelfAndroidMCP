@@ -15,6 +15,7 @@ from services.collector import CollectionResult, Collector
 from services.comparator import Comparator
 from services.deduplicator import Deduplicator
 from services.price_calculator import calculate_actual_price, compute_unit_price
+from services.task_control import TaskCancelled, TaskControl, TaskPaused
 from storage.repository import ProductRepository, TaskRepository, product_storage_id
 
 logger = logging.getLogger(__name__)
@@ -33,10 +34,12 @@ class SearchService:
         max_pages: int = 10,
         allowed_packages: list[str] | None = None,
         min_action_interval: float = 0.0,
+        control: TaskControl | None = None,
     ) -> None:
         self.adapters = adapters
         self.repository = repository
         self.tasks = task_repository
+        self.control = control or TaskControl()
         self._sleep = sleep
         self.page_interval = page_interval
         self.max_pages = max_pages
@@ -95,6 +98,8 @@ class SearchService:
             raise ValueError(f"task not found: {task_id}")
         if context.status is TaskStatus.COMPLETED:
             raise ValueError(f"task already completed: {task_id}")
+        if context.status is TaskStatus.CANCELLED:
+            raise ValueError(f"task cancelled: {task_id}")
 
         if context.params:
             params = SearchParams.model_validate(context.params)
@@ -105,6 +110,7 @@ class SearchService:
                 filters=context.filters,
             )
         params = params.model_copy(update={"platforms": [context.platform]})
+        self.control.clear_pause(task_id)
         return self.search(params, resume_context=context)
 
     # ---------- 单平台流程 ----------
@@ -126,6 +132,7 @@ class SearchService:
         excluded: list[ExcludedItem] = []
         excluded_products: list[Product] = []
         stat = PlatformStat(platform=adapter.platform)
+        stat.task_id = context.task_id
 
         prior_products: list[Product] = []
         if resume_context is not None and self.repository is not None and context.collected_ids:
@@ -152,8 +159,10 @@ class SearchService:
                 context.collected_ids.extend(page_ids)
                 persisted_ids.update(page_ids)
             save(TaskStatus.COLLECTING)
+            self._checkpoint(context.task_id)
 
         try:
+            self._checkpoint(context.task_id)
             profile = getattr(adapter, "profile", None)
             if (
                 self.allowed_packages
@@ -176,6 +185,7 @@ class SearchService:
             adapter.search(params.keyword)
             adapter.apply_filters(params.filters)
             self._assert_no_manual(adapter)
+            self._checkpoint(context.task_id)
 
             machine.transition(TaskStatus.COLLECTING)
             save(TaskStatus.COLLECTING)
@@ -215,7 +225,7 @@ class SearchService:
             machine.transition(TaskStatus.VERIFYING)
             save(TaskStatus.VERIFYING)
             products = self._verify(
-                adapter, products, params, excluded, excluded_products
+                adapter, products, params, excluded, excluded_products, context.task_id
             )
             stat.verified = sum(1 for product in products if product.price_verified)
 
@@ -234,11 +244,21 @@ class SearchService:
             stat.pages = collection.pages_scanned
             stat.duplicates = collection.duplicates
             save(TaskStatus.COMPLETED)
+            self.control.clear(context.task_id)
             return products, excluded, stat
 
+        except TaskPaused as exc:
+            return self._finish_interrupted(
+                machine, context, save, stat, excluded, TaskStatus.PAUSED, str(exc)
+            )
+        except TaskCancelled as exc:
+            return self._finish_interrupted(
+                machine, context, save, stat, excluded, TaskStatus.CANCELLED, str(exc)
+            )
         except Exception as exc:  # noqa: BLE001 - 平台失败需记录并继续其他平台
             kind = classify_error(exc)
             logger.warning("%s search failed (%s): %s", adapter.platform, kind.value, exc)
+            self.control.clear(context.task_id)
             self._enter_recovery(machine, adapter, kind)
             stat.status = (
                 "manual_required"
@@ -264,6 +284,7 @@ class SearchService:
         params: SearchParams,
         excluded: list[ExcludedItem],
         excluded_products: list[Product],
+        task_id: str | None = None,
     ) -> list[Product]:
         if not params.verify_sku:
             return products
@@ -272,6 +293,8 @@ class SearchService:
         attempts = 0
         limit = max(0, params.verify_limit)
         for product in products:
+            if task_id is not None:
+                self._checkpoint(task_id)
             # 已核价、断点恢复后缺少节点引用或超出核价上限时，保留现有数据
             if product.price_verified or product.source_ref is None or attempts >= limit:
                 keep.append(product)
@@ -359,6 +382,33 @@ class SearchService:
         return price
 
     # ---------- 工具 ----------
+    def _checkpoint(self, task_id: str) -> None:
+        """在页边界与核价循环中响应暂停/取消请求。"""
+        if self.control.is_cancelled(task_id):
+            raise TaskCancelled(task_id)
+        if self.control.is_paused(task_id):
+            raise TaskPaused(task_id)
+
+    @staticmethod
+    def _finish_interrupted(
+        machine: TaskStateMachine,
+        context: TaskContext,
+        save: Callable[[TaskStatus, str | None], None],
+        stat: PlatformStat,
+        excluded: list[ExcludedItem],
+        target: TaskStatus,
+        message: str,
+    ) -> tuple[list[Product], list[ExcludedItem], PlatformStat]:
+        try:
+            machine.transition(target)
+        except InvalidTransition:
+            pass
+        stat.status = "paused" if target is TaskStatus.PAUSED else "cancelled"
+        stat.error = message
+        stat.collected = len(context.collected_ids)
+        save(target, error=message)
+        return [], excluded, stat
+
     def _throttle(self) -> None:
         """限制设备操作频率，避免短时间内高频点击。"""
         if self.min_action_interval <= 0:

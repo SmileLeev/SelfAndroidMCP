@@ -8,6 +8,7 @@ from core.config import Config, SearchConfig
 from core.device import DeviceController
 from models.product import Product
 from models.result import SearchParams
+from models.task import TaskContext, TaskStatus
 from perception.ocr import OcrFallback, build_ocr_engine
 from perception.pipeline import PerceptionPipeline
 from services.comparator import Comparator
@@ -106,6 +107,61 @@ def tool_specs(
             raise ValueError("taskId is required")
         return get_service().resume(str(task_id)).model_dump(mode="json")
 
+    def _load_task(task_id: str) -> tuple[SearchService, TaskContext]:
+        service = get_service()
+        if service.tasks is None:
+            raise RuntimeError("task repository is not configured")
+        context = service.tasks.load(task_id)
+        if context is None:
+            raise ValueError(f"task not found: {task_id}")
+        return service, context
+
+    def _progress_payload(context: TaskContext) -> dict:
+        return {
+            "taskId": context.task_id,
+            "platform": context.platform,
+            "keyword": context.keyword,
+            "status": context.status.value,
+            "page": context.page,
+            "collected": len(context.collected_ids),
+            "error": context.error,
+            "updatedAt": context.updated_at,
+        }
+
+    def _require_task_id(arguments: dict) -> str:
+        task_id = arguments.get("taskId")
+        if not task_id:
+            raise ValueError("taskId is required")
+        return str(task_id)
+
+    _TERMINAL = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+
+    def pause_task(arguments: dict) -> dict:
+        task_id = _require_task_id(arguments)
+        service, context = _load_task(task_id)
+        if context.status in _TERMINAL:
+            raise ValueError(f"task {task_id} is {context.status.value}, cannot pause")
+        service.control.request_pause(task_id)
+        if context.status is not TaskStatus.PAUSED:
+            context.update_status(TaskStatus.PAUSED)
+            service.tasks.save(context)
+        return _progress_payload(context)
+
+    def cancel_task(arguments: dict) -> dict:
+        task_id = _require_task_id(arguments)
+        service, context = _load_task(task_id)
+        if context.status in _TERMINAL:
+            raise ValueError(f"task {task_id} is {context.status.value}, cannot cancel")
+        service.control.request_cancel(task_id)
+        context.update_status(TaskStatus.CANCELLED)
+        service.tasks.save(context)
+        return _progress_payload(context)
+
+    def get_task_progress(arguments: dict) -> dict:
+        task_id = _require_task_id(arguments)
+        _, context = _load_task(task_id)
+        return _progress_payload(context)
+
     def _adapter(platform: str) -> BaseShoppingAdapter:
         service = get_service()
         adapter = service.adapters.get(platform)
@@ -194,6 +250,42 @@ def tool_specs(
                 "required": ["taskId"],
             },
             "handler": resume_search,
+        },
+        {
+            "name": "pauseTask",
+            "description": "请求暂停任务，在页边界与核价循环中生效，之后可用 resumeSearch 续采",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "taskId": {"type": "string"},
+                },
+                "required": ["taskId"],
+            },
+            "handler": pause_task,
+        },
+        {
+            "name": "cancelTask",
+            "description": "取消任务并保存为终态，取消后不可再续采",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "taskId": {"type": "string"},
+                },
+                "required": ["taskId"],
+            },
+            "handler": cancel_task,
+        },
+        {
+            "name": "getTaskProgress",
+            "description": "查询任务状态、当前页码、已采集数量与最近错误",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "taskId": {"type": "string"},
+                },
+                "required": ["taskId"],
+            },
+            "handler": get_task_progress,
         },
         {
             "name": "getProductDetail",
