@@ -149,8 +149,11 @@ def test_default_server_registers_all_tools() -> None:
         "batchExecute",
         "searchProducts",
         "compareProducts",
+        "pauseTask",
+        "cancelTask",
+        "getTaskProgress",
     } <= names
-    assert len(names) == 18
+    assert len(names) == 21
 
 
 def test_resume_search_tool_delegates_to_service() -> None:

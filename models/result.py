@@ -30,6 +30,7 @@ class ExcludedItem(BaseModel):
 
 class PlatformStat(BaseModel):
     platform: str
+    task_id: str | None = None
     collected: int = 0
     verified: int = 0
     excluded: int = 0

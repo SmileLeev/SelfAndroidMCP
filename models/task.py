@@ -20,6 +20,7 @@ class TaskStatus(str, Enum):
     RECOVERING = "recovering"
     MANUAL_REQUIRED = "manual_required"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class TaskContext(BaseModel):
