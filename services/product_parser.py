@@ -10,7 +10,8 @@ from models.product import Product, ProductDetail, now_cn
 
 DEFAULT_PRICE_REGEX = r"[¥￥]\s*(\d+(?:\.\d{1,2})?)"
 DEFAULT_SALES_REGEX = (
-    r"(?:已售|销量|月销|付款人数)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(万)?"
+    r"(?:已售|销量|月销|付款人数|已拼|已抢|总售|疯抢|热销)"
+    r"\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(万)?"
     r"|(\d+(?:\.\d+)?)\s*(万)?\s*(?:\+|人付款|人已买|人已购|人收货|件已售)"
 )
 class TextLineLike(Protocol):
@@ -51,13 +52,22 @@ _TITLE_EXCLUDE = (
     "秒杀",
     "回头客",
     "复购",
+    "近30天",
+    "拼过",
+    "已拼",
+    "已抢",
+    "总售",
+    "预计",
+    "送达",
+    "送货",
 )
 
 _SPEC_SEPARATORS = ("|", "｜")
 
 # 价格上方标题的最大垂直距离（像素），超出后回退到行序推断
 _TITLE_BLOCK_GAP = 180
-_TITLE_LINE_GAP = 32
+# 相邻标题行之间允许的空隙；促销信息行与标题之间通常更大
+_TITLE_LINE_GAP = 14
 
 _DETAIL_TITLE_EXCLUDE = (
     "点结束",
@@ -86,6 +96,7 @@ class PlatformProfile:
         sku_entry: Selector | None = None,
         result_tab: Selector | None = None,
         share_button: Selector | None = None,
+        prefer_ocr: bool = False,
         copy_link_text: str = "复制链接",
         product_card: Selector | None = None,
         price_resource_ids: Iterable[str] = (),
@@ -109,6 +120,7 @@ class PlatformProfile:
         self.sku_entry = sku_entry
         self.result_tab = result_tab
         self.share_button = share_button
+        self.prefer_ocr = prefer_ocr
         self.copy_link_text = copy_link_text
         self.product_card = product_card
         self.price_resource_ids = list(price_resource_ids)
@@ -281,7 +293,7 @@ class ProductParser:
             if not block:
                 notes.append(f"文本价格行 {line.text.strip()!r} 未找到标题")
                 continue
-            title = "".join(part.text.strip() for part in block)
+            title = self._clean_text("".join(part.text.strip() for part in block))
             key = (title, price)
             if key in seen:
                 continue
@@ -347,7 +359,7 @@ class ProductParser:
     def _title_block(
         self, lines: list[TextLineLike], price_index: int
     ) -> list[TextLineLike]:
-        """把价格上方同列的换行标题合并成完整标题，避免只取到最后一行续行。"""
+        """把价格上方同列的标题行合并成完整标题，同一行的分栏文本按 x 拼接。"""
         price_bounds = self._line_bounds(lines[price_index])
         if price_bounds is None:
             fallback = self._nearest_title(lines, price_index)
@@ -368,14 +380,37 @@ class ProductParser:
         if not candidates:
             fallback = self._nearest_title(lines, price_index)
             return [fallback] if fallback else []
-        candidates.sort(key=lambda item: (item[0][1], item[1]))
-        block = [candidates[-1]]
-        for previous in reversed(candidates[:-1]):
-            if block[0][0][1] - previous[0][3] <= _TITLE_LINE_GAP:
-                block.insert(0, previous)
-            else:
+        rows = self._group_title_rows(candidates)
+        block = rows[-1]
+        for row in reversed(rows[:-1]):
+            row_bottom = max(item[0][3] for item in row)
+            if block[0][0][1] - row_bottom > _TITLE_LINE_GAP:
                 break
+            block = row + block
         return [item[2] for item in block]
+
+    @staticmethod
+    def _group_title_rows(
+        candidates: list[tuple[tuple[int, int, int, int], int, TextLineLike]],
+    ) -> list[list[tuple[tuple[int, int, int, int], int, TextLineLike]]]:
+        """按垂直重叠把标题候选分成行，行内按 x 排序。"""
+        ordered = sorted(candidates, key=lambda item: (item[0][1], item[0][0]))
+        rows: list[list[tuple[tuple[int, int, int, int], int, TextLineLike]]] = []
+        for item in ordered:
+            bounds = item[0]
+            if rows:
+                row = rows[-1]
+                row_top = min(entry[0][1] for entry in row)
+                row_bottom = max(entry[0][3] for entry in row)
+                overlap = min(row_bottom, bounds[3]) - max(row_top, bounds[1])
+                smaller = min(row_bottom - row_top, bounds[3] - bounds[1])
+                if smaller > 0 and overlap >= smaller * 0.5:
+                    row.append(item)
+                    continue
+            rows.append([item])
+        for row in rows:
+            row.sort(key=lambda entry: entry[0][0])
+        return rows
 
     @staticmethod
     def _ocr_ref(line: TextLineLike) -> str | None:
@@ -392,6 +427,7 @@ class ProductParser:
         price_line = lines[price_index]
         if re.search(self.profile.sales_regex, price_line.text):
             return price_line
+        price_bounds = self._line_bounds(price_line)
         next_price = next(
             (
                 index
@@ -401,6 +437,20 @@ class ProductParser:
             len(lines),
         )
         for index in range(price_index + 1, min(next_price, price_index + 4)):
+            if price_bounds is not None:
+                bounds = self._line_bounds(lines[index])
+                if bounds is None:
+                    continue
+                same_row = min(bounds[3], price_bounds[3]) - max(bounds[1], price_bounds[1]) > 0
+                gap = max(bounds[0] - price_bounds[2], price_bounds[0] - bounds[2], 0)
+                if same_row and gap <= 60:
+                    # 同一行的销量通常在价格右侧
+                    pass
+                elif bounds[1] - price_bounds[3] <= 90 and gap == 0:
+                    # 价格下方同列的销量
+                    pass
+                else:
+                    continue
             if re.search(self.profile.sales_regex, lines[index].text):
                 return lines[index]
         return None
@@ -535,7 +585,13 @@ class ProductParser:
         value = re.sub(r"^I(?=[\u4e00-\u9fff【「『])", "", value)
         value = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", value)
         value = re.sub(r"^(?:自营|广告|买过的店|京东自营)[,，]\s*", "", value)
-        value = re.sub(r"^(?:自营|广告|买过的店|京东自营)[,，]\s*", "", value)
+        # OCR 列表标题会带促销角标前缀，如「双12」「12.12」「品牌直供」「天猫」
+        value = re.sub(
+            r"^(?:(?:品牌直供|品牌|天猫|淘宝|百亿补贴|官方|旗舰店|双\s*1[12]"
+            r"|取\s*\d{1,2}(?:\.\d{1,2})?|\d{1,2}\.\d{1,2})\s*)+",
+            "",
+            value,
+        )
         return re.sub(r"\s+", " ", value).strip()
 
     @staticmethod

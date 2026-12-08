@@ -152,6 +152,62 @@ def test_parse_text_lines_skips_price_without_title() -> None:
     assert len(notes) == 1
 
 
+def test_parse_text_lines_ignores_sales_in_other_column() -> None:
+    lines = [
+        OcrText(text="晨光A4复印纸500张", confidence=0.9, bounds=[20, 900, 500, 940]),
+        OcrText(text="券后¥11.86", confidence=0.5, bounds=[20, 1000, 200, 1040]),
+        OcrText(text="品牌热销199.9万+件", confidence=0.9, bounds=[560, 1045, 1000, 1085]),
+    ]
+    products, _ = ProductParser(PROFILE).parse_text_lines(lines)
+
+    assert len(products) == 1
+    assert products[0].display_price == 11.86
+    # 相邻卡片（右列）的销量不能被借用
+    assert products[0].sales is None
+
+
+def test_pipeline_refines_price_with_cropped_ocr() -> None:
+    Image = pytest.importorskip("PIL.Image")
+    import io
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (300, 220), "white").save(buffer, format="PNG")
+    png = buffer.getvalue()
+
+    class TwoPassEngine:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def recognize(self, image: bytes) -> list[OcrText]:
+            self.calls += 1
+            if self.calls == 1:
+                return [
+                    OcrText(
+                        text="晨光A4复印纸500张",
+                        confidence=0.9,
+                        bounds=[10, 40, 280, 80],
+                    ),
+                    OcrText(
+                        text="券后¥189已抢5.3万+件",
+                        confidence=0.5,
+                        bounds=[10, 120, 290, 160],
+                    ),
+                ]
+            return [OcrText(text="券后¥18.9已抢5.3万+件", confidence=0.6)]
+
+    pipeline = PerceptionPipeline(
+        ProductParser(PROFILE), ocr=OcrFallback(TwoPassEngine())
+    )
+    result = pipeline.collect_products(screenshot=png)
+
+    assert result.level is PerceptionLevel.OCR
+    assert len(result.products) == 1
+    product = result.products[0]
+    assert product.title == "晨光A4复印纸500张"
+    assert product.display_price == 18.9
+    assert product.sales == 53000
+
+
 def test_pipeline_prefers_accessibility() -> None:
     tree = parse_ui_tree(load_fixture("taobao_list.xml"))
     result = PerceptionPipeline(ProductParser(PROFILE)).collect_products(tree=tree)

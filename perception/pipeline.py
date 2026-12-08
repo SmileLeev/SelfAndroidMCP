@@ -1,20 +1,24 @@
 from __future__ import annotations
 
 import logging
+import re
 from enum import Enum
 
 from pydantic import BaseModel, Field
 
 from core.device import DeviceController
+from core.image import crop_png
 from core.recovery import MANUAL_KEYWORDS
 from core.ui_tree import UiTree
 from models.product import Product
 from perception.ocr import OcrFallback, OcrText
 from perception.template_match import TemplateMatcher, TemplateMatchResult
 from perception.vision import VisionClient, VisionUnavailable
-from services.product_parser import ProductParser
+from services.product_parser import ProductParser, extract_price
 
 logger = logging.getLogger(__name__)
+
+_PRICE_GLYPH_RE = re.compile(r"[¥￥]")
 
 EMPTY_RESULT_KEYWORDS = ("没有找到", "暂无相关", "无搜索结果", "未找到相关", "换个关键词")
 LOADING_KEYWORDS = ("加载中", "正在加载", "请稍候", "正在为你加载", "正在搜索")
@@ -126,6 +130,9 @@ class PerceptionPipeline:
     def _from_accessibility(
         self, tree: UiTree, reasons: list[str]
     ) -> PipelineResult | None:
+        if self.parser.profile.prefer_ocr:
+            reasons.append("该平台控件树字段不完整，按配置优先 OCR")
+            return None
         try:
             products, notes = self.parser.parse_list(tree)
         except Exception as exc:  # noqa: BLE001 - 降级流程需继续尝试下一层
@@ -167,13 +174,17 @@ class PerceptionPipeline:
         reasons: list[str],
         region: tuple[int, int, int, int] | None = None,
     ) -> PipelineResult | None:
-        lines, error = self.ocr.extract(image, region=region)
+        # 先裁剪到目标区域，保证后续按行裁剪复识别时的坐标与图像一致
+        if region is not None:
+            image = crop_png(image, region) or image
+        lines, error = self.ocr.extract(image)
         if error is not None:
             reasons.append(f"L2 OCR 不可用: {error}")
             return None
         if not lines:
             reasons.append("L2 OCR 未识别到文本")
             return None
+        lines = self._refine_price_lines(image, lines)
         products, notes = self.parser.parse_text_lines(lines)
         reasons.extend(notes)
         if not products:
@@ -242,6 +253,49 @@ class PerceptionPipeline:
         return None
 
     # ---------- 数据源读取 ----------
+    def _refine_price_lines(self, image: bytes, lines: list[OcrText]) -> list[OcrText]:
+        """价格小数点在整图中易被合并，按价格行裁剪放大后重识别。"""
+        refined: list[OcrText] = []
+        for line in lines:
+            if (
+                not line.bounds
+                or len(line.bounds) != 4
+                or not _PRICE_GLYPH_RE.search(line.text)
+            ):
+                refined.append(line)
+                continue
+            refined.append(self._refine_price_line(image, line))
+        return refined
+
+    def _refine_price_line(self, image: bytes, line: OcrText) -> OcrText:
+        bounds = line.bounds or []
+        left, top, right, bottom = (int(value) for value in bounds)
+        pad = 8
+        crop = crop_png(
+            image,
+            (max(left - pad, 0), max(top - pad, 0), right + pad, bottom + pad),
+            scale=2,
+        )
+        if crop is None:
+            return line
+        sub_lines, error = self.ocr.extract(crop)
+        if error is not None or not sub_lines:
+            return line
+        pattern = self.parser.profile.price_regex
+        best = next(
+            (
+                sub
+                for sub in sub_lines
+                if sub.text and extract_price(sub.text, pattern) is not None
+            ),
+            None,
+        )
+        if best is None or best.text == line.text:
+            return line
+        return line.model_copy(
+            update={"text": best.text, "confidence": best.confidence}
+        )
+
     def _read_tree(self, reasons: list[str]) -> UiTree | None:
         if self.device is None:
             return None
