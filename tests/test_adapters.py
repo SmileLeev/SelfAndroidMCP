@@ -3,8 +3,43 @@ from __future__ import annotations
 import pytest
 
 from adapters.taobao import TaobaoAdapter
+from adapters.xianyu import XianyuAdapter
 from core.device import DeviceController, DeviceError
 from tests.helpers import FakeDriver, load_fixture
+
+XIANYU_RESULTS_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+    <node index="0" class="android.widget.FrameLayout" package="com.taobao.idlefish"
+          clickable="false" bounds="[0,0][1080,2340]">
+        <node index="1" class="android.widget.EditText" clickable="false"
+              resource-id="com.taobao.idlefish:id/keyword_text" text="airpods pro3"
+              bounds="[161,124][387,176]" />
+        <node index="2" text="280" class="android.widget.TextView" clickable="true"
+              bounds="[55,1470][155,1525]" />
+    </node>
+</hierarchy>"""
+
+XIANYU_HOME_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+    <node index="0" class="android.widget.FrameLayout" package="com.taobao.idlefish"
+          clickable="false" bounds="[0,0][1080,2340]" />
+</hierarchy>"""
+
+
+def test_xianyu_resumes_from_manually_searched_results() -> None:
+    driver = FakeDriver(XIANYU_RESULTS_XML)
+    adapter = XianyuAdapter(DeviceController(driver), sleep=lambda _: None)
+
+    assert adapter.search("airpods pro3") is True
+    assert driver.inputs == []
+
+
+def test_xianyu_search_requires_matching_manual_query() -> None:
+    driver = FakeDriver(XIANYU_HOME_XML)
+    adapter = XianyuAdapter(DeviceController(driver), sleep=lambda _: None)
+
+    with pytest.raises(DeviceError, match="人工接管"):
+        adapter.search("airpods pro3")
 
 MANUAL_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <hierarchy rotation="0">
