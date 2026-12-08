@@ -44,6 +44,14 @@ def test_duplicate_by_title_variant_with_same_price() -> None:
     assert dedup.add(_product(title="整箱500张复印纸", display_price=12.6)) is None
 
 
+def test_duplicate_title_variant_with_leading_ocr_noise() -> None:
+    dedup = Deduplicator()
+    full = _product(title="晨光A4打印纸70g 300张 双面去静电", display_price=11.8)
+    noisy = _product(title="］晨光A4打印纸70g 300张", display_price=11.8)
+    assert dedup.add(full) is None
+    assert dedup.add(noisy) == "duplicate_title_variant"
+
+
 def test_disabled_deduplicator_accepts_everything() -> None:
     dedup = Deduplicator(enabled=False)
     assert dedup.add(_product(product_id="1")) is None

@@ -152,6 +152,25 @@ def test_parse_text_lines_skips_price_without_title() -> None:
     assert len(notes) == 1
 
 
+def test_parse_text_lines_merges_short_title_continuation() -> None:
+    lines = [
+        OcrText(text="天猫双12晨光A4打印纸复", confidence=0.6, bounds=[567, 975, 1029, 1020]),
+        OcrText(text="印纸整箱", confidence=0.6, bounds=[563, 1030, 730, 1075]),
+        OcrText(
+            text="搜索热度超2.2万同类商品", confidence=0.9, bounds=[560, 1081, 940, 1122]
+        ),
+        OcrText(
+            text="¥90补贴后6000+人付款", confidence=0.5, bounds=[560, 1152, 954, 1197]
+        ),
+    ]
+    products, _ = ProductParser(PROFILE).parse_text_lines(lines)
+
+    assert len(products) == 1
+    assert products[0].title == "晨光A4打印纸复印纸整箱"
+    assert products[0].display_price == 90.0
+    assert products[0].sales == 6000
+
+
 def test_parse_text_lines_ignores_sales_in_other_column() -> None:
     lines = [
         OcrText(text="晨光A4复印纸500张", confidence=0.9, bounds=[20, 900, 500, 940]),

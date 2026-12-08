@@ -60,6 +60,11 @@ _TITLE_EXCLUDE = (
     "预计",
     "送达",
     "送货",
+    "按钮",
+    "回到列表",
+    "进店",
+    "店铺订阅",
+    "本月上新",
 )
 
 _SPEC_SEPARATORS = ("|", "｜")
@@ -366,7 +371,7 @@ class ProductParser:
             return [fallback] if fallback else []
         candidates: list[tuple[tuple[int, int, int, int], int, TextLineLike]] = []
         for index, line in enumerate(lines):
-            if index == price_index or not self._is_ocr_title(line.text):
+            if index == price_index or not self._is_title_piece(line.text):
                 continue
             bounds = self._line_bounds(line)
             if bounds is None or bounds[3] > price_bounds[1]:
@@ -387,6 +392,9 @@ class ProductParser:
             if block[0][0][1] - row_bottom > _TITLE_LINE_GAP:
                 break
             block = row + block
+        if not any(self._is_ocr_title(item[2].text) for item in block):
+            fallback = self._nearest_title(lines, price_index)
+            return [fallback] if fallback else []
         return [item[2] for item in block]
 
     @staticmethod
@@ -587,7 +595,7 @@ class ProductParser:
         value = re.sub(r"^(?:自营|广告|买过的店|京东自营)[,，]\s*", "", value)
         # OCR 列表标题会带促销角标前缀，如「双12」「12.12」「品牌直供」「天猫」
         value = re.sub(
-            r"^(?:(?:品牌直供|品牌|天猫|淘宝|百亿补贴|官方|旗舰店|双\s*1[12]"
+            r"^(?:(?:品牌直供|品牌|天猫|大猫|淘宝|百亿补贴|官方|旗舰店|双\s*1[12]"
             r"|取\s*\d{1,2}(?:\.\d{1,2})?|\d{1,2}\.\d{1,2})\s*)+",
             "",
             value,
@@ -601,9 +609,9 @@ class ProductParser:
         value = re.sub(r"^(?:官方正品|品牌|自营)\s*", "", value)
         return value or None
 
-    def _is_title(self, text: str) -> bool:
+    def _is_title(self, text: str, min_len: int = 6) -> bool:
         text = text.strip()
-        if len(text) < 6 or len(text) > 120:
+        if len(text) < min_len or len(text) > 120:
             return False
         if re.match(r"^[\"“”].*[\"“”]$", text):
             # 抖音卡片里的用户评价短句，如「"双面还不透超赞"」
@@ -624,6 +632,12 @@ class ProductParser:
     def _is_ocr_title(self, text: str) -> bool:
         """OCR 规格行形如「1x500张|木浆|纸盒」，可点击标题自身允许包含竖线。"""
         return self._is_title(text) and not any(
+            separator in text for separator in _SPEC_SEPARATORS
+        )
+
+    def _is_title_piece(self, text: str) -> bool:
+        """标题续行可能只有两三个字，拼接时仍纳入候选，最终要求至少一行完整标题。"""
+        return self._is_title(text, min_len=2) and not any(
             separator in text for separator in _SPEC_SEPARATORS
         )
 
