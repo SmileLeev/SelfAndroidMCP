@@ -13,5 +13,6 @@ class DouyinAdapter(BaseShoppingAdapter):
         search_steps=(Selector(labels=("商城，按钮", "已选中，商城，按钮"), clickable=True),),
         search_entry=Selector(description="搜索", clickable=True),
         search_confirm=Selector(text="搜索"),
+        result_tab=Selector(text="商品"),
         popup_close_texts=["关闭", "以后再说", "我知道了", "跳过"],
     )

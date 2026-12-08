@@ -93,6 +93,13 @@ class BaseShoppingAdapter:
                 click_current(confirm.short_id)
         self._sleep(0.8)
         self._dismiss_popups()
+        # 抖音等平台默认落在「综合」标签，切换到商品标签才能拿到商品卡片
+        if self.profile.result_tab is not None:
+            tab = self.device.wait_for(self.profile.result_tab, timeout=3)
+            if tab is not None:
+                click_current(tab.short_id)
+                self._sleep(1.2)
+                self._dismiss_popups()
         return True
 
     def apply_filters(self, filters: dict) -> None:

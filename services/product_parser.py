@@ -50,6 +50,7 @@ _TITLE_EXCLUDE = (
     "直降",
     "秒杀",
     "回头客",
+    "复购",
 )
 
 _SPEC_SEPARATORS = ("|", "｜")
@@ -83,6 +84,7 @@ class PlatformProfile:
         search_input: Selector | None = None,
         search_confirm: Selector | None = None,
         sku_entry: Selector | None = None,
+        result_tab: Selector | None = None,
         share_button: Selector | None = None,
         copy_link_text: str = "复制链接",
         product_card: Selector | None = None,
@@ -105,6 +107,7 @@ class PlatformProfile:
         self.search_input = search_input or Selector(class_name="android.widget.EditText")
         self.search_confirm = search_confirm or Selector(text="搜索", clickable=True)
         self.sku_entry = sku_entry
+        self.result_tab = result_tab
         self.share_button = share_button
         self.copy_link_text = copy_link_text
         self.product_card = product_card
@@ -176,13 +179,15 @@ class ProductParser:
         seen_cards: set[str] = set()
 
         for node in tree.iter_nodes():
-            if not node.text:
+            # 抖音等列表把完整价格放在 contentDescription，text 只拆出「¥」「2」「.9」
+            text = self._node_text(node)
+            if not text:
                 continue
             if self.profile.price_resource_ids and not _matches_any(
                 node.resource_id, self.profile.price_resource_ids
-            ) and not re.match(r"^[¥￥]", node.text.strip()):
+            ) and not re.match(r"^[¥￥]", text.strip()):
                 continue
-            price = extract_price(node.text, self.profile.price_regex)
+            price = extract_price(text, self.profile.price_regex)
             if price is None:
                 continue
 
@@ -215,7 +220,7 @@ class ProductParser:
                     platform=self.profile.platform,
                     product_id=self._extract_product_id(card),
                     title=self._clean_text(self._node_text(title_node)),
-                    shop_name=shop_node.text.strip() if shop_node else None,
+                    shop_name=self._clean_shop(shop_node.text if shop_node else None),
                     display_price=price,
                     sales=(
                         parse_sales(sales_node.text, self.profile.sales_regex)
@@ -245,7 +250,7 @@ class ProductParser:
         return ProductDetail(
             platform=self.profile.platform,
             title=self._clean_text(self._node_text(title_node)),
-            shop_name=shop_node.text.strip() if shop_node else None,
+            shop_name=self._clean_shop(shop_node.text if shop_node else None),
             display_price=extract_price(price_text, self.profile.price_regex),
             original_price=self._price_after_markers(original_text),
             shipping=self._shipping_from(tree.iter_nodes()),
@@ -525,14 +530,27 @@ class ProductParser:
     @staticmethod
     def _clean_text(text: str) -> str:
         """去掉零宽字符、京东卡片前缀标签并压缩空白。"""
-        value = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text)
+        # 抖音标题前的角标图标在控件树里表现为「I」+零宽字符或直接接中文
+        value = re.sub(r"^I\u200b+(?=\S)", "", text)
+        value = re.sub(r"^I(?=[\u4e00-\u9fff【「『])", "", value)
+        value = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", value)
         value = re.sub(r"^(?:自营|广告|买过的店|京东自营)[,，]\s*", "", value)
         value = re.sub(r"^(?:自营|广告|买过的店|京东自营)[,，]\s*", "", value)
         return re.sub(r"\s+", " ", value).strip()
 
+    @staticmethod
+    def _clean_shop(text: str | None) -> str | None:
+        """去掉店铺名前的「官方正品」等角标文字。"""
+        value = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text or "").strip()
+        value = re.sub(r"^(?:官方正品|品牌|自营)\s*", "", value)
+        return value or None
+
     def _is_title(self, text: str) -> bool:
         text = text.strip()
         if len(text) < 6 or len(text) > 120:
+            return False
+        if re.match(r"^[\"“”].*[\"“”]$", text):
+            # 抖音卡片里的用户评价短句，如「"双面还不透超赞"」
             return False
         if re.match(r"^[¥￥]", text) or re.search(r"\d+(?:\.\d+)?\s*元$", text):
             return False
@@ -541,6 +559,9 @@ class ProductParser:
         if re.search(r"\d+\s*[-~至]?\s*\d*\s*元", text):
             return False
         if re.search(r"榜[·•]?\s*第?\s*\d*\s*名", text):
+            return False
+        if re.search(r"满\s*\d+(?:\.\d+)?\s*减\s*\d+", text):
+            # 抖音商品卡里的「平台券·满36减18」等促销角标
             return False
         return not any(keyword in text for keyword in _TITLE_EXCLUDE)
 
@@ -574,9 +595,15 @@ class ProductParser:
             for node in nodes
             if node.text and re.search(self.profile.sales_regex, node.text)
         ]
-        for node in texts:
-            if re.search(r"已售|销量|月销|付款人数", node.text):
-                return node
+        keyword_nodes = [
+            node for node in texts if re.search(r"已售|销量|月销|付款人数", node.text)
+        ]
+        if keyword_nodes:
+            # 抖音的销量会和价格合并在同一描述里，优先取以销量词开头的短文本
+            keyword_nodes.sort(
+                key=lambda node: (node.text.strip().startswith(("¥", "￥")), len(node.text))
+            )
+            return keyword_nodes[0]
         skip = ("浏览", "加购", "种草", "来逛")
         for node in texts:
             if not any(keyword in node.text for keyword in skip):
@@ -593,7 +620,12 @@ class ProductParser:
             text = node.text.strip()
             if text in skip:
                 continue
-            if text and len(text) <= 20 and text.endswith(("店", "旗舰店", "专营店", "专卖店")):
+            if any(keyword in text for keyword in ("回头客", "已售", "复购", "进店", "年老店")):
+                # 抖音把「回头客xx+店铺名+进店」合并成一条描述，不能当作店铺名
+                continue
+            if text and len(text) <= 20 and text.endswith(
+                ("店", "旗舰店", "专营店", "专卖店", "铺")
+            ):
                 return node
         return None
 
