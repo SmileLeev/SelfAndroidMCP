@@ -100,6 +100,8 @@ class SearchService:
             raise ValueError(f"task already completed: {task_id}")
         if context.status is TaskStatus.CANCELLED:
             raise ValueError(f"task cancelled: {task_id}")
+        if context.status is TaskStatus.MANUAL_REQUIRED:
+            logger.info("task %s resumes after manual takeover", task_id)
 
         if context.params:
             params = SearchParams.model_validate(context.params)
@@ -243,6 +245,7 @@ class SearchService:
             stat.excluded = len(excluded)
             stat.pages = collection.pages_scanned
             stat.duplicates = collection.duplicates
+            stat.perception = self._perception_counts(products)
             save(TaskStatus.COMPLETED)
             self.control.clear(context.task_id)
             return products, excluded, stat
@@ -260,6 +263,9 @@ class SearchService:
             logger.warning("%s search failed (%s): %s", adapter.platform, kind.value, exc)
             self.control.clear(context.task_id)
             self._enter_recovery(machine, adapter, kind)
+            message = str(exc)
+            if kind is ErrorKind.MANUAL_REQUIRED:
+                message = f"{message}；完成后调用 resumeSearch 从当前页继续"
             stat.status = (
                 "manual_required"
                 if machine.status is TaskStatus.MANUAL_REQUIRED
@@ -267,14 +273,14 @@ class SearchService:
                 if machine.status is TaskStatus.PAUSED
                 else "failed"
             )
-            stat.error = str(exc)
+            stat.error = message
             stat.excluded = len(excluded) + 1
             excluded.append(
                 ExcludedItem(
-                    title=f"{adapter.platform} 检索失败", reason=f"{kind.value}: {exc}"
+                    title=f"{adapter.platform} 检索失败", reason=f"{kind.value}: {message}"
                 )
             )
-            save(machine.status, error=str(exc))
+            save(machine.status, error=message)
             return [], excluded, stat
 
     def _verify(
@@ -382,6 +388,13 @@ class SearchService:
         return price
 
     # ---------- 工具 ----------
+    @staticmethod
+    def _perception_counts(products: list[Product]) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for product in products:
+            counts[product.data_source] = counts.get(product.data_source, 0) + 1
+        return dict(sorted(counts.items()))
+
     def _checkpoint(self, task_id: str) -> None:
         """在页边界与核价循环中响应暂停/取消请求。"""
         if self.control.is_cancelled(task_id):

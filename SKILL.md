@@ -16,7 +16,8 @@ description: 通过 ADB 操作 Android 电商 App，按结构化控件树检索�
 3. 候选商品需要核价时调用 `getProductDetail`、`getProductSkus`、`verifyPrice`。
 4. 多平台结果汇总使用 `compareProducts`。
 5. 任务中断后使用 `resumeSearch(taskId)` 从上次页码继续采集。
-6. 需要中断运行中的任务时调用 `pauseTask(taskId)` 或 `cancelTask(taskId)`，并用 `getTaskProgress(taskId)` 查询状态、页码与已采集数量；暂停后可用 `resumeSearch` 续采，取消后不可续采。
+6. 需要中断运行中的任务时调用 `pauseTask(taskId)` 或 `cancelTask(taskId)`，并用 `getTaskProgress(taskId)` 查询状态、页码与已采集数量；返回中的 `resumable` 表示能否续采，`hint` 给出下一步操作建议。暂停后可用 `resumeSearch` 续采，取消后不可续采。
+7. 遇到验证码或安全验证时任务进入 `manual_required`，提示用户在设备上完成验证后调用 `resumeSearch(taskId)` 从当前页继续。需要观测输出 Token 时调用 `getTokenStats()`，返回按工具累计的估算值（非真实计费）。
 
 ## 输出约定
 

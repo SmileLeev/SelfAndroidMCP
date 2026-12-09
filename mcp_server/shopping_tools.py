@@ -116,6 +116,21 @@ def tool_specs(
             raise ValueError(f"task not found: {task_id}")
         return service, context
 
+    _TERMINAL = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
+    _RESUMABLE = {
+        TaskStatus.PAUSED,
+        TaskStatus.MANUAL_REQUIRED,
+        TaskStatus.FAILED,
+        TaskStatus.RECOVERING,
+    }
+    _HINTS = {
+        TaskStatus.MANUAL_REQUIRED: "请在设备上完成验证码或安全验证后调用 resumeSearch 续采",
+        TaskStatus.PAUSED: "解除锁屏或恢复设备连接后调用 resumeSearch 续采",
+        TaskStatus.FAILED: "可调用 resumeSearch 从当前页重试",
+        TaskStatus.COMPLETED: "任务已完成",
+        TaskStatus.CANCELLED: "任务已取消，不可续采",
+    }
+
     def _progress_payload(context: TaskContext) -> dict:
         return {
             "taskId": context.task_id,
@@ -126,6 +141,8 @@ def tool_specs(
             "collected": len(context.collected_ids),
             "error": context.error,
             "updatedAt": context.updated_at,
+            "resumable": context.status in _RESUMABLE,
+            "hint": _HINTS.get(context.status, "任务运行中，可稍后再次查询进度"),
         }
 
     def _require_task_id(arguments: dict) -> str:
@@ -133,8 +150,6 @@ def tool_specs(
         if not task_id:
             raise ValueError("taskId is required")
         return str(task_id)
-
-    _TERMINAL = {TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED}
 
     def pause_task(arguments: dict) -> dict:
         task_id = _require_task_id(arguments)

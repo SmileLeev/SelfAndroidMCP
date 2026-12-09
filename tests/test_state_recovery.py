@@ -77,6 +77,13 @@ def test_recovery_exhausted() -> None:
         raise AssertionError("should exhaust retries")
 
 
+def test_manual_required_can_restart_after_takeover() -> None:
+    machine = TaskStateMachine(TaskStatus.MANUAL_REQUIRED)
+
+    assert machine.transition(TaskStatus.LAUNCHING) is TaskStatus.LAUNCHING
+    assert machine.history == [TaskStatus.MANUAL_REQUIRED, TaskStatus.LAUNCHING]
+
+
 def test_manual_required_is_not_retried() -> None:
     attempts = {"count": 0}
     manager = RecoveryManager(RetryPolicy(max_attempts=5), sleep=lambda _: None)
