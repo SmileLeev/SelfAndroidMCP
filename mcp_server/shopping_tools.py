@@ -117,6 +117,14 @@ def tool_specs(
         return service, context
 
     def _progress_payload(context: TaskContext) -> dict:
+        hints = {
+            TaskStatus.MANUAL_REQUIRED: "请在设备上完成验证码或安全验证后调用 resumeSearch 续采",
+            TaskStatus.PAUSED: "解除锁屏或恢复设备连接后调用 resumeSearch 续采",
+            TaskStatus.FAILED: "可调用 resumeSearch 从当前页重试",
+            TaskStatus.COMPLETED: "任务已完成，无需续采",
+            TaskStatus.CANCELLED: "任务已取消，不可续采",
+        }
+        hint = hints.get(context.status, "任务运行中，可调用 pauseTask 暂停或 cancelTask 取消")
         return {
             "taskId": context.task_id,
             "platform": context.platform,
@@ -126,6 +134,9 @@ def tool_specs(
             "collected": len(context.collected_ids),
             "error": context.error,
             "updatedAt": context.updated_at,
+            "resumable": context.status
+            not in {TaskStatus.COMPLETED, TaskStatus.CANCELLED},
+            "hint": hint,
         }
 
     def _require_task_id(arguments: dict) -> str:

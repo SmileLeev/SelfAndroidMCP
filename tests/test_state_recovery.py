@@ -36,6 +36,14 @@ def test_invalid_state_transition_raises() -> None:
         raise AssertionError("invalid transition should raise")
 
 
+def test_manual_required_can_restart_after_takeover() -> None:
+    machine = TaskStateMachine(TaskStatus.MANUAL_REQUIRED)
+
+    machine.transition(TaskStatus.LAUNCHING)
+
+    assert machine.status is TaskStatus.LAUNCHING
+
+
 def test_classify_error() -> None:
     assert classify_error(RuntimeError("adb devices failed")) is ErrorKind.ADB_DISCONNECT
     assert classify_error(RuntimeError("操作超时")) is ErrorKind.TIMEOUT

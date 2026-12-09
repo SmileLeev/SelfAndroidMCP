@@ -37,6 +37,12 @@ class McpServer:
         self.version = version
         self._tools = {tool["name"]: tool for tool in tools}
         self.token_stats = TokenStats()
+        self._tools["getTokenStats"] = {
+            "name": "getTokenStats",
+            "description": "返回本次会话按 MCP 工具累计的输出 Token 估算，用于本地观测与对照实验",
+            "inputSchema": {"type": "object", "properties": {}},
+            "handler": lambda _: self.token_stats.snapshot(),
+        }
 
     def handle(self, message: Any) -> dict | None:
         if not isinstance(message, dict):

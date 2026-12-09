@@ -57,6 +57,7 @@ _ALLOWED: dict[TaskStatus, set[TaskStatus]] = {
         TaskStatus.FAILED,
     },
     TaskStatus.MANUAL_REQUIRED: {
+        TaskStatus.LAUNCHING,
         TaskStatus.RECOVERING,
         TaskStatus.CANCELLED,
         TaskStatus.FAILED,

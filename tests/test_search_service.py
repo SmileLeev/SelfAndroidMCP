@@ -134,6 +134,7 @@ def test_search_verifies_and_persists() -> None:
     assert all(product.price_verified for product in result.products)
     assert result.products[0].actual_price == 79.9
     assert result.stats[0].status == "completed"
+    assert result.stats[0].perception == {"accessibility": 2}
     assert products_repo.count() == 2
 
 
@@ -152,6 +153,41 @@ def test_manual_verification_aborts_platform() -> None:
 
     assert result.stats[0].status == "manual_required"
     assert result.products == []
+
+
+class ManualThenOkAdapter(FakeAdapter):
+    """首次核价遇到验证码，用户处理后续采成功。"""
+
+    def __init__(self) -> None:
+        super().__init__(load_fixture("taobao_list.xml"))
+        self.manual_pending = True
+
+    def get_product_detail(self) -> ProductDetail:
+        if self.manual_pending:
+            raise RuntimeError("检测到验证码")
+        return super().get_product_detail()
+
+
+def test_manual_takeover_can_resume_after_user_action() -> None:
+    adapter = ManualThenOkAdapter()
+    service, products_repo, tasks = _service(adapter)
+
+    blocked = service.search(
+        SearchParams(platforms=["taobao"], keyword="A4打印纸", limit=10, verify_limit=10)
+    )
+    assert blocked.stats[0].status == "manual_required"
+    assert "resumeSearch" in (blocked.stats[0].error or "")
+
+    context = tasks.list_all()[0]
+    assert context.status.value == "manual_required"
+
+    adapter.manual_pending = False
+    resumed = service.resume(context.task_id)
+
+    assert resumed.stats[0].status == "completed"
+    assert len(resumed.products) == 2
+    assert products_repo.count() == 2
+    assert tasks.load(context.task_id).status.value == "completed"
 
 
 def test_search_applies_price_filter_locally() -> None:

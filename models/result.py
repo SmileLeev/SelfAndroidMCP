@@ -38,6 +38,7 @@ class PlatformStat(BaseModel):
     duplicates: int = 0
     status: str = "completed"
     error: str | None = None
+    perception: dict[str, int] = Field(default_factory=dict)
 
 
 class CompareResult(BaseModel):

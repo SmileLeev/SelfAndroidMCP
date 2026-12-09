@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +12,9 @@ from core.token_stats import estimate_tokens
 from mcp_server.server import McpServer, build_server, configure_logging
 from mcp_server.shopping_tools import build_service, tool_specs
 from models.result import SearchResult
+from models.task import TaskContext, TaskStatus
+from storage.database import Database
+from storage.repository import TaskRepository
 from tests.helpers import FakeDriver
 
 
@@ -52,7 +56,11 @@ def test_initialize_and_tools_list() -> None:
     assert init["result"]["serverInfo"]["name"] == "shopping-agent"
 
     listing = server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-    assert [tool["name"] for tool in listing["result"]["tools"]] == ["echo", "fail"]
+    assert [tool["name"] for tool in listing["result"]["tools"]] == [
+        "echo",
+        "fail",
+        "getTokenStats",
+    ]
 
 
 def test_tool_call_success_and_error() -> None:
@@ -152,8 +160,52 @@ def test_default_server_registers_all_tools() -> None:
         "pauseTask",
         "cancelTask",
         "getTaskProgress",
+        "getTokenStats",
     } <= names
-    assert len(names) == 21
+    assert len(names) == 22
+
+
+def test_get_token_stats_tool_reports_per_tool_usage() -> None:
+    server = McpServer(_tools())
+    server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "echo", "arguments": {"text": "你好"}},
+        }
+    )
+
+    response = server.handle(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "getTokenStats", "arguments": {}},
+        }
+    )
+
+    payload = json.loads(response["result"]["content"][0]["text"])
+    assert payload["calls"] >= 1
+    assert payload["tools"]["echo"]["calls"] == 1
+
+
+def test_get_task_progress_includes_resume_hint() -> None:
+    database = Database(":memory:")
+    tasks = TaskRepository(database)
+    context = TaskContext(
+        platform="taobao", keyword="A4打印纸", status=TaskStatus.MANUAL_REQUIRED, page=2
+    )
+    tasks.save(context)
+    service = SimpleNamespace(tasks=tasks)
+    specs = {spec["name"]: spec for spec in tool_specs(lambda: service, lambda: None)}
+
+    payload = specs["getTaskProgress"]["handler"]({"taskId": context.task_id})
+
+    assert payload["status"] == "manual_required"
+    assert payload["resumable"] is True
+    assert "resumeSearch" in payload["hint"]
+    assert payload["page"] == 2
 
 
 def test_resume_search_tool_delegates_to_service() -> None:

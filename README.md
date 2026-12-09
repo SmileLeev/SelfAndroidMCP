@@ -473,8 +473,12 @@ interface ShoppingTools {
   getTaskProgress(
     taskId: string
   ): TaskProgress;
+
+  getTokenStats(): TokenStatsSnapshot;
 }
 ```
+
+`TaskProgress` 包含 `status`、`page`、`collected`、`error`、`resumable` 与 `hint`；`hint` 直接说明验证码、锁屏或失败后的下一步操作。
 
 ### **9.3 推荐调用方式**
 
@@ -748,7 +752,7 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 | 商品重复     | 根据商品 ID、链接及指纹去重 |
 | 商品价格变化   | 重新验证指定 SKU      |
 | App 意外退出 | 检测前台包名并重新启动 App，结合任务状态恢复 |
-| 验证码、安全验证 | 暂停任务，人工接管       |
+| 验证码、安全验证 | 进入 `manual_required`，人工处理后 `resumeSearch` 从当前页续采 |
 | 多次执行失败   | 终止当前任务并记录日志     |
 
 ### **13.1 状态机设计**
@@ -757,7 +761,7 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 
 系统需要保存任务进度，避免发生异常后从头开始检索。
 
-实现上由 `TaskRepository` 按页持久化页码与已采集商品，异常后可用 `SearchService.resume(task_id)` 从上次页码继续采集，已采集商品通过去重器跳过。`pauseTask` 在页边界与核价循环中暂停任务，之后用 `resumeSearch` 续跑；`cancelTask` 进入 `CANCELLED` 终态，不再允许续采。
+实现上由 `TaskRepository` 按页持久化页码与已采集商品，异常后可用 `SearchService.resume(task_id)` 从上次页码继续采集，已采集商品通过去重器跳过。`pauseTask` 在页边界与核价循环中暂停任务，之后用 `resumeSearch` 续跑；`cancelTask` 进入 `CANCELLED` 终态，不再允许续采。检测到验证码时任务进入 `MANUAL_REQUIRED`，并在 `error` 中提示用户在设备上处理后调用 `resumeSearch`；该状态允许重新从启动流程续采，`getTaskProgress` 同时返回 `resumable` 与 `hint`。
 
 ## **14. 兼容性测试与验收标准**
 
@@ -901,15 +905,15 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 | 阶段 | 交付内容 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | 第一阶段：可行性验证 | ADB / Mobile MCP / uiautomator2 真机验证 | 已完成首轮设备验证 | USB ADB 已连接 Android 13 真机。测试机重启后通过 uiautomator2 完成自动点击、中文输入和搜索提交。第三方 Mobile MCP 独立链路待测 |
-| 第二阶段：基础自动化 | 统一设备操作层、控件树裁剪、增量 Diff、状态机、异常恢复、OCR | 部分通过真机 | 双驱动已实测读取控件树。uiautomator2 的列表滑动、前台恢复和旧节点拦截均已验证。macOS 端已接入系统 Vision OCR 并用于淘宝、拼多多、闲鱼列表与淘宝详情；锁屏拦截、解锁续采和 `adb reconnect` 后恢复已按 §14.1 记录样本与耗时，验证码转人工仍待补 |
+| 第二阶段：基础自动化 | 统一设备操作层、控件树裁剪、增量 Diff、状态机、异常恢复、OCR | 部分通过真机 | 双驱动已实测读取控件树。uiautomator2 的列表滑动、前台恢复和旧节点拦截均已验证。macOS 端已接入系统 Vision OCR 并用于淘宝、拼多多、闲鱼列表与淘宝详情；锁屏拦截、解锁续采和 `adb reconnect` 后恢复已按 §14.1 记录样本与耗时；验证码转人工已实现检测 → `manual_required` → 人工处理 → `resumeSearch` 续采，并由单测覆盖，待真机触发样本验收 |
 | 第三阶段：电商平台适配 | 淘宝、京东、拼多多、闲鱼、抖音商城、1688 | 淘宝链路已打通 | 淘宝搜索、OCR 列表采集、详情、SKU 核价和分享链接已实测通过；京东搜索与列表（标题、店铺、销量）已校准；拼多多 OCR 配对与抖音商品列表本轮修复；闲鱼支持人工搜索后 `resumeSearch` 续采；1688 需已安装 App 的测试环境 |
-| 第四阶段：Agent 集成 | Shopping MCP Server、设备/业务工具、Codex Skill | 淘宝全链路已验证 | stdio MCP 握手、设备启动和淘宝搜索已实测。21 个工具（11 设备 + 10 业务）已注册，淘宝采集、详情核价与分享链接链路通过；断点续采已完成锁屏与 `adb reconnect` 真机验收，暂停/取消/进度查询的命令级真机验证待补 |
+| 第四阶段：Agent 集成 | Shopping MCP Server、设备/业务工具、Codex Skill | 淘宝全链路已验证 | stdio MCP 握手、设备启动和淘宝搜索已实测。22 个工具（11 设备 + 10 业务 + 1 Token 统计）已注册，淘宝采集、详情核价与分享链接链路通过；暂停、取消、进度查询已通过 MCP stdio 集成测试（假设备），任务控制的真机验收待补 |
 | 第五阶段：性能与稳定性优化 | 增量同步、批量执行、缓存、Token 统计、回归测试 | 已有单机样本 | 控件树读取耗时见 §14.2。已具备增量 Diff、SQLite 缓存、批量执行和本地 Token 估算，连续操作成功率、批量性能及 Token 对照实验待采样 |
 
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 106 passed（含 OpenCV 模板测试）
+python3 -m pytest      # 112 passed（含 OpenCV 模板测试）
 python3 -m ruff check .  # All checks passed
 ```
 
@@ -925,7 +929,8 @@ python3 -m ruff check .  # All checks passed
 | 跨平台详情与 SKU | 京东、拼多多、抖音、闲鱼的详情标题、SKU 选项、实际价格与分享链接尚未逐项实测 |
 | 淘宝列表价格复核 | 有 1 条控件树卡片价格（13.41）与当前屏幕展示不一致，需复核卡片归属后再更新准确率 |
 | 任务控制真机验证 | 在运行中的采集任务上调用 `pauseTask` / `cancelTask`，确认在页边界停止且进度可查询，暂停后 `resumeSearch` 能续采 |
-| 视觉模型对照实验 | 当前全部走控件树/本地 OCR，Token 为 0；需在注入 L4 视觉模型后按 §14.1 统计调用占比与降幅 |
+| 验证码转人工真机验收 | 手动触发安全验证，确认任务进入 `manual_required`；在设备上完成验证后调用 `resumeSearch`，能从当前页续采且不重复入库 |
+| 视觉模型对照实验 | 当前全部走控件树/本地 OCR，Token 为 0；需在注入 L4 视觉模型后按 §14.1 统计调用占比与降幅。已提供 `stats[].perception` 与 `getTokenStats`，可直接汇总各级命中数、按工具 Token 与调用次数 |
 
 ## **17. 技术决策记录（ADR）**
 

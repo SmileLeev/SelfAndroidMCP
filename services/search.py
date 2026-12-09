@@ -100,6 +100,12 @@ class SearchService:
             raise ValueError(f"task already completed: {task_id}")
         if context.status is TaskStatus.CANCELLED:
             raise ValueError(f"task cancelled: {task_id}")
+        if context.status is TaskStatus.MANUAL_REQUIRED:
+            logger.info(
+                "task %s: manual verification assumed handled, resuming from page %s",
+                task_id,
+                context.page,
+            )
 
         if context.params:
             params = SearchParams.model_validate(context.params)
@@ -243,6 +249,7 @@ class SearchService:
             stat.excluded = len(excluded)
             stat.pages = collection.pages_scanned
             stat.duplicates = collection.duplicates
+            stat.perception = self._perception_counts(products)
             save(TaskStatus.COMPLETED)
             self.control.clear(context.task_id)
             return products, excluded, stat
@@ -267,14 +274,17 @@ class SearchService:
                 if machine.status is TaskStatus.PAUSED
                 else "failed"
             )
-            stat.error = str(exc)
+            message = str(exc)
+            if kind is ErrorKind.MANUAL_REQUIRED:
+                message = f"{message}；完成后调用 resumeSearch 从当前页继续"
+            stat.error = message
             stat.excluded = len(excluded) + 1
             excluded.append(
                 ExcludedItem(
-                    title=f"{adapter.platform} 检索失败", reason=f"{kind.value}: {exc}"
+                    title=f"{adapter.platform} 检索失败", reason=f"{kind.value}: {message}"
                 )
             )
-            save(machine.status, error=str(exc))
+            save(machine.status, error=message)
             return [], excluded, stat
 
     def _verify(
@@ -452,6 +462,14 @@ class SearchService:
             machine.transition(target)
         except InvalidTransition:
             pass
+
+    @staticmethod
+    def _perception_counts(products: list[Product]) -> dict[str, int]:
+        """统计最终商品的数据来源，供感知分级与 Token 对照实验使用。"""
+        counts: dict[str, int] = {}
+        for product in products:
+            counts[product.data_source] = counts.get(product.data_source, 0) + 1
+        return dict(sorted(counts.items()))
 
     @staticmethod
     def _safe_back(adapter: BaseShoppingAdapter) -> None:
