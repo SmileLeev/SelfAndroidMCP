@@ -7,6 +7,7 @@ from adapters.base import BaseShoppingAdapter
 from core.config import Config, SearchConfig
 from core.device import DeviceController
 from models.product import Product
+from models.recommendation import PurchaseRequirements
 from models.result import SearchParams
 from models.task import TaskContext, TaskStatus
 from perception.ocr import OcrFallback, build_ocr_engine
@@ -82,7 +83,10 @@ def tool_specs(
         return params.model_copy(update=updates)
 
     def search_products(arguments: dict) -> dict:
-        return get_service().search(_search_params(arguments)).model_dump(mode="json")
+        result = get_service().search(_search_params(arguments)).model_dump(mode="json")
+        if result.get("purchase") is None:
+            result.pop("purchase", None)
+        return result
 
     def collect_products(arguments: dict) -> dict:
         platform = arguments.get("platform")
@@ -105,7 +109,10 @@ def tool_specs(
         task_id = arguments.get("taskId")
         if not task_id:
             raise ValueError("taskId is required")
-        return get_service().resume(str(task_id)).model_dump(mode="json")
+        result = get_service().resume(str(task_id)).model_dump(mode="json")
+        if result.get("purchase") is None:
+            result.pop("purchase", None)
+        return result
 
     def _load_task(task_id: str) -> tuple[SearchService, TaskContext]:
         service = get_service()
@@ -229,6 +236,7 @@ def tool_specs(
                     "platforms": {"type": "array", "items": {"type": "string"}},
                     "keyword": {"type": "string"},
                     "filters": {"type": "object"},
+                    "purchase": PurchaseRequirements.model_json_schema(),
                     "limit": {"type": "integer"},
                     "verify_sku": {"type": "boolean"},
                     "verify_limit": {"type": "integer"},

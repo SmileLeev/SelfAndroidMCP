@@ -15,6 +15,7 @@ from services.collector import CollectionResult, Collector
 from services.comparator import Comparator
 from services.deduplicator import Deduplicator
 from services.price_calculator import calculate_actual_price, compute_unit_price
+from services.recommendation import classify_purchase, collect_purchase_evidence
 from services.task_control import TaskCancelled, TaskControl, TaskPaused
 from storage.repository import ProductRepository, TaskRepository, product_storage_id
 
@@ -77,13 +78,18 @@ class SearchService:
             excluded.extend(platform_excluded)
             stats.append(stat)
 
-        sort_by = params.sort_by or "unit_price"
-        comparison = Comparator().compare(all_products, sort_by, excluded=excluded)
+        purchase = None
+        if params.purchase is not None:
+            products, purchase = classify_purchase(all_products, params.purchase, excluded)
+        else:
+            sort_by = params.sort_by or "unit_price"
+            products = Comparator().compare(all_products, sort_by, excluded=excluded).products
 
         return SearchResult(
             keyword=params.keyword,
             platforms=params.platforms,
-            products=comparison.products,
+            products=products,
+            purchase=purchase,
             excluded=excluded,
             stats=stats,
             duration_ms=int((time.monotonic() - started) * 1000),
@@ -292,6 +298,13 @@ class SearchService:
         excluded_products: list[Product],
         task_id: str | None = None,
     ) -> list[Product]:
+        if params.purchase is not None:
+            for product in products:
+                product.purchase_evidence.clear()
+                product.price_verified = False
+                product.actual_price = None
+                product.unit_price = None
+
         if not params.verify_sku:
             return products
 
@@ -307,11 +320,26 @@ class SearchService:
                 continue
             attempts += 1
             try:
+                if params.purchase is not None:
+                    try:
+                        if not adapter.open_product(product.source_ref):
+                            raise RuntimeError("cannot open purchase candidate")
+                        detail = adapter.get_product_detail()
+                        collect_purchase_evidence(
+                            product, detail, adapter.get_skus(), params.purchase
+                        )
+                    finally:
+                        self._safe_back(adapter)
+                    keep.append(product)
+                    continue
                 price = self._verify_product(adapter, product)
             except Exception as exc:  # noqa: BLE001 - 单个商品核价失败不阻断整批
                 if classify_error(exc) is ErrorKind.MANUAL_REQUIRED:
                     raise
                 logger.warning("verify failed for %s: %s", product.title, exc)
+                if params.purchase is not None:
+                    keep.append(product)
+                    continue
                 excluded_products.append(product)
                 excluded.append(
                     ExcludedItem(

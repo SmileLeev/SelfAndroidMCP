@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+from decimal import Decimal
+from urllib.parse import urlsplit
+
+from models.product import Product, ProductDetail
+from models.recommendation import PurchaseEvidence, PurchaseRequirements
+from models.result import ExcludedItem, PurchaseCandidate, PurchaseResult
+from models.sku import SKU
+from services.price_calculator import calculate_purchase_total
+
+
+def collect_purchase_evidence(
+    product: Product, detail: ProductDetail, skus: list[SKU], request: PurchaseRequirements
+) -> None:
+    """只采用指定规格以及可追溯的详情证据。"""
+    evidence = dict(detail.purchase_evidence)
+    evidence.pop("total", None)
+    evidence.pop("sku", None)
+    evidence.pop("stock", None)
+    if request.region is None or detail.specifications.get("delivery_region") != request.region:
+        evidence.pop("delivery", None)
+    if request.condition and detail.specifications.get("condition") != request.condition:
+        evidence.pop("condition", None)
+    if not set(request.service_tags).issubset(detail.service_tags):
+        evidence.pop("service_tags", None)
+    if product.product_id and detail.product_id:
+        evidence["identity"] = PurchaseEvidence(
+            status="confirmed" if product.product_id == detail.product_id else "rejected",
+            source=detail.data_source,
+            checked_at=detail.collected_at,
+        )
+    if evidence.get("identity", PurchaseEvidence()).status == "rejected":
+        product.purchase_evidence = evidence
+        return
+
+    matches = [sku for sku in skus if request.sku.items() <= sku.attributes.items()]
+    selected = [sku for sku in matches if sku.selected is True]
+    sku = selected[0] if len(selected) == 1 else None
+    if sku is not None:
+        evidence["sku"] = PurchaseEvidence(
+            status="confirmed", source=detail.data_source, checked_at=detail.collected_at
+        )
+        if sku.available is not None:
+            evidence["stock"] = PurchaseEvidence(
+                status="confirmed" if sku.available else "rejected",
+                source=detail.data_source,
+                checked_at=detail.collected_at,
+            )
+        delivery = evidence.get("delivery")
+        if sku.price_verified and delivery and delivery.status == "confirmed":
+            package_quantity = (
+                1
+                if request.unit is None
+                else sku.quantity
+                if detail.specifications.get("quantity_unit") == request.unit
+                else None
+            )
+            total = calculate_purchase_total(
+                package_price=Decimal(str(sku.price)) if sku.price is not None else None,
+                shipping=Decimal(str(detail.shipping)) if detail.shipping is not None else None,
+                requested_quantity=request.quantity,
+                package_quantity=package_quantity,
+            )
+            if total:
+                packages, total_price = total
+                stock = detail.specifications.get("available_packages")
+                if packages > 1 and (type(stock) is not int or stock < packages):
+                    evidence["stock"] = PurchaseEvidence(
+                        status="rejected" if type(stock) is int else "unknown",
+                        source=detail.data_source,
+                        checked_at=detail.collected_at,
+                    )
+                product.actual_price = float(total_price)
+                evidence["total"] = PurchaseEvidence(
+                    status="confirmed", source=detail.data_source, checked_at=detail.collected_at
+                )
+    product.product_url = detail.product_url
+    product.purchase_evidence = evidence
+
+
+def classify_purchase(
+    products: list[Product], request: PurchaseRequirements, excluded: list[ExcludedItem]
+) -> tuple[list[Product], PurchaseResult]:
+    required = ["identity", "sku", "stock", "delivery", "link", "total"]
+    if request.condition:
+        required.append("condition")
+    if request.service_tags:
+        required.append("service_tags")
+
+    verified: list[Product] = []
+    pending: list[PurchaseCandidate] = []
+    for product in products:
+        evidence = product.purchase_evidence
+        rejected = [
+            key for key in required if key in evidence and evidence[key].status == "rejected"
+        ]
+        missing = [
+            key for key in required if key not in evidence or evidence[key].status != "confirmed"
+        ]
+        if "link" not in missing:
+            try:
+                url = urlsplit(product.product_url or "")
+                valid_link = url.scheme == "https" and bool(url.hostname)
+            except ValueError:
+                valid_link = False
+            if not valid_link:
+                missing.append("link")
+        if "total" not in missing:
+            if product.actual_price is None:
+                missing.append("total")
+            elif request.max_total is not None and product.actual_price > request.max_total:
+                rejected.append("budget")
+        if rejected:
+            excluded.append(
+                ExcludedItem(title=product.title, reason="purchase:" + ",".join(rejected))
+            )
+        elif missing:
+            pending.append(PurchaseCandidate(product=product, missing=missing))
+        else:
+            verified.append(product)
+    verified.sort(key=lambda product: product.actual_price or 0)
+    return verified, PurchaseResult(
+        status="verified" if verified else "pending" if pending else "empty", pending=pending
+    )
