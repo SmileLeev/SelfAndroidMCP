@@ -78,6 +78,7 @@ class PurchaseCandidate(BaseModel):
     product: Product
     missing: list[str] = Field(default_factory=list)
     stale: list[str] = Field(default_factory=list)
+    checks: dict[str, str] = Field(default_factory=dict)
 
 
 class PurchaseCoverage(BaseModel):
@@ -86,10 +87,18 @@ class PurchaseCoverage(BaseModel):
     stop_reason: str | None = None
 
 
+class PurchaseChoice(BaseModel):
+    rank: int
+    role: Literal["lowest_verified_price", "verified_alternative"]
+    total: float
+    matching_preferences: list[str] = Field(default_factory=list)
+
+
 class PurchaseResult(BaseModel):
     status: Literal["verified", "pending", "empty"]
     pending: list[PurchaseCandidate] = Field(default_factory=list)
     coverage: dict[str, PurchaseCoverage] = Field(default_factory=dict)
+    choices: list[PurchaseChoice] = Field(default_factory=list)
 
 
 class SearchResult(BaseModel):

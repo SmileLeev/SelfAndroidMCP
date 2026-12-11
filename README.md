@@ -961,6 +961,8 @@ python3 -m ruff check .  # All checks passed
 
 报价的 `purchase_price` 记录基础总价、运费、购买数量和实际采用的优惠。资格未确认或证据过期的更低价格列在 `conditional_totals`，需要核实适用条件后再用于推荐。
 
+在 `purchase.choices` 中可查看最低已核实价和备选，`rank` 对应 `products` 的顺序。总价相同的报价可用 `purchase.preferred_service_tags` 指定售后偏好。只有有时效内证据的偏好参与排序。待确认商品的复核动作见 `purchase.pending[].checks`。
+
 详细的任务依赖、实施顺序与验收步骤见 [商品推荐质量实施与验收计划](docs/recommendation-quality-plan.md)。
 
 ## **17. 技术决策记录（ADR）**

@@ -111,6 +111,7 @@ class SearchService:
             purchase.coverage = coverage
             result_limit = max(0, params.limit)
             products = products[:result_limit]
+            purchase.choices = purchase.choices[:result_limit]
             purchase.pending = purchase.pending[:max(0, result_limit - len(products))]
             purchase.status = "verified" if products else "pending" if purchase.pending else "empty"
         else:

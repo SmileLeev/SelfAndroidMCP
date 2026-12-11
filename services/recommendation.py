@@ -6,9 +6,28 @@ from urllib.parse import urlsplit
 
 from models.product import Product, ProductDetail
 from models.recommendation import PurchaseEvidence, PurchaseRequirements
-from models.result import ExcludedItem, PurchaseCandidate, PurchaseResult
+from models.result import ExcludedItem, PurchaseCandidate, PurchaseChoice, PurchaseResult
 from models.sku import SKU
 from services.price_calculator import calculate_purchase_total, price_purchase_offer
+
+_CHECKS = {
+    "identity": "核对列表商品与详情商品的标识是否一致",
+    "sku": "在详情页选择要求的规格并核对所选选项",
+    "stock": "确认目标规格的可购数量满足采购量",
+    "delivery": "确认目标收货地区可配送并查看运费",
+    "link": "复核链接能否打开同一商品详情",
+    "total": "核对所需件数、实际价格和运费",
+    "condition": "在详情页确认商品新旧状态",
+    "service_tags": "查看详情页是否提供所需售后服务",
+    "promotion_eligibility": "确认账户资格和使用门槛后重新核价",
+}
+
+
+def _fresh(evidence: PurchaseEvidence, now: datetime, max_age: int) -> bool:
+    return (
+        evidence.checked_at is not None
+        and 0 <= (now - evidence.checked_at).total_seconds() <= max_age
+    )
 
 
 def collect_purchase_evidence(
@@ -25,6 +44,12 @@ def collect_purchase_evidence(
         evidence.pop("condition", None)
     if not set(request.service_tags).issubset(detail.service_tags):
         evidence.pop("service_tags", None)
+    tag_evidence = detail.purchase_evidence.get("service_tags")
+    for tag in set(request.preferred_service_tags):
+        key = f"preferred_service:{tag}"
+        evidence.pop(key, None)
+        if tag_evidence and tag_evidence.status == "confirmed" and tag in detail.service_tags:
+            evidence[key] = tag_evidence
     if product.product_id and detail.product_id:
         evidence["identity"] = PurchaseEvidence(
             status="confirmed" if product.product_id == detail.product_id else "rejected",
@@ -114,6 +139,28 @@ def classify_purchase(
     verified: list[Product] = []
     pending: list[PurchaseCandidate] = []
     now = datetime.now(UTC)
+
+    def preferred(product: Product) -> list[str]:
+        tags = []
+        for tag in dict.fromkeys(request.preferred_service_tags):
+            evidence = product.purchase_evidence.get(f"preferred_service:{tag}")
+            if (
+                evidence
+                and evidence.status == "confirmed"
+                and _fresh(evidence, now, request.evidence_max_age_seconds)
+            ):
+                tags.append(tag)
+        return tags
+
+    def stable_key(product: Product) -> tuple[str, ...]:
+        return (
+            product.platform,
+            product.shop_name or "",
+            product.product_id or "",
+            product.product_url or "",
+            product.title,
+        )
+
     for product in products:
         evidence = product.purchase_evidence
         stale = [
@@ -121,9 +168,7 @@ def classify_purchase(
             for key in required
             if key in evidence
             and evidence[key].checked_at is not None
-            and not 0
-            <= (now - evidence[key].checked_at).total_seconds()
-            <= request.evidence_max_age_seconds
+            and not _fresh(evidence[key], now, request.evidence_max_age_seconds)
         ]
         rejected = [
             key
@@ -162,10 +207,35 @@ def classify_purchase(
                 ExcludedItem(title=product.title, reason="purchase:" + ",".join(rejected))
             )
         elif missing:
-            pending.append(PurchaseCandidate(product=product, missing=missing, stale=stale))
+            pending.append(
+                PurchaseCandidate(
+                    product=product,
+                    missing=missing,
+                    stale=stale,
+                    checks={key: _CHECKS[key] for key in missing},
+                )
+            )
         else:
             verified.append(product)
-    verified.sort(key=lambda product: product.actual_price or 0)
+    verified.sort(
+        key=lambda product: (
+            product.actual_price or 0,
+            -len(preferred(product)),
+            stable_key(product),
+        )
+    )
+    pending.sort(key=lambda item: (len(item.missing), stable_key(item.product)))
+    choices = [
+        PurchaseChoice(
+            rank=rank,
+            role="lowest_verified_price" if rank == 1 else "verified_alternative",
+            total=product.actual_price or 0,
+            matching_preferences=preferred(product),
+        )
+        for rank, product in enumerate(verified, 1)
+    ]
     return verified, PurchaseResult(
-        status="verified" if verified else "pending" if pending else "empty", pending=pending
+        status="verified" if verified else "pending" if pending else "empty",
+        pending=pending,
+        choices=choices,
     )

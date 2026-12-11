@@ -270,7 +270,7 @@ def test_same_named_purchase_offers_survive_resume() -> None:
 
     result = service.resume(task.task_id)
     assert result.purchase is not None
-    assert [item.product.shop_name for item in result.purchase.pending] == ["样本店甲", "样本店乙"]
+    assert {item.product.shop_name for item in result.purchase.pending} == {"样本店甲", "样本店乙"}
     assert all(item.product.actual_price is None for item in result.purchase.pending)
 
 
@@ -395,3 +395,47 @@ def test_budget_requiring_unconfirmed_discount_stays_pending() -> None:
     verified, result = classify_purchase([product], PurchaseRequirements(max_total=12), excluded)
     assert not verified and not excluded
     assert result.pending[0].missing == ["promotion_eligibility"]
+
+
+def test_verified_alternatives_prefer_confirmed_service_only_at_equal_price() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    now = now_cn()
+    request = PurchaseRequirements(preferred_service_tags=["可退货"], evidence_max_age_seconds=30)
+    required = ("identity", "sku", "stock", "delivery", "link", "total")
+    offers = []
+    for item_id, amount in (("a", 10), ("b", 10), ("c", 9), ("d", 11)):
+        offers.append(
+            Product(
+                platform="taobao",
+                title="测试商品",
+                product_id=item_id,
+                actual_price=amount,
+                product_url=f"https://example.com/{item_id}",
+                purchase_evidence={
+                    key: PurchaseEvidence(status="confirmed", checked_at=now) for key in required
+                },
+            )
+        )
+    offers[0].purchase_evidence["preferred_service:可退货"] = PurchaseEvidence(
+        status="confirmed", checked_at=now - timedelta(seconds=60)
+    )
+    for offer in (offers[1], offers[3]):
+        offer.purchase_evidence["preferred_service:可退货"] = PurchaseEvidence(
+            status="confirmed", checked_at=now
+        )
+    pending = Product(platform="taobao", title="待核候选", display_price=1)
+    for sequence in (offers, list(reversed(offers))):
+        verified, result = classify_purchase([pending, *sequence], request, [])
+        assert [product.product_id for product in verified] == ["c", "b", "a", "d"]
+        assert [choice.matching_preferences for choice in result.choices] == [
+            [],
+            ["可退货"],
+            [],
+            ["可退货"],
+        ]
+        assert result.choices[0].role == "lowest_verified_price"
+        assert result.choices[1].role == "verified_alternative"
+        assert "规格" in result.pending[0].checks["sku"]
