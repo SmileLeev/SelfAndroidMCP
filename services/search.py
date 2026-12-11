@@ -205,6 +205,22 @@ class SearchService:
                     self.repository.upsert(product, record_id=key)
             return ids
         purchase_products: list[Product] = []
+        prior_purchase_products: list[Product] = []
+        if coverage is not None:
+            coverage.verify_attempts = context.purchase_verify_attempts
+            coverage.scanned = len(prior_products)
+            for product in prior_products:
+                if record_id(product) not in persisted_ids or not product.purchase_evidence:
+                    self._clear_purchase_evidence(product)
+                reason = self._local_filter_reason(product, params.filters)
+                if reason:
+                    excluded.append(ExcludedItem(title=product.title, reason=reason))
+                else:
+                    prior_purchase_products.append(product)
+
+        def save_purchase_attempt(attempts: int) -> None:
+            context.purchase_verify_attempts = attempts
+            save(TaskStatus.COLLECTING)
 
         def save(status: TaskStatus, error: str | None = None) -> None:
             context.update_status(status, error=error)
@@ -230,10 +246,13 @@ class SearchService:
                     else:
                         candidates.append(product)
                 purchase_products.extend(candidates)
-                self._verify(
-                    adapter, candidates, params, excluded, excluded_products,
-                    context.task_id, coverage, should_stop,
-                )
+                try:
+                    self._verify(
+                        adapter, candidates, params, excluded, excluded_products,
+                        context.task_id, coverage, should_stop, save_purchase_attempt,
+                    )
+                finally:
+                    persist(candidates)
 
         try:
             self._checkpoint(context.task_id)
@@ -313,9 +332,7 @@ class SearchService:
                 )
             else:
                 coverage.stop_reason = collection.stop_reason
-                for product in products:
-                    self._clear_purchase_evidence(product)
-                products.extend(purchase_products)
+                products = prior_purchase_products + purchase_products
             stat.verified = sum(1 for product in products if product.price_verified)
 
             final_ids = persist(products)
@@ -369,8 +386,9 @@ class SearchService:
             save(machine.status, error=message)
             if coverage is not None:
                 coverage.stop_reason = stat.status
-                stat.collected = len(purchase_products)
-                return purchase_products, excluded, stat
+                available = prior_purchase_products + purchase_products
+                stat.collected = len(available)
+                return available, excluded, stat
             return [], excluded, stat
 
     def _verify(
@@ -383,6 +401,7 @@ class SearchService:
         task_id: str | None = None,
         coverage: PurchaseCoverage | None = None,
         should_stop: Callable[[], bool] | None = None,
+        on_attempt: Callable[[int], None] | None = None,
     ) -> list[Product]:
         if params.purchase is not None:
             for product in products:
@@ -407,6 +426,8 @@ class SearchService:
             attempts += 1
             if coverage is not None:
                 coverage.verify_attempts = attempts
+            if on_attempt is not None:
+                on_attempt(attempts)
             try:
                 if params.purchase is not None:
                     if reopened_page:

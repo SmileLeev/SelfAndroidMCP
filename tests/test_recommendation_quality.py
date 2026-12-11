@@ -550,3 +550,78 @@ def test_purchase_price_reports_total_quantity_and_unit_cost_after_rounding_pack
     assert product.purchase_price.quantity == 2.25
     assert product.purchase_price.unit == "kg"
     assert product.purchase_price.unit_price == 14.2222
+
+
+def test_purchase_resume_keeps_verification_budget_after_later_page_failure() -> None:
+    from models.product import ProductDetail
+    from models.result import SearchParams
+    from models.sku import SKU
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    class InterruptedPages(FakeAdapter):
+        page = 1
+        fail = True
+
+        def search(self, keyword: str) -> bool:
+            self.page = 1
+            return super().search(keyword)
+
+        def get_product_list(self) -> list[Product]:
+            if self.page == 2 and self.fail:
+                raise RuntimeError("timeout")
+            return [
+                Product(
+                    platform="taobao",
+                    title=f"测试报价{self.page}",
+                    product_id=str(self.page),
+                    source_ref=f"offer-{self.page}",
+                )
+            ]
+
+        def scroll_next(self) -> bool:
+            if self.page == 2:
+                return False
+            self.page = 2
+            return True
+
+        def get_product_detail(self) -> ProductDetail:
+            return ProductDetail(
+                platform="taobao",
+                title="测试报价1",
+                product_id="1",
+                shipping=0,
+                product_url="https://example.com/offer/1",
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+                    for key in ("delivery", "link")
+                },
+            )
+
+        def get_skus(self) -> list[SKU]:
+            return [SKU(sku_id="a4", available=True, selected=True, price=10, price_verified=True)]
+
+    adapter = InterruptedPages(load_fixture("taobao_list.xml"))
+    service, _, tasks = _service(adapter)
+    first = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="打印纸",
+            verify_limit=1,
+            purchase=PurchaseRequirements(region="测试地区"),
+        )
+    )
+    assert [product.product_id for product in first.products] == ["1"]
+    assert first.stats[0].status == "failed"
+    task_id = first.stats[0].task_id
+    assert task_id is not None
+    assert tasks.load(task_id).purchase_verify_attempts == 1
+
+    adapter.fail = False
+    resumed = service.resume(task_id)
+    assert [product.product_id for product in resumed.products] == ["1"]
+    assert resumed.purchase is not None
+    assert resumed.purchase.coverage["taobao"].verify_attempts == 1
+    assert [offer.product.product_id for offer in resumed.purchase.pending] == ["2"]
+    assert adapter.opened == 1
