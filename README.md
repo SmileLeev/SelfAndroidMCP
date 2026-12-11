@@ -959,6 +959,8 @@ python3 -m ruff check .  # All checks passed
 
 采购模式的证据默认有效 900 秒，可通过 `purchase.evidence_max_age_seconds` 调整。缺少核验时间的证据需要复核，过期字段见 `purchase.pending[].stale`。
 
+报价的 `purchase_price` 记录基础总价、运费、购买数量和实际采用的优惠。资格未确认或证据过期的更低价格列在 `conditional_totals`，需要核实适用条件后再用于推荐。
+
 详细的任务依赖、实施顺序与验收步骤见 [商品推荐质量实施与验收计划](docs/recommendation-quality-plan.md)。
 
 ## **17. 技术决策记录（ADR）**

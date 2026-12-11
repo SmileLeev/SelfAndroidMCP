@@ -471,6 +471,7 @@ class SearchService:
     @staticmethod
     def _clear_purchase_evidence(product: Product) -> None:
         product.purchase_evidence.clear()
+        product.purchase_price = None
         product.price_verified = False
         product.actual_price = None
         product.unit_price = None

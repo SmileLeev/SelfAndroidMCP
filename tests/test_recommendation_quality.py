@@ -304,3 +304,94 @@ def test_stale_price_or_link_requires_revalidation() -> None:
     verified, result = classify_purchase([product], request, excluded)
     assert not verified and not result.pending
     assert excluded[0].reason == "purchase:link"
+
+
+def test_purchase_promotions_respect_eligibility_threshold_and_no_implicit_stacking() -> None:
+    from datetime import timedelta
+
+    from models.recommendation import PurchasePromotion
+    from services.price_calculator import price_purchase_offer
+
+    now = now_cn()
+    promotions = [
+        PurchasePromotion(
+            label="会员价",
+            kind="member_package_price",
+            amount=Decimal("4"),
+            eligible=None,
+            checked_at=now,
+        ),
+        PurchasePromotion(
+            label="满 15 减 4",
+            kind="order_discount",
+            amount=Decimal("4"),
+            minimum_subtotal=Decimal("15"),
+            eligible=True,
+            checked_at=now,
+        ),
+        PurchasePromotion(
+            label="满 21 减 10",
+            kind="order_discount",
+            amount=Decimal("10"),
+            minimum_subtotal=Decimal("21"),
+            eligible=True,
+            checked_at=now,
+        ),
+        PurchasePromotion(
+            label="独立券",
+            kind="order_discount",
+            amount=Decimal("3"),
+            eligible=True,
+            checked_at=now,
+        ),
+        PurchasePromotion(
+            label="旧券",
+            kind="order_discount",
+            amount=Decimal("5"),
+            eligible=True,
+            checked_at=now - timedelta(hours=1),
+        ),
+    ]
+    total, breakdown = price_purchase_offer(
+        package_price=Decimal("10"),
+        shipping=Decimal("2"),
+        packages=2,
+        package_quantity=500,
+        request=PurchaseRequirements(unit="张"),
+        promotions=promotions,
+        now=now,
+    )
+    assert total == Decimal("18")
+    assert breakdown.base_total == 22
+    assert breakdown.applied_promotion == "满 15 减 4"
+    assert breakdown.quantity == 1000
+    assert breakdown.conditional_totals == {"会员价": 10, "旧券": 17}
+
+
+def test_budget_requiring_unconfirmed_discount_stays_pending() -> None:
+    from models.recommendation import PurchasePriceBreakdown
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="优惠待确认",
+        actual_price=20,
+        product_url="https://example.com/item",
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("identity", "sku", "stock", "delivery", "link", "total")
+        },
+        purchase_price=PurchasePriceBreakdown(
+            packages=1,
+            quantity=1,
+            unit=None,
+            subtotal=20,
+            shipping=0,
+            base_total=20,
+            conditional_totals={"会员价": 10},
+        ),
+    )
+    excluded = []
+    verified, result = classify_purchase([product], PurchaseRequirements(max_total=12), excluded)
+    assert not verified and not excluded
+    assert result.pending[0].missing == ["promotion_eligibility"]

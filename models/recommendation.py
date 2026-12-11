@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -31,3 +32,28 @@ class PurchaseEvidence(BaseModel):
     source: DataSource | None = None
     checked_at: AwareDatetime | None = None
     reason: str | None = None
+
+
+class PurchasePromotion(BaseModel):
+    """当前 SKU 的独立优惠报价。组合优惠以已确认的一条报价提供。"""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    label: str = Field(min_length=1)
+    kind: Literal["order_discount", "member_package_price"]
+    amount: Decimal = Field(ge=0)
+    minimum_subtotal: Decimal = Field(default=Decimal(0), ge=0)
+    eligible: bool | None = None
+    checked_at: AwareDatetime | None = None
+
+
+class PurchasePriceBreakdown(BaseModel):
+    packages: int
+    quantity: int
+    unit: str | None
+    subtotal: float
+    shipping: float
+    base_total: float
+    applied_promotion: str | None = None
+    applied_discount: float = 0
+    conditional_totals: dict[str, float] = Field(default_factory=dict)

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, field_validator
 
+from models.recommendation import PurchasePromotion
+
 
 class Promotion(BaseModel):
     coupon: float | None = None
@@ -24,6 +26,7 @@ class SKU(BaseModel):
     available: bool | None = None
     selected: bool | None = None
     promotion: Promotion | None = None
+    purchase_promotions: list[PurchasePromotion] = Field(default_factory=list, exclude=True)
     price_verified: bool = False
 
     @field_validator("price")
