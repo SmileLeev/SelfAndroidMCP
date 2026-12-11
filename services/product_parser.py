@@ -16,6 +16,8 @@ DEFAULT_SALES_REGEX = (
     r"\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(万)?"
     r"|(\d+(?:\.\d+)?)\s*(万)?\s*(?:\+|人付款|人已买|人已购|人收货|人想要|件已售)"
 )
+
+
 class TextLineLike(Protocol):
     """OCR / 视觉文本行的最小结构，避免业务层反向依赖感知层实现。"""
 
@@ -24,9 +26,7 @@ class TextLineLike(Protocol):
     bounds: list[int] | None
 
 
-_SHIPPING_FEE_RE = re.compile(
-    r"(?:运费|快递费|配送费)\s*[:：]?\s*[¥￥]?\s*(\d+(?:\.\d{1,2})?)"
-)
+_SHIPPING_FEE_RE = re.compile(r"(?:运费|快递费|配送费)\s*[:：]?\s*[¥￥]?\s*(\d+(?:\.\d{1,2})?)")
 
 _TITLE_EXCLUDE = (
     "热销榜",
@@ -203,6 +203,7 @@ def product_id_from_url(platform: str, value: str | None) -> str | None:
         return ids[0]
     return None
 
+
 class ProductParser:
     """把控件树转换为结构化商品数据，只做确定性解析，不调用大模型。"""
 
@@ -221,9 +222,11 @@ class ProductParser:
             text = self._node_text(node)
             if not text:
                 continue
-            if self.profile.price_resource_ids and not _matches_any(
-                node.resource_id, self.profile.price_resource_ids
-            ) and not re.match(r"^[¥￥]", text.strip()):
+            if (
+                self.profile.price_resource_ids
+                and not _matches_any(node.resource_id, self.profile.price_resource_ids)
+                and not re.match(r"^[¥￥]", text.strip())
+            ):
                 continue
             price = extract_price(text, self.profile.price_regex)
             if price is None:
@@ -303,6 +306,7 @@ class ProductParser:
         """仅从同一配送模块的明确字段提取该地区的运费与配送状态。"""
         detail = self.parse_detail(tree)
         detail.shipping = None
+        self._read_purchase_terms(tree, detail)
         prefix = f"{self.profile.package_name}:id/"
         observations: set[tuple[str, bool, float | None]] = set()
         for node in tree.iter_nodes():
@@ -343,13 +347,53 @@ class ProductParser:
             )
         return detail
 
+    def _read_purchase_terms(self, tree: UiTree, detail: ProductDetail) -> None:
+        prefix = f"{self.profile.package_name}:id/"
+        conditions = set()
+        services: dict[str, set[bool]] = {}
+        listing_status = set()
+        for node in tree.iter_nodes():
+            if not node.resource_id.startswith(prefix):
+                continue
+            field = node.resource_id.removeprefix(prefix)
+            text = self._node_text(node)
+            if field == "product_condition" and text in {"全新", "二手"}:
+                conditions.add("new" if text == "全新" else "used")
+            elif field == "product_status":
+                if text in {"商品已下架", "商品不存在", "链接已失效"}:
+                    listing_status.add(False)
+                elif text == "商品在售":
+                    listing_status.add(True)
+            elif field == "service_tag":
+                match = re.fullmatch(r"(支持|不支持)[：:]?\s*(.{1,24})", text)
+                if match:
+                    services.setdefault(match.group(2).strip(), set()).add(match.group(1) == "支持")
+
+        def evidence(available: bool) -> PurchaseEvidence:
+            return PurchaseEvidence(
+                status="confirmed" if available else "rejected",
+                source="accessibility",
+                checked_at=detail.collected_at,
+            )
+
+        if len(conditions) == 1:
+            detail.specifications["condition"] = next(iter(conditions))
+            detail.purchase_evidence["condition"] = evidence(True)
+        if listing_status == {False}:
+            detail.purchase_evidence["link"] = evidence(False)
+
+        for tag, values in services.items():
+            if tag and len(values) == 1:
+                available = next(iter(values))
+                detail.purchase_evidence[f"service:{tag}"] = evidence(available)
+                if available:
+                    detail.service_tags.append(tag)
+
     def find_product_url(self, tree: UiTree) -> str | None:
         return self._find_url(tree, None)
 
     # ---------- OCR / 视觉文本 ----------
-    def parse_text_lines(
-        self, lines: Iterable[TextLineLike]
-    ) -> tuple[list[Product], list[str]]:
+    def parse_text_lines(self, lines: Iterable[TextLineLike]) -> tuple[list[Product], list[str]]:
         """从 OCR 或视觉模型返回的文本行构造商品，只使用行内已有信息。"""
         items = [line for line in lines if line.text and line.text.strip()]
         products: list[Product] = []
@@ -397,9 +441,7 @@ class ProductParser:
             return (int(bounds[0]), int(bounds[1]), int(bounds[2]), int(bounds[3]))
         return None
 
-    def _nearest_title(
-        self, lines: list[TextLineLike], price_index: int
-    ) -> TextLineLike | None:
+    def _nearest_title(self, lines: list[TextLineLike], price_index: int) -> TextLineLike | None:
         price_bounds = self._line_bounds(lines[price_index])
         candidates = [
             (index, line)
@@ -427,9 +469,7 @@ class ProductParser:
                 return line
         return None
 
-    def _title_block(
-        self, lines: list[TextLineLike], price_index: int
-    ) -> list[TextLineLike]:
+    def _title_block(self, lines: list[TextLineLike], price_index: int) -> list[TextLineLike]:
         """把价格上方同列的标题行合并成完整标题，同一行的分栏文本按 x 拼接。"""
         price_bounds = self._line_bounds(lines[price_index])
         if price_bounds is None:
@@ -495,9 +535,7 @@ class ProductParser:
         y = (int(bounds[1]) + int(bounds[3])) // 2
         return f"ocr:{x},{y}"
 
-    def _nearest_sales(
-        self, lines: list[TextLineLike], price_index: int
-    ) -> TextLineLike | None:
+    def _nearest_sales(self, lines: list[TextLineLike], price_index: int) -> TextLineLike | None:
         price_line = lines[price_index]
         if re.search(self.profile.sales_regex, price_line.text):
             return price_line
@@ -579,9 +617,7 @@ class ProductParser:
         return (node.text or node.description or "").strip()
 
     def _price_after_markers(self, text: str) -> float | None:
-        match = re.search(
-            r"(?:优惠前|原价|划线价)[^\d¥￥]{0,4}[¥￥]?\s*(\d+(?:\.\d{1,2})?)", text
-        )
+        match = re.search(r"(?:优惠前|原价|划线价)[^\d¥￥]{0,4}[¥￥]?\s*(\d+(?:\.\d{1,2})?)", text)
         if match:
             try:
                 return round(float(match.group(1)), 2)
@@ -635,9 +671,9 @@ class ProductParser:
     ) -> UiNode | None:
         candidates = tree.subtree(card.short_id)
         for node in candidates:
-            if _matches_any(
-                node.resource_id, self.profile.title_resource_ids
-            ) and self._node_text(node):
+            if _matches_any(node.resource_id, self.profile.title_resource_ids) and self._node_text(
+                node
+            ):
                 return node
         titles = [
             node
@@ -707,9 +743,7 @@ class ProductParser:
 
     def _is_ocr_title(self, text: str) -> bool:
         """OCR 规格行形如「1x500张|木浆|纸盒」，可点击标题自身允许包含竖线。"""
-        return self._is_title(text) and not any(
-            separator in text for separator in _SPEC_SEPARATORS
-        )
+        return self._is_title(text) and not any(separator in text for separator in _SPEC_SEPARATORS)
 
     def _is_title_piece(self, text: str) -> bool:
         """标题续行可能只有两三个字，拼接时仍纳入候选，最终要求至少一行完整标题。"""
@@ -737,13 +771,9 @@ class ProductParser:
             if node.text and _matches_any(node.resource_id, self.profile.sales_resource_ids):
                 return node
         texts = [
-            node
-            for node in nodes
-            if node.text and re.search(self.profile.sales_regex, node.text)
+            node for node in nodes if node.text and re.search(self.profile.sales_regex, node.text)
         ]
-        keyword_nodes = [
-            node for node in texts if re.search(r"已售|销量|月销|付款人数", node.text)
-        ]
+        keyword_nodes = [node for node in texts if re.search(r"已售|销量|月销|付款人数", node.text)]
         if keyword_nodes:
             # 抖音的销量会和价格合并在同一描述里，优先取以销量词开头的短文本
             keyword_nodes.sort(
@@ -769,8 +799,10 @@ class ProductParser:
             if any(keyword in text for keyword in ("回头客", "已售", "复购", "进店", "年老店")):
                 # 抖音把「回头客xx+店铺名+进店」合并成一条描述，不能当作店铺名
                 continue
-            if text and len(text) <= 20 and text.endswith(
-                ("店", "旗舰店", "专营店", "专卖店", "铺")
+            if (
+                text
+                and len(text) <= 20
+                and text.endswith(("店", "旗舰店", "专营店", "专卖店", "铺"))
             ):
                 return node
         return None

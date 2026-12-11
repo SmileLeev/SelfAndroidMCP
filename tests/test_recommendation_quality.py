@@ -671,3 +671,55 @@ def test_purchase_delivery_requires_explicit_region_status_and_shipping(
         )
         assert "delivery" not in detail.purchase_evidence
         assert detail.shipping is None
+
+
+def test_purchase_terms_distinguish_conflicting_services_and_expired_links() -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+    from services.product_parser import ProductParser
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+    from tests.helpers import load_fixture
+
+    def field(name: str, value: str) -> str:
+        return (
+            f'<node resource-id="com.taobao.taobao:id/{name}" text="{value}"'
+            ' bounds="[0,950][90,960]" />'
+        )
+
+    markup = "".join(
+        [
+            field("product_condition", "二手"),
+            field("service_tag", "支持退货"),
+            field("service_tag", "不支持退货"),
+            field("service_tag", "不支持换货"),
+            field("service_tag", "支持保修"),
+            field("product_status", "商品已下架"),
+        ]
+    )
+    xml = load_fixture("taobao_detail.xml").replace("</hierarchy>", markup + "</hierarchy>")
+    parser = ProductParser(TaobaoAdapter.profile)
+    detail = parser.parse_purchase_detail(parse_ui_tree(xml))
+    assert detail.specifications["condition"] == "used"
+    assert detail.service_tags == ["保修"]
+    assert "service:退货" not in detail.purchase_evidence
+    assert detail.purchase_evidence["service:换货"].status == "rejected"
+
+    request = PurchaseRequirements(condition="new", service_tags=["换货"])
+    product = Product(platform="taobao", title="测试商品", product_id="123456")
+    collect_purchase_evidence(product, detail, [], request)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+    assert not verified and not result.pending
+    assert excluded[0].reason == "purchase:link,condition,service:换货"
+
+    conflict = xml.replace("</hierarchy>", field("product_status", "商品在售") + "</hierarchy>")
+    conflicting_detail = parser.parse_purchase_detail(parse_ui_tree(conflict))
+    assert "link" not in conflicting_detail.purchase_evidence
+
+
+def test_missing_required_service_is_pending_with_specific_check() -> None:
+    from services.recommendation import classify_purchase
+
+    product = Product(platform="taobao", title="测试商品")
+    _, result = classify_purchase([product], PurchaseRequirements(service_tags=["退货"]), [])
+    assert result.pending[0].checks["service:退货"] == "核对售后条款是否提供「退货」"

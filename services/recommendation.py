@@ -21,7 +21,6 @@ _CHECKS = {
     "total": "核对所需件数、实际价格和运费",
     "quantity": "确认目标规格的单包容量和单位",
     "condition": "在详情页确认商品新旧状态",
-    "service_tags": "查看详情页是否提供所需售后服务",
     "promotion_eligibility": "确认账户资格和使用门槛后重新核价",
 }
 
@@ -44,16 +43,28 @@ def collect_purchase_evidence(
     evidence.pop("quantity", None)
     if request.region is None or detail.specifications.get("delivery_region") != request.region:
         evidence.pop("delivery", None)
-    if request.condition and detail.specifications.get("condition") != request.condition:
-        evidence.pop("condition", None)
-    if not set(request.service_tags).issubset(detail.service_tags):
-        evidence.pop("service_tags", None)
-    tag_evidence = detail.purchase_evidence.get("service_tags")
+    if request.condition:
+        condition_evidence = evidence.get("condition")
+        observed = detail.specifications.get("condition")
+        if condition_evidence and condition_evidence.status == "confirmed":
+            if observed in ("new", "used") and observed != request.condition:
+                evidence["condition"] = condition_evidence.model_copy(update={"status": "rejected"})
+            elif observed != request.condition:
+                evidence.pop("condition", None)
+
     for tag in set(request.preferred_service_tags):
         key = f"preferred_service:{tag}"
         evidence.pop(key, None)
-        if tag_evidence and tag_evidence.status == "confirmed" and tag in detail.service_tags:
+        tag_evidence = evidence.get(f"service:{tag}")
+        if tag_evidence is None and tag in detail.service_tags:
+            tag_evidence = evidence.get("service_tags")
+        if tag_evidence and tag_evidence.status == "confirmed":
             evidence[key] = tag_evidence
+
+    for tag in set(request.service_tags):
+        key = f"service:{tag}"
+        if key not in evidence and tag in detail.service_tags and "service_tags" in evidence:
+            evidence[key] = evidence["service_tags"]
     listed_id = product.product_id or product_id_from_url(product.platform, product.product_url)
     if listed_id and detail.product_id:
         evidence["identity"] = PurchaseEvidence(
@@ -144,8 +155,7 @@ def classify_purchase(
         required.append("quantity")
     if request.condition:
         required.append("condition")
-    if request.service_tags:
-        required.append("service_tags")
+    required.extend(f"service:{tag}" for tag in dict.fromkeys(request.service_tags))
 
     verified: list[Product] = []
     pending: list[PurchaseCandidate] = []
@@ -223,7 +233,12 @@ def classify_purchase(
                     product=product,
                     missing=missing,
                     stale=stale,
-                    checks={key: _CHECKS[key] for key in missing},
+                    checks={
+                        key: f"核对售后条款是否提供「{key.removeprefix('service:')}」"
+                        if key.startswith("service:")
+                        else _CHECKS[key]
+                        for key in missing
+                    },
                 )
             )
         else:
