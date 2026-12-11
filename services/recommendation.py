@@ -9,6 +9,7 @@ from models.recommendation import PurchaseEvidence, PurchaseRequirements
 from models.result import ExcludedItem, PurchaseCandidate, PurchaseChoice, PurchaseResult
 from models.sku import SKU
 from services.price_calculator import calculate_purchase_total, price_purchase_offer
+from services.product_parser import product_id_from_url
 
 _CHECKS = {
     "identity": "核对列表商品与详情商品的标识是否一致",
@@ -50,9 +51,10 @@ def collect_purchase_evidence(
         evidence.pop(key, None)
         if tag_evidence and tag_evidence.status == "confirmed" and tag in detail.service_tags:
             evidence[key] = tag_evidence
-    if product.product_id and detail.product_id:
+    listed_id = product.product_id or product_id_from_url(product.platform, product.product_url)
+    if listed_id and detail.product_id:
         evidence["identity"] = PurchaseEvidence(
-            status="confirmed" if product.product_id == detail.product_id else "rejected",
+            status="confirmed" if listed_id == detail.product_id else "rejected",
             source=detail.data_source,
             checked_at=detail.collected_at,
         )

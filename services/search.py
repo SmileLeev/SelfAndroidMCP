@@ -420,7 +420,7 @@ class SearchService:
                             raise RuntimeError("cannot open purchase candidate")
                         detail = adapter.get_product_detail()
                         collect_purchase_evidence(
-                            product, detail, adapter.get_skus(), params.purchase
+                            product, detail, adapter.get_purchase_skus(), params.purchase
                         )
                     finally:
                         self._safe_back(adapter)

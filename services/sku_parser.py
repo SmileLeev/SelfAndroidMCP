@@ -29,7 +29,13 @@ class SkuParser:
     def __init__(self, profile: PlatformProfile) -> None:
         self.profile = profile
 
-    def parse(self, tree: UiTree, price: float | None = None) -> tuple[list[SKU], list[str]]:
+    def parse(
+        self,
+        tree: UiTree,
+        price: float | None = None,
+        *,
+        strict: bool = False,
+    ) -> tuple[list[SKU], list[str]]:
         notes: list[str] = []
         groups = self._find_groups(tree)
         if not groups:
@@ -38,7 +44,12 @@ class SkuParser:
         attributes: dict[str, str] = {}
         for index, (group, options) in enumerate(groups):
             label = self._group_label(tree, group, options) or f"规格{index + 1}"
-            selected = next((option for option in options if option.selected), options[0])
+            selected_options = [option for option in options if option.selected]
+            if strict and len(selected_options) != 1:
+                return [], ["规格组选中状态缺失或冲突"]
+            if strict and label in attributes:
+                return [], ["规格组名称重复"]
+            selected = selected_options[0] if selected_options else options[0]
             attributes[label] = selected.text.strip()
 
         sku_id = "sku_" + hashlib.sha1(
@@ -51,13 +62,27 @@ class SkuParser:
                     sku_id=sku_id,
                     attributes=attributes,
                     price=price,
-                    available=True,
+                    available=self._purchase_stock(tree) if strict else True,
                     selected=True,
                     price_verified=price is not None,
                 )
             ],
             notes,
         )
+
+    def _purchase_stock(self, tree: UiTree) -> bool | None:
+        """仅接受明确的规格库存字段，排除页面宣传中的库存文字。"""
+        observations = set()
+        for node in tree.iter_nodes():
+            if node.resource_id != f"{self.profile.package_name}:id/sku_stock":
+                continue
+            text = (node.text or node.description).strip()
+            match = re.fullmatch(r"库存[：:]?\s*(\d+)\s*件?", text)
+            if match:
+                observations.add(int(match.group(1)) > 0)
+            elif text in {"有货", "无货", "缺货", "售罄"}:
+                observations.add(text == "有货")
+        return next(iter(observations)) if len(observations) == 1 else None
 
     def parse_text_lines(
         self, lines: list[TextLineLike], price: float | None = None

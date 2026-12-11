@@ -143,12 +143,21 @@ class BaseShoppingAdapter:
         return self.parser.parse_detail(tree)
 
     def get_skus(self) -> list[SKU]:
+        return self._read_skus(strict=False)
+
+    def get_purchase_skus(self) -> list[SKU]:
+        return self._read_skus(strict=True)
+
+    def _read_skus(self, *, strict: bool) -> list[SKU]:
         opened = self._open_sku_panel()
         tree = self.device.get_ui_tree(refresh=True)
         self._assert_no_manual(tree)
-        price = self.parser.extract_first_price(tree)
-        skus, notes = self.sku_parser.parse(tree, price=price)
-        if not skus and self.perception is not None:
+        price = (
+            self.parser.extract_purchase_sku_price(tree)
+            if strict else self.parser.extract_first_price(tree)
+        )
+        skus, notes = self.sku_parser.parse(tree, price=price, strict=strict)
+        if not strict and not skus and self.perception is not None:
             lines, error = self.perception.ocr.extract(self.device.screenshot())
             if error is None:
                 skus, ocr_notes = self.sku_parser.parse_text_lines(lines, price=price)

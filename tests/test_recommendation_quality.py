@@ -439,3 +439,59 @@ def test_verified_alternatives_prefer_confirmed_service_only_at_equal_price() ->
         assert result.choices[0].role == "lowest_verified_price"
         assert result.choices[1].role == "verified_alternative"
         assert "规格" in result.pending[0].checks["sku"]
+
+
+def test_purchase_parser_does_not_infer_stock_or_price_from_detail() -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+    from services.product_parser import ProductParser
+    from services.sku_parser import SkuParser
+    from tests.helpers import load_fixture
+
+    profile = TaobaoAdapter.profile
+    products = ProductParser(profile)
+    skus = SkuParser(profile)
+    xml = load_fixture("taobao_detail.xml")
+    tree = parse_ui_tree(xml)
+    detail = products.parse_detail(tree)
+    assert detail.product_id == "123456"
+    assert "link" not in detail.purchase_evidence
+    assert products.extract_purchase_sku_price(tree) is None
+    parsed, _ = skus.parse(tree, strict=True)
+    assert parsed[0].selected is True
+    assert parsed[0].available is None
+    assert not parsed[0].price_verified
+
+    tree = parse_ui_tree(xml.replace('selected="true"', 'selected="false"'))
+    parsed, _ = skus.parse(tree, strict=True)
+    assert not parsed
+
+
+def test_purchase_parser_accepts_only_unambiguous_sku_fields() -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+    from services.product_parser import ProductParser
+    from services.sku_parser import SkuParser
+    from tests.helpers import load_fixture
+
+    profile = TaobaoAdapter.profile
+    products = ProductParser(profile)
+    skus = SkuParser(profile)
+    xml = load_fixture("taobao_detail.xml").replace(
+        "</hierarchy>",
+        '<node text="缺货" resource-id="com.taobao.taobao:id/sku_stock" bounds="[0,930][10,940]" />'
+        '<node text="¥18.90" resource-id="com.taobao.taobao:id/sku_price"'
+        ' bounds="[0,940][10,950]" />'
+        "</hierarchy>",
+    )
+    tree = parse_ui_tree(xml)
+    parsed, _ = skus.parse(tree, price=products.extract_purchase_sku_price(tree), strict=True)
+    (sku,) = parsed
+    assert sku.available is False
+    assert sku.price == 18.90
+    assert sku.price_verified
+
+    tree = parse_ui_tree(xml.replace('text="¥18.90"', 'text="会员价¥18.90"'))
+    assert products.extract_purchase_sku_price(tree) is None
+    tree = parse_ui_tree(xml.replace("item.taobao.com", "item.taobao.com.example.org"))
+    assert products.parse_detail(tree).product_id is None

@@ -77,6 +77,9 @@ class FakeAdapter:
             )
         ]
 
+    def get_purchase_skus(self) -> list[SKU]:
+        return self.get_skus()
+
     def get_actual_price(self, sku: SKU, shipping: float | None = None):
         return calculate_actual_price(
             display_price=sku.price, sku_price=sku.price, shipping=shipping

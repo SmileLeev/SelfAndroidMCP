@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from typing import Protocol
+from urllib.parse import parse_qs, urlsplit
 
 from core.selector import Selector
 from core.ui_tree import UiNode, UiTree
@@ -183,6 +184,24 @@ def _matches_any(value: str, hints: Iterable[str]) -> bool:
     return any(hint and hint in value for hint in hints)
 
 
+def product_id_from_url(platform: str, value: str | None) -> str | None:
+    if platform != "taobao" or not value:
+        return None
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return None
+    if (
+        url.scheme != "https"
+        or url.netloc not in {"item.taobao.com", "detail.tmall.com"}
+        or url.path != "/item.htm"
+    ):
+        return None
+    ids = parse_qs(url.query).get("id", [])
+    if len(ids) == 1 and re.fullmatch(r"[0-9]+", ids[0]):
+        return ids[0]
+    return None
+
 class ProductParser:
     """把控件树转换为结构化商品数据，只做确定性解析，不调用大模型。"""
 
@@ -267,6 +286,7 @@ class ProductParser:
         original_text = self._node_text(original_node)
         return ProductDetail(
             platform=self.profile.platform,
+            product_id=self._detail_product_id(tree),
             title=self._clean_text(self._node_text(title_node)),
             shop_name=self._clean_shop(shop_node.text if shop_node else None),
             display_price=extract_price(price_text, self.profile.price_regex),
@@ -474,6 +494,16 @@ class ProductParser:
     def extract_first_price(self, tree: UiTree) -> float | None:
         node = self._pick_detail_price(tree)
         return extract_price(self._node_text(node), self.profile.price_regex) if node else None
+
+    def extract_purchase_sku_price(self, tree: UiTree) -> float | None:
+        prices: set[float] = set()
+        for node in tree.iter_nodes():
+            if node.resource_id != f"{self.profile.package_name}:id/sku_price":
+                continue
+            text = self._node_text(node)
+            if re.fullmatch(r"[¥￥]?\s*\d+(?:\.\d{1,2})?", text):
+                prices.add(float(text.lstrip("¥￥").strip()))
+        return next(iter(prices)) if len(prices) == 1 else None
 
     def extract_shipping(self, tree: UiTree) -> float | None:
         return self._shipping_from(tree.iter_nodes())
@@ -707,6 +737,15 @@ class ProductParser:
                 if value and value.strip().startswith(("http://", "https://")):
                     return value.strip()
         return None
+
+    def _detail_product_id(self, tree: UiTree) -> str | None:
+        link_id = f"{self.profile.package_name}:id/tv_link"
+        ids = {
+            product_id_from_url(self.profile.platform, self._node_text(node))
+            for node in tree.iter_nodes()
+            if node.resource_id == link_id
+        }
+        return next(iter(ids)) if len(ids) == 1 else None
 
     def _extract_product_id(self, card: UiNode) -> str | None:
         match = re.search(r"(\d{5,})$", card.resource_id)
