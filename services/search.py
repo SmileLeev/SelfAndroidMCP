@@ -4,6 +4,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
+from threading import RLock
 
 from adapters.base import BaseShoppingAdapter
 from core.recovery import MANUAL_KEYWORDS, ErrorKind, classify_error
@@ -57,6 +58,7 @@ class SearchService:
         self.repository = repository
         self.tasks = task_repository
         self.control = control or TaskControl()
+        self.task_lock = RLock()
         self._sleep = sleep
         self.page_interval = page_interval
         self.max_pages = max_pages
@@ -228,9 +230,32 @@ class SearchService:
             save(TaskStatus.COLLECTING)
 
         def save(status: TaskStatus, error: str | None = None) -> None:
-            context.update_status(status, error=error)
-            if self.tasks is not None:
-                self.tasks.save(context)
+            with self.task_lock:
+                if status in {
+                    TaskStatus.LAUNCHING, TaskStatus.SEARCHING, TaskStatus.COLLECTING,
+                    TaskStatus.VERIFYING, TaskStatus.COMPLETED,
+                }:
+                    self._checkpoint(context.task_id)
+                context.update_status(status, error=error)
+                if self.tasks is not None:
+                    self.tasks.save(context)
+
+        def finish_requested() -> tuple[list[Product], list[ExcludedItem], PlatformStat] | None:
+            task_id = context.task_id
+            if self.control.is_cancelled(task_id):
+                target, message = TaskStatus.CANCELLED, str(TaskCancelled(task_id))
+            elif self.control.is_paused(task_id):
+                target, message = TaskStatus.PAUSED, str(TaskPaused(task_id))
+            else:
+                return None
+            result = self._finish_interrupted(
+                machine, context, save, stat, excluded, target, message
+            )
+            if coverage is not None:
+                coverage.stop_reason = target.value
+                if target is TaskStatus.PAUSED:
+                    return prior_purchase_products + purchase_products, excluded, stat
+            return result
 
         def on_page(page_number: int, page_products: list[Product]) -> None:
             if page_number != context.page:
@@ -354,36 +379,39 @@ class SearchService:
                 products = prior_purchase_products + purchase_products
             stat.verified = sum(1 for product in products if product.price_verified)
 
-            final_ids = persist(products)
-            if self.repository is not None:
-                stale_ids = persisted_ids.difference(final_ids)
-                if stale_ids:
-                    self.repository.delete_many(list(stale_ids))
+            with self.task_lock:
+                self._checkpoint(context.task_id)
+                final_ids = persist(products)
+                if self.repository is not None:
+                    stale_ids = persisted_ids.difference(final_ids)
+                    if stale_ids:
+                        self.repository.delete_many(list(stale_ids))
 
-            context.collected_ids = list(dict.fromkeys(final_ids))
-            machine.transition(TaskStatus.COMPLETED)
-            stat.status = "completed"
-            stat.collected = len(products)
-            stat.excluded = len(excluded)
-            stat.pages = collection.pages_scanned
-            stat.duplicates = collection.duplicates
-            stat.perception = self._perception_counts(products)
-            save(TaskStatus.COMPLETED)
-            self.control.clear(context.task_id)
+                context.collected_ids = list(dict.fromkeys(final_ids))
+                machine.transition(TaskStatus.COMPLETED)
+                stat.status = "completed"
+                stat.collected = len(products)
+                stat.excluded = len(excluded)
+                stat.pages = collection.pages_scanned
+                stat.duplicates = collection.duplicates
+                stat.perception = self._perception_counts(products)
+                save(TaskStatus.COMPLETED)
+                self.control.clear(context.task_id)
             return products, excluded, stat
 
-        except TaskPaused as exc:
-            return self._finish_interrupted(
-                machine, context, save, stat, excluded, TaskStatus.PAUSED, str(exc)
-            )
-        except TaskCancelled as exc:
-            return self._finish_interrupted(
-                machine, context, save, stat, excluded, TaskStatus.CANCELLED, str(exc)
-            )
+        except (TaskPaused, TaskCancelled):
+            with self.task_lock:
+                interrupted = finish_requested()
+                if interrupted is not None:
+                    return interrupted
+                raise
         except Exception as exc:  # noqa: BLE001 - 平台失败需记录并继续其他平台
             kind = classify_error(exc)
             logger.warning("%s search failed (%s): %s", adapter.platform, kind.value, exc)
-            self.control.clear(context.task_id)
+            with self.task_lock:
+                interrupted = finish_requested()
+                if interrupted is not None:
+                    return interrupted
             self._enter_recovery(machine, adapter, kind)
             message = str(exc)
             if kind is ErrorKind.MANUAL_REQUIRED:
@@ -402,7 +430,11 @@ class SearchService:
                     title=f"{adapter.platform} 检索失败", reason=f"{kind.value}: {message}"
                 )
             )
-            save(machine.status, error=message)
+            with self.task_lock:
+                interrupted = finish_requested()
+                if interrupted is not None:
+                    return interrupted
+                save(machine.status, error=message)
             if coverage is not None:
                 coverage.stop_reason = stat.status
                 available = prior_purchase_products + purchase_products

@@ -4,6 +4,10 @@ import io
 import json
 import threading
 import time
+from queue import Queue
+from typing import TextIO, cast
+
+import pytest
 
 from mcp_server.server import McpServer
 from mcp_server.shopping_tools import tool_specs
@@ -154,9 +158,7 @@ def test_cancel_blocks_further_resume() -> None:
 def test_stdio_jsonl_exposes_task_control_tools() -> None:
     adapter = GatedAdapter()
     server, _ = _make_server(adapter)
-    stdin = io.StringIO(
-        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
-    )
+    stdin = io.StringIO(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n")
     stdout = io.StringIO()
 
     server.serve(stdin, stdout)
@@ -171,3 +173,79 @@ def test_stdio_jsonl_exposes_task_control_tools() -> None:
         "getTaskProgress",
         "getTokenStats",
     } <= names
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"), [("pauseTask", "paused"), ("cancelTask", "cancelled")]
+)
+@pytest.mark.parametrize("purchase_mode", [False, True])
+def test_stdio_controls_running_search(command: str, expected: str, purchase_mode: bool) -> None:
+    adapter = GatedAdapter()
+    server, _ = _make_server(adapter)
+    requests: Queue[str | None] = Queue()
+    responses: Queue[dict] = Queue()
+
+    class Output:
+        def write(self, line: str) -> None:
+            responses.put(json.loads(line))
+
+        def flush(self) -> None:
+            pass
+
+    def send(message_id: int, name: str, **arguments: object) -> None:
+        requests.put(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message_id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                }
+            )
+        )
+
+    def receive(message_id: int) -> dict:
+        response = responses.get(timeout=5)
+        assert response["id"] == message_id
+        assert not response["result"]["isError"], response
+        return _payload(response["result"])
+
+    stdin = cast(TextIO, iter(requests.get, None))
+    worker = threading.Thread(target=server.serve, args=(stdin, cast(TextIO, Output())))
+    worker.start()
+    try:
+        purchase_args = {"purchase": {"scan_limit": 10}} if purchase_mode else {}
+        send(
+            1, "searchProducts", platforms=["taobao"], keyword="A4打印纸", limit=10, **purchase_args
+        )
+        assert adapter.entered.wait(5)
+        send(2, "listTasks")
+        (task,) = receive(2)["tasks"]
+        assert task["status"] == "collecting"
+        send(3, "getTaskProgress", taskId=task["taskId"])
+        assert receive(3)["page"] == 1
+        send(4, command, taskId=task["taskId"])
+        assert receive(4)["status"] == expected
+        adapter.release.set()
+        result = receive(1)
+        assert result["stats"][0]["status"] == expected
+        if purchase_mode:
+            assert result["purchase"]["coverage"]["taobao"]["stop_reason"] == expected
+        send(5, "getTaskProgress", taskId=task["taskId"])
+        assert receive(5)["status"] == expected
+        if expected == "paused":
+            send(6, "resumeSearch", taskId=task["taskId"])
+            resumed = receive(6)
+            assert resumed["stats"][0]["status"] == "completed"
+            if purchase_mode:
+                assert "purchase" in resumed
+        else:
+            send(6, "resumeSearch", taskId=task["taskId"])
+            response = responses.get(timeout=5)
+            assert response["id"] == 6 and response["result"]["isError"]
+            assert "cancelled" in response["result"]["content"][0]["text"]
+    finally:
+        adapter.release.set()
+        requests.put(None)
+        worker.join(5)
+        assert not worker.is_alive()

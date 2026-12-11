@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from threading import Lock
 
 from adapters import build_adapter
 from adapters.base import BaseShoppingAdapter
@@ -48,11 +49,13 @@ def build_service(config: Config, controller: DeviceController) -> SearchService
 
 def _lazy_service(factory: Callable[[], SearchService]) -> Callable[[], SearchService]:
     holder: dict[str, SearchService] = {}
+    lock = Lock()
 
     def get() -> SearchService:
-        if "service" not in holder:
-            holder["service"] = factory()
-        return holder["service"]
+        with lock:
+            if "service" not in holder:
+                holder["service"] = factory()
+            return holder["service"]
 
     return get
 
@@ -160,29 +163,37 @@ def tool_specs(
 
     def pause_task(arguments: dict) -> dict:
         task_id = _require_task_id(arguments)
-        service, context = _load_task(task_id)
-        if context.status in _TERMINAL:
-            raise ValueError(f"task {task_id} is {context.status.value}, cannot pause")
-        service.control.request_pause(task_id)
-        if context.status is not TaskStatus.PAUSED:
-            context.update_status(TaskStatus.PAUSED)
-            service.tasks.save(context)
-        return _progress_payload(context)
+        with get_service().task_lock:
+            service, context = _load_task(task_id)
+            if context.status in _TERMINAL:
+                raise ValueError(f"task {task_id} is {context.status.value}, cannot pause")
+            service.control.request_pause(task_id)
+            if context.status is not TaskStatus.PAUSED:
+                context.update_status(TaskStatus.PAUSED)
+                service.tasks.save(context)
+            return _progress_payload(context)
 
     def cancel_task(arguments: dict) -> dict:
         task_id = _require_task_id(arguments)
-        service, context = _load_task(task_id)
-        if context.status in _TERMINAL:
-            raise ValueError(f"task {task_id} is {context.status.value}, cannot cancel")
-        service.control.request_cancel(task_id)
-        context.update_status(TaskStatus.CANCELLED)
-        service.tasks.save(context)
-        return _progress_payload(context)
+        with get_service().task_lock:
+            service, context = _load_task(task_id)
+            if context.status in _TERMINAL:
+                raise ValueError(f"task {task_id} is {context.status.value}, cannot cancel")
+            service.control.request_cancel(task_id)
+            context.update_status(TaskStatus.CANCELLED)
+            service.tasks.save(context)
+            return _progress_payload(context)
 
     def get_task_progress(arguments: dict) -> dict:
         task_id = _require_task_id(arguments)
         _, context = _load_task(task_id)
         return _progress_payload(context)
+
+    def list_tasks(_: dict) -> dict:
+        service = get_service()
+        if service.tasks is None:
+            raise RuntimeError("task repository is not configured")
+        return {"tasks": [_progress_payload(context) for context in service.tasks.list_all()]}
 
     def _adapter(platform: str) -> BaseShoppingAdapter:
         service = get_service()
@@ -297,6 +308,12 @@ def tool_specs(
                 "required": ["taskId"],
             },
             "handler": cancel_task,
+        },
+        {
+            "name": "listTasks",
+            "description": "列出最近 50 个任务及其任务 ID，包括尚在运行的任务",
+            "inputSchema": {"type": "object", "properties": {}},
+            "handler": list_tasks,
         },
         {
             "name": "getTaskProgress",

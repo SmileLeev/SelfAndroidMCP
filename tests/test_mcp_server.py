@@ -162,7 +162,7 @@ def test_default_server_registers_all_tools() -> None:
         "getTaskProgress",
         "getTokenStats",
     } <= names
-    assert len(names) == 22
+    assert len(names) == 23
 
 
 def test_resume_search_tool_delegates_to_service() -> None:
