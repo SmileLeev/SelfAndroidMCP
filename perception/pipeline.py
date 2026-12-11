@@ -173,6 +173,8 @@ class PerceptionPipeline:
         image: bytes,
         reasons: list[str],
         region: tuple[int, int, int, int] | None = None,
+        *,
+        deduplicate: bool = True,
     ) -> PipelineResult | None:
         # 先裁剪到目标区域，保证后续按行裁剪复识别时的坐标与图像一致
         if region is not None:
@@ -185,7 +187,7 @@ class PerceptionPipeline:
             reasons.append("L2 OCR 未识别到文本")
             return None
         lines = self._refine_price_lines(image, lines)
-        products, notes = self.parser.parse_text_lines(lines)
+        products, notes = self.parser.parse_text_lines(lines, deduplicate=deduplicate)
         reasons.extend(notes)
         if not products:
             reasons.append("L2 OCR 未解析到商品")
@@ -197,6 +199,11 @@ class PerceptionPipeline:
             products=products,
             reasons=reasons,
         )
+
+    def locate_ocr_products(self, screenshot: bytes) -> list[Product]:
+        """保留同屏相同报价，定位时由调用方拒绝有歧义的匹配。"""
+        result = self._from_ocr(screenshot, [], deduplicate=False)
+        return result.products if result is not None else []
 
     def _match_templates(
         self, image: bytes | None, reasons: list[str]

@@ -182,6 +182,22 @@ def test_launch_closes_popup() -> None:
     assert driver.clicks == [(960, 250)]
 
 
+def test_unavailable_app_cannot_collect_from_the_previous_platform() -> None:
+    from adapters.ali1688 import Ali1688Adapter
+
+    class TaobaoForeground(FakeDriver):
+        def current_package(self) -> str:
+            return "com.taobao.taobao"
+
+    driver = TaobaoForeground(load_fixture("taobao_list.xml"))
+    adapter = Ali1688Adapter(DeviceController(driver), sleep=lambda _: None)
+    with pytest.raises(DeviceError, match="目标 App 未在前台"):
+        adapter.launch()
+    with pytest.raises(DeviceError, match="目标 App 未在前台"):
+        adapter.get_product_list()
+    assert not driver.clicks
+
+
 class AppExitDriver(FakeDriver):
     def current_package(self) -> str | None:
         return "com.example.other"

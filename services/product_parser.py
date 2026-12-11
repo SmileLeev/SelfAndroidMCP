@@ -393,7 +393,9 @@ class ProductParser:
         return self._find_url(tree, None)
 
     # ---------- OCR / 视觉文本 ----------
-    def parse_text_lines(self, lines: Iterable[TextLineLike]) -> tuple[list[Product], list[str]]:
+    def parse_text_lines(
+        self, lines: Iterable[TextLineLike], *, deduplicate: bool = True
+    ) -> tuple[list[Product], list[str]]:
         """从 OCR 或视觉模型返回的文本行构造商品，只使用行内已有信息。"""
         items = [line for line in lines if line.text and line.text.strip()]
         products: list[Product] = []
@@ -410,7 +412,7 @@ class ProductParser:
                 continue
             title = self._clean_text("".join(part.text.strip() for part in block))
             key = (title, price)
-            if key in seen:
+            if deduplicate and key in seen:
                 continue
             seen.add(key)
 

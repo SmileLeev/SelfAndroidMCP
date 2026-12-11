@@ -768,3 +768,76 @@ def test_purchase_open_relocates_card_and_never_clicks_an_unmatched_reference() 
     driver.xml = xml.replace(product.title, "另一个不同规格的商品")
     assert not adapter.open_purchase_product(product)
     assert len(driver.clicks) == 1
+
+
+@pytest.mark.parametrize(("opened_id", "expected"), [("123", "confirmed"), ("456", "rejected")])
+def test_taobao_purchase_link_reopens_and_compares_product_id(opened_id, expected) -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent, parse_foreground_intent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver, load_fixture
+
+    url = "https://e.tb.cn/h.TestLink?tk=test"
+    activity = "com.taobao.taobao/com.taobao.android.detail.alittdetail.TTDetailActivity"
+    original = parse_foreground_intent(f"""
+      topResumedActivity=ActivityRecord{{old u0 {activity}}} t2}}
+      * Hist #2: ActivityRecord{{other u0 {activity}}} t2}}
+        Intent {{ dat=http://item.taobao.com/item.htm?id=999 }}
+      * Hist #1: ActivityRecord{{old u0 {activity}}} t2}}
+        Intent {{ dat=http://item.taobao.com/item.htm?id=123 }}
+    """)
+    assert original is not None
+
+    class LinkDriver(FakeDriver):
+        current = original
+
+        def foreground_intent(self) -> ActivityIntent | None:
+            return self.current
+
+        def view_uri(self, package_name: str, uri: str) -> bool:
+            assert (package_name, uri) == ("com.taobao.taobao", url)
+            self.current = ActivityIntent(
+                "reopened", package_name, activity.split("/")[1],
+                f"http://item.taobao.com/item.htm?id={opened_id}",
+            )
+            return True
+
+        def press_back(self) -> None:
+            super().press_back()
+            self.current = original
+
+    fixture = load_fixture("taobao_detail.xml")
+    fixture = fixture.replace("https://item.taobao.com/item.htm?id=123456", url)
+    driver = LinkDriver(fixture)
+    adapter = TaobaoAdapter(DeviceController(driver), sleep=lambda _: None)
+    assert not adapter._allowed_product_url("https://e.tb.cn.example.org/h.TestLink")
+    assert not adapter._allowed_product_url("https://e.tb.cn@outside.example/h.TestLink")
+    detail = adapter.get_purchase_detail()
+    assert detail.product_id == "123"
+    assert detail.product_url == url
+    assert detail.purchase_evidence["link"].status == expected
+    assert driver.current == original
+    assert driver.back_count == 1
+
+
+def test_ocr_listing_without_id_requires_matching_title_and_verified_link() -> None:
+    from models.product import ProductDetail
+    from services.recommendation import collect_purchase_evidence
+
+    product = Product(
+        platform="taobao", title="：打印纸 晨光A4复印打印纸70g500张",
+        data_source="ocr", source_ref="ocr:100,300",
+    )
+    detail = ProductDetail(platform="taobao", title="晨光A4复印打印纸70g500张办公用纸",
+                           product_id="123")
+    request = PurchaseRequirements()
+    collect_purchase_evidence(product, detail, [], request)
+    assert "identity" not in product.purchase_evidence
+
+    detail.purchase_evidence["link"] = PurchaseEvidence(status="confirmed", checked_at=now_cn())
+    collect_purchase_evidence(product, detail, [], request)
+    assert product.purchase_evidence["identity"].status == "confirmed"
+
+    detail.title = "晨光A4复印打印纸80g500张办公用纸"
+    collect_purchase_evidence(product, detail, [], request)
+    assert "identity" not in product.purchase_evidence

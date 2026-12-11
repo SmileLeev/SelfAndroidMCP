@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import shlex
 import subprocess
+from dataclasses import dataclass
 
 _SCREEN_RE = re.compile(r"(\d+)x(\d+)")
 _DISCONNECT_HINTS = (
@@ -16,6 +17,32 @@ _DISCONNECT_HINTS = (
 
 class AdbError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class ActivityIntent:
+    record: str
+    package: str
+    activity: str
+    uri: str | None = None
+
+
+_ACTIVITY_RECORD = r"ActivityRecord\{(\w+)\s+u\d+\s+([^/\s]+)/([^\s}]+)"
+
+
+def parse_foreground_intent(output: str) -> ActivityIntent | None:
+    resumed = re.search(r"topResumedActivity=" + _ACTIVITY_RECORD, output)
+    if resumed is None:
+        resumed = re.search(r"mResumedActivity:\s*" + _ACTIVITY_RECORD, output)
+    if resumed is None:
+        return None
+    record, package, activity = resumed.groups()
+    for block in re.split(r"(?m)^\s*\* Hist\s+#\d+:\s*", output)[1:]:
+        entry = re.match(_ACTIVITY_RECORD, block)
+        if entry is not None and entry.groups() == resumed.groups():
+            intent = re.search(r"(?m)^\s*Intent \{[^\n}]*?\bdat=([^\s}]+)", block)
+            return ActivityIntent(record, package, activity, intent[1] if intent else None)
+    return ActivityIntent(record, package, activity)
 
 
 class AdbClient:
@@ -162,6 +189,22 @@ class AdbClient:
         self.shell(
             "monkey", "-p", package_name, "-c", "android.intent.category.LAUNCHER", "1"
         )
+
+    def foreground_intent(self) -> ActivityIntent | None:
+        return parse_foreground_intent(self.shell("dumpsys", "activity", "activities"))
+
+    def view_uri(self, package_name: str, uri: str) -> bool:
+        try:
+            output = self._run(
+                ["shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
+                 "-d", shlex.quote(uri), "-p", shlex.quote(package_name)],
+                timeout=12,
+                allow_reconnect=False,
+            )
+        except AdbError:
+            # 错误命令可能包含分享参数，不回传原始链接。
+            return False
+        return "Status: ok" in output
 
     def get_screen_size(self) -> tuple[int, int] | None:
         output = self.shell("wm", "size")

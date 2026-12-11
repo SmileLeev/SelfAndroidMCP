@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from core.device import DeviceController, DeviceError
 from core.recovery import MANUAL_KEYWORDS
+from core.safety import find_forbidden_action
 from core.selector import Selector
 from core.ui_tree import UiTree
 from models.product import Product, ProductDetail
@@ -47,10 +48,17 @@ class BaseShoppingAdapter:
     def launch(self) -> bool:
         self.device.launch_app(self.profile.package_name)
         self._sleep(1.0)
+        self._assert_foreground()
         self._dismiss_popups()
         return True
 
+    def _assert_foreground(self) -> None:
+        current = self.device.current_package()
+        if current is not None and current != self.profile.package_name:
+            raise DeviceError(f"{self.platform}: 目标 App 未在前台，当前包名为 {current}")
+
     def search(self, keyword: str) -> bool:
+        self._assert_foreground()
         def click_current(node_id: str) -> None:
             tree = self.device.get_ui_tree(refresh=False)
             self.device.click_node(node_id, page_version=tree.page_version)
@@ -108,6 +116,7 @@ class BaseShoppingAdapter:
 
     # ---------- 商品读取 ----------
     def get_product_list(self) -> list[Product]:
+        self._assert_foreground()
         if self.perception is not None:
             result = self.perception.collect_products()
             if result.manual_required and not result.products:
@@ -138,10 +147,15 @@ class BaseShoppingAdapter:
         return True
 
     def open_purchase_product(self, product: Product) -> bool:
-        """在当前控件树重新定位报价，只点击唯一匹配的卡片。"""
+        """从当前屏幕重新定位报价，只点击唯一匹配的卡片。"""
         tree = self.device.get_ui_tree(refresh=True)
         self._assert_no_manual(tree)
-        visible, _ = self.parser.parse_list(tree)
+        if product.data_source == "ocr" and self.perception is not None:
+            if self.device.current_package() != self.profile.package_name:
+                return False
+            visible = self.perception.locate_ocr_products(self.device.screenshot())
+        else:
+            visible, _ = self.parser.parse_list(tree)
         expected = product.product_id or product_id_from_url(self.platform, product.product_url)
         matches = []
         for candidate in visible:
@@ -154,14 +168,30 @@ class BaseShoppingAdapter:
                 same = (candidate.title, candidate.shop_name, candidate.display_price) == (
                     product.title, product.shop_name, product.display_price
                 )
-            if same and candidate.source_ref:
+            if same:
                 matches.append(candidate)
         if len(matches) != 1:
             return False
         ref = matches[0].source_ref
         if ref is None:
             return False
-        self.device.click_node(ref, page_version=tree.page_version)
+        if ref.startswith("ocr:"):
+            point = re.fullmatch(r"ocr:(\d+),(\d+)", ref)
+            size = self.device.screen_size
+            if point is None or size is None or find_forbidden_action(matches[0].title):
+                return False
+            x, y = map(int, point.groups())
+            if not (0 < x < size[0] and 0 < y < size[1]):
+                return False
+            if any(
+                n.bounds.left <= x < n.bounds.right and n.bounds.top <= y < n.bounds.bottom
+                and find_forbidden_action(f"{n.text} {n.description}")
+                for n in tree.iter_nodes()
+            ):
+                return False
+            self.device.click_point(x, y)
+        else:
+            self.device.click_node(ref, page_version=tree.page_version)
         self._sleep(0.8)
         return True
 

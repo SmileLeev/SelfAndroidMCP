@@ -75,6 +75,34 @@ class FakeVisionClient:
         return self.text
 
 
+def test_purchase_relocates_ocr_cards_and_rejects_duplicate_matches() -> None:
+    class TaobaoDriver(FakeDriver):
+        def current_package(self) -> str:
+            return "com.taobao.taobao"
+
+    driver = TaobaoDriver(EMPTY_LIST_XML)
+    device = DeviceController(driver)
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    engine = FakeOcrEngine(OCR_LINES[:2])
+    adapter.perception = PerceptionPipeline(adapter.parser, device, ocr=OcrFallback(engine))
+    (product,) = adapter.get_product_list()
+
+    def move(line: OcrText, dx: int, dy: int) -> OcrText:
+        assert line.bounds is not None
+        left, top, right, bottom = line.bounds
+        return line.model_copy(update={"bounds": [left + dx, top + dy, right + dx, bottom + dy]})
+
+    engine.lines = [move(line, 0, 100) for line in OCR_LINES[:2]]
+    assert adapter.open_purchase_product(product)
+    assert driver.clicks == [(270, 390)]
+
+    engine.lines += [move(line, 530, 100) for line in OCR_LINES[:2]]
+    assert not adapter.open_purchase_product(product)
+    engine.lines = []
+    assert not adapter.open_purchase_product(product)
+    assert driver.clicks == [(270, 390)]
+
+
 def test_ocr_without_engine_returns_reason() -> None:
     texts, reason = OcrFallback().extract(b"image")
 

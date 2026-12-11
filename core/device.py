@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 
 from core.action import Action, ActionResult, ActionType
-from core.adb import AdbClient, AdbError
+from core.adb import ActivityIntent, AdbClient, AdbError
 from core.image import crop_png
 from core.recovery import RecoveryManager
 from core.safety import find_forbidden_action
@@ -64,6 +64,12 @@ class DeviceDriver(ABC):
         """读取系统剪贴板；驱动不支持时返回 None。"""
         return None
 
+    def foreground_intent(self) -> ActivityIntent | None:
+        return None
+
+    def view_uri(self, package_name: str, uri: str) -> bool:
+        return False
+
 
 class AdbDriver(DeviceDriver):
     def __init__(
@@ -117,6 +123,12 @@ class AdbDriver(DeviceDriver):
     def current_package(self) -> str | None:
         return self.client.current_package()
 
+    def foreground_intent(self) -> ActivityIntent | None:
+        return self.client.foreground_intent()
+
+    def view_uri(self, package_name: str, uri: str) -> bool:
+        return self.client.view_uri(package_name, uri)
+
 
 class Uiautomator2Driver(DeviceDriver):
     """推荐驱动：支持中文输入，需要设备安装 ATX 及 app 服务。"""
@@ -130,6 +142,7 @@ class Uiautomator2Driver(DeviceDriver):
             self._device = u2.connect(serial) if serial else u2.connect()
         except Exception as exc:  # noqa: BLE001 - 底层连接异常统一包装
             raise DeviceError(f"uiautomator2 连接设备失败: {exc}") from exc
+        self._adb = AdbClient(serial=self._device.serial)
 
     def dump_hierarchy(self) -> str:
         return self._device.dump_hierarchy(compressed=True)
@@ -190,6 +203,12 @@ class Uiautomator2Driver(DeviceDriver):
         except Exception:  # noqa: BLE001 - 剪贴板读取失败不影响主流程
             return None
         return str(value) if value else None
+
+    def foreground_intent(self) -> ActivityIntent | None:
+        return self._adb.foreground_intent()
+
+    def view_uri(self, package_name: str, uri: str) -> bool:
+        return self._adb.view_uri(package_name, uri)
 
 
 class DeviceController:
@@ -317,6 +336,16 @@ class DeviceController:
             self.driver.app_start(package_name)
         except AdbError as exc:
             raise DeviceError(str(exc)) from exc
+
+    def foreground_intent(self) -> ActivityIntent | None:
+        try:
+            return self.driver.foreground_intent()
+        except AdbError:
+            return None
+
+    def view_uri(self, package_name: str, uri: str) -> bool:
+        self.invalidate()
+        return self.driver.view_uri(package_name, uri)
 
     def screenshot(
         self,

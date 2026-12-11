@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from datetime import UTC, datetime
 from decimal import Decimal
 from urllib.parse import urlsplit
@@ -88,11 +89,23 @@ def collect_purchase_evidence(
         if key not in evidence and tag in detail.service_tags and "service_tags" in evidence:
             evidence[key] = evidence["service_tags"]
     listed_id = product.product_id or product_id_from_url(product.platform, product.product_url)
-    if listed_id and detail.product_id:
+    if (listed_id and detail.product_id
+            and evidence.get("identity", PurchaseEvidence()).status != "rejected"):
         evidence["identity"] = PurchaseEvidence(
             status="confirmed" if listed_id == detail.product_id else "rejected",
             source=detail.data_source,
             checked_at=detail.collected_at,
+        )
+    elif (
+        not listed_id and product.data_source == "ocr" and detail.product_id
+        and (product.source_ref or "").startswith("ocr:")
+        and evidence.get("identity", PurchaseEvidence()).status != "rejected"
+        and evidence.get("link", PurchaseEvidence()).status == "confirmed"
+        and _same_ocr_listing(product, detail)
+    ):
+        evidence["identity"] = PurchaseEvidence(
+            status="confirmed", source="ocr", checked_at=detail.collected_at,
+            reason="当前唯一 OCR 卡片的标题与回验商品详情相符",
         )
     if evidence.get("identity", PurchaseEvidence()).status == "rejected":
         product.purchase_evidence = evidence
@@ -167,6 +180,17 @@ def collect_purchase_evidence(
                 )
     product.product_url = detail.product_url
     product.purchase_evidence = evidence
+
+
+def _same_ocr_listing(product: Product, detail: ProductDetail) -> bool:
+    def normalize(value: str) -> str:
+        return "".join(c for c in unicodedata.normalize("NFKC", value).casefold() if c.isalnum())
+
+    if product.shop_name and detail.shop_name and product.shop_name != detail.shop_name:
+        return False
+    title = normalize(re.sub(r"^[:：]\s*\S+\s+", "", product.title))
+    detail_title = normalize(detail.title)
+    return len(title) >= 14 and detail_title.startswith(title)
 
 
 def classify_purchase(
