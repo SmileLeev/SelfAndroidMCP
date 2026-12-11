@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+import re
 from datetime import UTC, datetime
 from decimal import Decimal
 from urllib.parse import urlsplit
@@ -30,6 +32,26 @@ def _fresh(evidence: PurchaseEvidence, now: datetime, max_age: int) -> bool:
         evidence.checked_at is not None
         and 0 <= (now - evidence.checked_at).total_seconds() <= max_age
     )
+
+
+def verification_priority(
+    product: Product, request: PurchaseRequirements
+) -> tuple[int, int, bool, float]:
+    """列表线索决定查看顺序，商品资格仍须由详情证据确认。"""
+    exact = 0
+    hints = 0
+    title = product.title.casefold()
+    for key, value in request.sku.items():
+        normalized = value.strip().casefold()
+        if not normalized:
+            continue
+        observed = product.specifications.get(key)
+        if isinstance(observed, str) and observed.strip().casefold() == normalized:
+            exact += 1
+        elif re.search(rf"(?<![a-z0-9]){re.escape(normalized)}(?![a-z0-9])", title):
+            hints += 1
+    price = product.display_price
+    return (-exact, -hints, price is None, price if price is not None else math.inf)
 
 
 def collect_purchase_evidence(

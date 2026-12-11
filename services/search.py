@@ -22,7 +22,11 @@ from services.collector import CollectionResult, Collector
 from services.comparator import Comparator
 from services.deduplicator import Deduplicator
 from services.price_calculator import calculate_actual_price, compute_unit_price
-from services.recommendation import classify_purchase, collect_purchase_evidence
+from services.recommendation import (
+    classify_purchase,
+    collect_purchase_evidence,
+    verification_priority,
+)
 from services.task_control import TaskCancelled, TaskControl, TaskPaused
 from storage.repository import (
     ProductRepository,
@@ -220,6 +224,7 @@ class SearchService:
 
         def save_purchase_attempt(attempts: int) -> None:
             context.purchase_verify_attempts = attempts
+            context.purchase_page_verify_attempts += 1
             save(TaskStatus.COLLECTING)
 
         def save(status: TaskStatus, error: str | None = None) -> None:
@@ -228,6 +233,8 @@ class SearchService:
                 self.tasks.save(context)
 
         def on_page(page_number: int, page_products: list[Product]) -> None:
+            if page_number != context.page:
+                context.purchase_page_verify_attempts = 0
             context.page = page_number
             if self.repository is not None and page_products:
                 page_ids = persist(page_products)
@@ -235,7 +242,7 @@ class SearchService:
                 persisted_ids.update(page_ids)
             save(TaskStatus.COLLECTING)
             self._checkpoint(context.task_id)
-            if coverage is not None:
+            if coverage is not None and params.purchase is not None:
                 stat.pages += 1
                 coverage.scanned += len(page_products)
                 candidates = []
@@ -246,9 +253,21 @@ class SearchService:
                     else:
                         candidates.append(product)
                 purchase_products.extend(candidates)
+                ordered = sorted(
+                    candidates, key=lambda product: verification_priority(product, params.purchase)
+                )
+                page_cap = params.purchase.verify_per_page
+                verify_params = params
+                if page_cap is not None:
+                    remaining_on_page = max(0, page_cap - context.purchase_page_verify_attempts)
+                    verify_params = params.model_copy(update={
+                        "verify_limit": min(
+                            params.verify_limit, coverage.verify_attempts + remaining_on_page
+                        ),
+                    })
                 try:
                     self._verify(
-                        adapter, candidates, params, excluded, excluded_products,
+                        adapter, ordered, verify_params, excluded, excluded_products,
                         context.task_id, coverage, should_stop, save_purchase_attempt,
                     )
                 finally:

@@ -24,6 +24,7 @@ class PurchaseRequirements(BaseModel):
     preferred_service_tags: list[str] = Field(default_factory=list)
     scan_limit: int = Field(default=50, gt=0)
     max_pages: int | None = Field(default=None, gt=0)
+    verify_per_page: int | None = Field(default=None, gt=0)
     timeout_seconds: float | None = Field(default=None, gt=0)
     evidence_max_age_seconds: int = Field(default=900, gt=0)
 

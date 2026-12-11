@@ -124,20 +124,38 @@ def test_purchase_search_scans_later_pages_independent_of_result_limit() -> None
 
     class TwoPages(FakeAdapter):
         page = 1
+        opened_refs: list[str | None]
+
+        def __init__(self, xml: str) -> None:
+            super().__init__(xml)
+            self.opened_refs = []
 
         def get_product_list(self) -> list[Product]:
-            return [
+            candidates = [
                 Product(
                     platform="taobao",
-                    title="测试商品",
+                    title="测试商品 A4",
                     product_id=str(self.page),
                     source_ref=f"offer-{self.page}",
                     shop_name=f"样本店{self.page}",
+                    display_price=10,
                 )
             ]
+            if self.page == 1:
+                candidates.insert(
+                    0,
+                    Product(
+                        platform="taobao",
+                        title="测试商品 A40",
+                        product_id="distractor",
+                        source_ref="distractor",
+                        display_price=1,
+                    ),
+                )
+            return candidates
 
         def open_product(self, product_ref: str | None) -> bool:
-            assert product_ref == f"offer-{self.page}"
+            self.opened_refs.append(product_ref)
             return super().open_product(product_ref)
 
         def scroll_next(self) -> bool:
@@ -182,16 +200,20 @@ def test_purchase_search_scans_later_pages_independent_of_result_limit() -> None
             limit=case["limit"],
             verify_limit=2,
             purchase=PurchaseRequirements(
-                sku={"规格": "A4"}, region="测试地区", max_pages=case["max_pages"]
+                sku={"规格": "A4"},
+                region="测试地区",
+                max_pages=case["max_pages"],
+                verify_per_page=1,
             ),
         )
     )
     (product,) = result.products
     assert product.product_id == "2"
     assert result.excluded[0].reason == "purchase:stock"
+    assert adapter.opened_refs == ["offer-1", "offer-2"]
     assert result.purchase is not None
     assert result.purchase.coverage["taobao"].model_dump() == {
-        "scanned": 2,
+        "scanned": 3,
         "verify_attempts": 2,
         "stop_reason": "max_pages",
     }

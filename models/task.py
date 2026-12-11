@@ -35,6 +35,7 @@ class TaskContext(BaseModel):
     page: int = 0
     collected_ids: list[str] = Field(default_factory=list)
     purchase_verify_attempts: int = Field(default=0, ge=0)
+    purchase_page_verify_attempts: int = Field(default=0, ge=0)
     error: str | None = None
     created_at: Any = Field(default_factory=now_cn)
     updated_at: Any = Field(default_factory=now_cn)
