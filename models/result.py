@@ -77,6 +77,7 @@ class SearchParams(BaseModel):
 class PurchaseCandidate(BaseModel):
     product: Product
     missing: list[str] = Field(default_factory=list)
+    stale: list[str] = Field(default_factory=list)
 
 
 class PurchaseCoverage(BaseModel):

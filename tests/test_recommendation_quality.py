@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from models.product import Product
+from models.product import Product, now_cn
 from models.recommendation import PurchaseEvidence, PurchaseRequirements
 from services.price_calculator import calculate_actual_price, calculate_purchase_total
 
@@ -91,7 +91,8 @@ def test_verified_offer_and_wrong_product_use_detail_evidence() -> None:
         product_url="https://example.com/item/1",
         specifications={"delivery_region": "测试地区"},
         purchase_evidence={
-            key: PurchaseEvidence(status="confirmed") for key in ("delivery", "link")
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("delivery", "link")
         },
     )
     sku = SKU(
@@ -154,7 +155,8 @@ def test_purchase_search_scans_later_pages_independent_of_result_limit() -> None
                 product_url=f"https://example.com/{self.page}",
                 specifications={"delivery_region": "测试地区"},
                 purchase_evidence={
-                    key: PurchaseEvidence(status="confirmed") for key in ("delivery", "link")
+                    key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+                    for key in ("delivery", "link")
                 },
             )
 
@@ -235,3 +237,70 @@ def test_purchase_deadline_preserves_observed_candidates(monkeypatch: pytest.Mon
     assert result.purchase.coverage["taobao"].stop_reason == "time_budget"
     assert result.purchase.coverage["jd"].stop_reason == "time_budget"
     assert result.stats[1].status == "skipped"
+
+
+def test_same_named_purchase_offers_survive_resume() -> None:
+    from models.result import SearchParams
+    from models.task import TaskContext, TaskStatus
+    from storage.repository import purchase_offer_storage_id
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, repository, tasks = _service(adapter)
+    params = SearchParams(
+        platforms=["taobao"],
+        keyword="打印纸",
+        verify_sku=False,
+        purchase=PurchaseRequirements(scan_limit=2),
+    )
+    task = TaskContext(
+        platform="taobao",
+        keyword=params.keyword,
+        params=params.model_dump(mode="json"),
+        status=TaskStatus.PAUSED,
+        page=1,
+    )
+    for row in CASES["A08"]["observed"]:
+        product = Product.model_validate(row)
+        key = purchase_offer_storage_id(task.task_id, product)
+        repository.upsert(product, record_id=key)
+        task.collected_ids.append(key)
+    tasks.save(task)
+
+    result = service.resume(task.task_id)
+    assert result.purchase is not None
+    assert [item.product.shop_name for item in result.purchase.pending] == ["样本店甲", "样本店乙"]
+    assert all(item.product.actual_price is None for item in result.purchase.pending)
+
+
+def test_stale_price_or_link_requires_revalidation() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    request = PurchaseRequirements(evidence_max_age_seconds=30)
+    now = now_cn()
+    evidence = {
+        key: PurchaseEvidence(status="confirmed", checked_at=now)
+        for key in ("identity", "sku", "stock", "delivery", "total", "link")
+    }
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_url="https://example.com/item",
+        actual_price=5,
+        purchase_evidence=evidence,
+    )
+    for key in ("total", "link"):
+        product.purchase_evidence[key].checked_at = now - timedelta(seconds=60)
+
+    verified, result = classify_purchase([product], request, [])
+    assert not verified
+    assert result.pending[0].stale == ["link", "total"]
+
+    product.purchase_evidence["link"] = PurchaseEvidence(status="rejected", checked_at=now)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+    assert not verified and not result.pending
+    assert excluded[0].reason == "purchase:link"

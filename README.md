@@ -957,6 +957,8 @@ python3 -m ruff check .  # All checks passed
 
 采购模式下，`purchase.scan_limit` 限制每个平台去重后读取的候选数，`purchase.max_pages` 限制每个平台的扫描页数，`verify_limit` 限制每个平台的核价尝试次数，`limit` 限制合计返回的推荐和待确认条数。可用 `purchase.timeout_seconds` 设置本次搜索的时间预算，在设备调用边界检查，到期保留已采集的候选。已发起的设备调用仍遵循各自的超时。各平台的停止原因和计数见 `purchase.coverage`。
 
+采购模式的证据默认有效 900 秒，可通过 `purchase.evidence_max_age_seconds` 调整。缺少核验时间的证据需要复核，过期字段见 `purchase.pending[].stale`。
+
 详细的任务依赖、实施顺序与验收步骤见 [商品推荐质量实施与验收计划](docs/recommendation-quality-plan.md)。
 
 ## **17. 技术决策记录（ADR）**

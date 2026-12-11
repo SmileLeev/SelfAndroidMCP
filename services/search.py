@@ -24,7 +24,12 @@ from services.deduplicator import Deduplicator
 from services.price_calculator import calculate_actual_price, compute_unit_price
 from services.recommendation import classify_purchase, collect_purchase_evidence
 from services.task_control import TaskCancelled, TaskControl, TaskPaused
-from storage.repository import ProductRepository, TaskRepository, product_storage_id
+from storage.repository import (
+    ProductRepository,
+    TaskRepository,
+    product_storage_id,
+    purchase_offer_storage_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +186,23 @@ class SearchService:
                 context.page,
                 len(prior_products),
             )
-        persisted_ids: set[str] = set(context.collected_ids)
+        purchase_prefix = f"purchase:{context.task_id}:"
+        persisted_ids = {
+            key for key in context.collected_ids
+            if coverage is None or key.startswith(purchase_prefix)
+        }
+
+        def record_id(product: Product) -> str:
+            if coverage is not None:
+                return purchase_offer_storage_id(context.task_id, product)
+            return product_storage_id(product)
+
+        def persist(products: list[Product]) -> list[str]:
+            ids = [record_id(product) for product in products]
+            if self.repository is not None:
+                for product, key in zip(products, ids, strict=True):
+                    self.repository.upsert(product, record_id=key)
+            return ids
         purchase_products: list[Product] = []
 
         def save(status: TaskStatus, error: str | None = None) -> None:
@@ -192,8 +213,7 @@ class SearchService:
         def on_page(page_number: int, page_products: list[Product]) -> None:
             context.page = page_number
             if self.repository is not None and page_products:
-                self.repository.upsert_many(page_products)
-                page_ids = [product_storage_id(product) for product in page_products]
+                page_ids = persist(page_products)
                 context.collected_ids.extend(page_ids)
                 persisted_ids.update(page_ids)
             save(TaskStatus.COLLECTING)
@@ -297,14 +317,13 @@ class SearchService:
                 products.extend(purchase_products)
             stat.verified = sum(1 for product in products if product.price_verified)
 
+            final_ids = persist(products)
             if self.repository is not None:
-                final_ids = {product_storage_id(product) for product in products}
-                stale_ids = [record_id for record_id in persisted_ids if record_id not in final_ids]
+                stale_ids = persisted_ids.difference(final_ids)
                 if stale_ids:
-                    self.repository.delete_many(stale_ids)
-                self.repository.upsert_many(products)
+                    self.repository.delete_many(list(stale_ids))
 
-            context.collected_ids = [product_storage_id(product) for product in products]
+            context.collected_ids = list(dict.fromkeys(final_ids))
             machine.transition(TaskStatus.COMPLETED)
             stat.status = "completed"
             stat.collected = len(products)

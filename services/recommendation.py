@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from urllib.parse import urlsplit
 
@@ -90,13 +91,30 @@ def classify_purchase(
 
     verified: list[Product] = []
     pending: list[PurchaseCandidate] = []
+    now = datetime.now(UTC)
     for product in products:
         evidence = product.purchase_evidence
+        stale = [
+            key
+            for key in required
+            if key in evidence
+            and evidence[key].checked_at is not None
+            and not 0
+            <= (now - evidence[key].checked_at).total_seconds()
+            <= request.evidence_max_age_seconds
+        ]
         rejected = [
-            key for key in required if key in evidence and evidence[key].status == "rejected"
+            key
+            for key in required
+            if key in evidence and key not in stale and evidence[key].status == "rejected"
         ]
         missing = [
-            key for key in required if key not in evidence or evidence[key].status != "confirmed"
+            key
+            for key in required
+            if key not in evidence
+            or evidence[key].status != "confirmed"
+            or evidence[key].checked_at is None
+            or key in stale
         ]
         if "link" not in missing:
             try:
@@ -116,7 +134,7 @@ def classify_purchase(
                 ExcludedItem(title=product.title, reason="purchase:" + ",".join(rejected))
             )
         elif missing:
-            pending.append(PurchaseCandidate(product=product, missing=missing))
+            pending.append(PurchaseCandidate(product=product, missing=missing, stale=stale))
         else:
             verified.append(product)
     verified.sort(key=lambda product: product.actual_price or 0)

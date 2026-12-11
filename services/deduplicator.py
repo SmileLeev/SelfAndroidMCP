@@ -34,19 +34,25 @@ class Deduplicator:
     def add(self, product: Product) -> str | None:
         if not self.enabled:
             return None
-        pid_key = (
-            f"{product.platform}:{product.product_id}" if product.product_id else None
-        )
+        pid_key = f"{product.platform}:{product.product_id}" if product.product_id else None
         url_key = product.product_url
         if url_key and not self.exact_offers:
             url_key = normalize_url(url_key)
-        fingerprint = self._fingerprint(product)
+        fingerprint: str | None = self._fingerprint(product)
+        if self.exact_offers:
+            fingerprint = (
+                json.dumps(
+                    [fingerprint, product.shop_name, product.display_price], ensure_ascii=False
+                )
+                if product.shop_name and not (pid_key or url_key)
+                else None
+            )
 
         if pid_key and pid_key in self._product_ids:
             return "duplicate_product_id"
         if url_key and url_key in self._urls:
             return "duplicate_url"
-        if not self.exact_offers and fingerprint in self._fingerprints:
+        if fingerprint is not None and fingerprint in self._fingerprints:
             return "duplicate_fingerprint"
         if not self.exact_offers and self._title_variant(product):
             return "duplicate_title_variant"
@@ -55,11 +61,10 @@ class Deduplicator:
             self._product_ids.add(pid_key)
         if url_key:
             self._urls.add(url_key)
-        self._fingerprints.add(fingerprint)
-        if product.display_price is not None:
-            self._titled_prices.append(
-                (normalize_title(product.title), product.display_price)
-            )
+        if fingerprint is not None:
+            self._fingerprints.add(fingerprint)
+        if not self.exact_offers and product.display_price is not None:
+            self._titled_prices.append((normalize_title(product.title), product.display_price))
         return None
 
     def _title_variant(self, product: Product) -> bool:
@@ -73,10 +78,7 @@ class Deduplicator:
             if price != product.display_price:
                 continue
             shorter, longer = sorted((normalized, title), key=len)
-            if (
-                len(shorter) * 100 >= len(longer) * 60
-                and shorter in longer
-            ):
+            if len(shorter) * 100 >= len(longer) * 60 and shorter in longer:
                 return True
         return False
 
