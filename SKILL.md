@@ -11,10 +11,10 @@ description: 通过 ADB 操作 Android 电商 App，按结构化控件树检索�
 
 ## 调用方式
 
-1. 优先调用 `searchProducts` 一次性完成检索：传入平台、关键词、筛选条件与选项。
+1. 优先调用 `searchProducts`。用户要可购买推荐或核实到手价时，传入 `purchase`，使用明确提供的规格、数量、计量单位、总预算和收货地区。缺少影响核价的条件时向用户说明缺口，避免代填地区和优惠资格。
 2. 需要分步控制时，按顺序调用设备级工具：`launchApp` → `getUiTree` → `click` → `input` → `scroll` → `getUiTree`。
 3. 候选商品需要核价时调用 `getProductDetail`、`getProductSkus`、`verifyPrice`。
-4. 多平台结果汇总使用 `compareProducts`。
+4. 普通检索可用 `compareProducts` 汇总。采购模式已按合格报价总价排序，按原顺序展示 `products` 和 `purchase.choices`。
 5. 任务中断后使用 `resumeSearch(taskId)` 从上次页码继续采集。
 6. 需要中断运行中的任务时调用 `pauseTask(taskId)` 或 `cancelTask(taskId)`，并用 `getTaskProgress(taskId)` 查询状态、页码与已采集数量；返回中的 `resumable` 表示能否续采，`hint` 给出下一步操作建议。暂停后可用 `resumeSearch` 续采，取消后不可续采。
 7. 遇到验证码或安全验证时任务进入 `manual_required`，提示用户在设备上完成验证后调用 `resumeSearch(taskId)` 从当前页继续。需要观测输出 Token 时调用 `getTokenStats()`，返回按工具累计的估算值（非真实计费）。
@@ -24,6 +24,12 @@ description: 通过 ADB 操作 Android 电商 App，按结构化控件树检索�
 - 只返回结构化商品数据，不返回原始 XML 控件树和整屏截图。
 - 价格必须区分展示价、SKU 价、券后价与到手价；无法确认的字段返回 `null` 并说明原因，不得推测。
 - 操作节点使用控件树返回的短 ID，并在 `click` 时回传同一 `pageVersion`，防止使用过期节点。
+
+采购模式输出约定
+
+- `products` 为已核实推荐。`purchase.choices` 的 `rank` 对应商品顺序，第一项是扫描范围内最低已核实价。可展示备选的价格明细、所选规格与链接，并说明已确认的售后偏好。
+- `purchase.pending` 为待确认项，根据 `checks` 指出要复核的内容。展示价和 `conditional_totals` 应标明适用条件。待确认项不要混入已核实推荐或最低价排名。
+- 结果为空或只有待确认项时，说明当前缺少的证据。通过 `purchase.coverage` 和 `stats` 交代已覆盖的平台、时间或扫描预算、平台失败及待续采状态。
 
 ## 安全约束
 
