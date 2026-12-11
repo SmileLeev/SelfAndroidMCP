@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
+
 from models.result import PriceResult
 
 
@@ -70,3 +72,25 @@ def calculate_actual_price(
         verified=verified,
         notes=notes,
     )
+
+
+def calculate_purchase_total(
+    *,
+    package_price: Decimal | None,
+    shipping: Decimal | None,
+    requested_quantity: int,
+    package_quantity: int | None,
+) -> tuple[int, Decimal] | None:
+    """计算已知包装与运费的无条件总价，运费按整笔采购计。"""
+    if requested_quantity <= 0:
+        raise ValueError("requested_quantity must be positive")
+    if package_price is None or shipping is None or package_quantity is None:
+        return None
+    if package_quantity <= 0:
+        raise ValueError("package_quantity must be positive")
+    for amount in (package_price, shipping):
+        if not amount.is_finite() or amount < 0:
+            raise ValueError("amount must be finite and non-negative")
+    packages = (requested_quantity + package_quantity - 1) // package_quantity
+    total = (package_price * packages + shipping).quantize(Decimal("0.01"), ROUND_HALF_UP)
+    return packages, total
