@@ -963,6 +963,8 @@ python3 -m ruff check .  # All checks passed
 
 在 `purchase.choices` 中可查看最低已核实价和备选，`rank` 对应 `products` 的顺序。总价相同的报价可用 `purchase.preferred_service_tags` 指定售后偏好。只有有时效内证据的偏好参与排序。待确认商品的复核动作见 `purchase.pending[].checks`。
 
+提供 `purchase.quantity` 和 `purchase.unit` 后，系统会根据明确的包装量向上取整，并按实际购入数量计算单位价。质量和容量在同类单位间换算；缺少包装量或单位不兼容的商品需复核。
+
 详细的任务依赖、实施顺序与验收步骤见 [商品推荐质量实施与验收计划](docs/recommendation-quality-plan.md)。
 
 ## **17. 技术决策记录（ADR）**

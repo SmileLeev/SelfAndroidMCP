@@ -10,6 +10,7 @@ from models.result import ExcludedItem, PurchaseCandidate, PurchaseChoice, Purch
 from models.sku import SKU
 from services.price_calculator import calculate_purchase_total, price_purchase_offer
 from services.product_parser import product_id_from_url
+from services.purchase_quantity import package_in_request_units
 
 _CHECKS = {
     "identity": "核对列表商品与详情商品的标识是否一致",
@@ -18,6 +19,7 @@ _CHECKS = {
     "delivery": "确认目标收货地区可配送并查看运费",
     "link": "复核链接能否打开同一商品详情",
     "total": "核对所需件数、实际价格和运费",
+    "quantity": "确认目标规格的单包容量和单位",
     "condition": "在详情页确认商品新旧状态",
     "service_tags": "查看详情页是否提供所需售后服务",
     "promotion_eligibility": "确认账户资格和使用门槛后重新核价",
@@ -39,6 +41,7 @@ def collect_purchase_evidence(
     evidence.pop("total", None)
     evidence.pop("sku", None)
     evidence.pop("stock", None)
+    evidence.pop("quantity", None)
     if request.region is None or detail.specifications.get("delivery_region") != request.region:
         evidence.pop("delivery", None)
     if request.condition and detail.specifications.get("condition") != request.condition:
@@ -75,22 +78,26 @@ def collect_purchase_evidence(
                 source=detail.data_source,
                 checked_at=detail.collected_at,
             )
+        detail_unit = detail.specifications.get("quantity_unit")
+        package_quantity = package_in_request_units(
+            sku, request, detail_unit if isinstance(detail_unit, str) else None
+        )
+        if request.unit is not None and package_quantity is not None:
+            evidence["quantity"] = PurchaseEvidence(
+                status="confirmed", source=detail.data_source, checked_at=detail.collected_at
+            )
         delivery = evidence.get("delivery")
         if sku.price_verified and delivery and delivery.status == "confirmed":
-            package_quantity = (
-                1
-                if request.unit is None
-                else sku.quantity
-                if detail.specifications.get("quantity_unit") == request.unit
-                else None
-            )
             package_price = Decimal(str(sku.price)) if sku.price is not None else None
             shipping = Decimal(str(detail.shipping)) if detail.shipping is not None else None
             total = calculate_purchase_total(
                 package_price=package_price,
                 shipping=shipping,
-                requested_quantity=request.quantity,
-                package_quantity=package_quantity,
+                requested_quantity=request.quantity
+                * (package_quantity.denominator if package_quantity is not None else 1),
+                package_quantity=(
+                    package_quantity.numerator if package_quantity is not None else None
+                ),
             )
             if total and package_price is not None and shipping is not None and package_quantity:
                 packages, _ = total
@@ -133,6 +140,8 @@ def classify_purchase(
     products: list[Product], request: PurchaseRequirements, excluded: list[ExcludedItem]
 ) -> tuple[list[Product], PurchaseResult]:
     required = ["identity", "sku", "stock", "delivery", "link", "total"]
+    if request.unit is not None:
+        required.append("quantity")
     if request.condition:
         required.append("condition")
     if request.service_tags:

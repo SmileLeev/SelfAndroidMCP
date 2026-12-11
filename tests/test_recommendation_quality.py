@@ -495,3 +495,58 @@ def test_purchase_parser_accepts_only_unambiguous_sku_fields() -> None:
     assert products.extract_purchase_sku_price(tree) is None
     tree = parse_ui_tree(xml.replace("item.taobao.com", "item.taobao.com.example.org"))
     assert products.parse_detail(tree).product_id is None
+
+
+@pytest.mark.parametrize(
+    ("package_label", "target_unit", "expected"),
+    [
+        ("500g", "kg", "1/2"),
+        ("1.5L", "毫升", "1500"),
+        ("500张", "张", "500"),
+        ("500张×3包", "张", None),
+        ("500ml", "kg", None),
+    ],
+)
+def test_purchase_size_converts_only_compatible_units(
+    package_label: str, target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="pack", attributes={"包装量": package_label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (Fraction(expected) if expected is not None else None)
+
+
+def test_purchase_price_reports_total_quantity_and_unit_cost_after_rounding_packs() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=2, unit="kg", region="测试地区")
+    detail = ProductDetail(
+        platform="taobao",
+        title="测试商品",
+        product_id="1",
+        shipping=2,
+        specifications={"delivery_region": "测试地区", "available_packages": 3},
+        purchase_evidence={"delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    product = Product(platform="taobao", title="测试商品", product_id="1")
+    sku = SKU(
+        sku_id="pack",
+        attributes={"净含量": "750g"},
+        selected=True,
+        available=True,
+        price=10,
+        price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    assert product.actual_price == 32
+    assert product.purchase_price is not None
+    assert product.purchase_price.packages == 3
+    assert product.purchase_price.quantity == 2.25
+    assert product.purchase_price.unit == "kg"
+    assert product.purchase_price.unit_price == 14.2222

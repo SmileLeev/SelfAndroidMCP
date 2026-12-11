@@ -50,11 +50,12 @@ class PurchasePromotion(BaseModel):
 
 class PurchasePriceBreakdown(BaseModel):
     packages: int
-    quantity: int
+    quantity: float
     unit: str | None
     subtotal: float
     shipping: float
     base_total: float
+    unit_price: float | None = None
     applied_promotion: str | None = None
     applied_discount: float = 0
     conditional_totals: dict[str, float] = Field(default_factory=dict)

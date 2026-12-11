@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
 
 from models.recommendation import PurchasePriceBreakdown, PurchasePromotion, PurchaseRequirements
 from models.result import PriceResult
@@ -103,7 +104,7 @@ def price_purchase_offer(
     package_price: Decimal,
     shipping: Decimal,
     packages: int,
-    package_quantity: int,
+    package_quantity: Fraction,
     request: PurchaseRequirements,
     promotions: list[PurchasePromotion],
     now: datetime,
@@ -140,13 +141,20 @@ def price_purchase_offer(
             best_total = total
             best_label = promotion.label
 
+    quantity = packages * package_quantity
+    unit_price = None
+    if request.unit is not None:
+        unit_cost = best_total * quantity.denominator / quantity.numerator
+        unit_price = float(unit_cost.quantize(Decimal("0.0001"), ROUND_HALF_UP))
+
     return best_total, PurchasePriceBreakdown(
         packages=packages,
-        quantity=packages * package_quantity,
+        quantity=float(quantity),
         unit=request.unit,
         subtotal=float(subtotal),
         shipping=float(shipping),
         base_total=float(base_total),
+        unit_price=unit_price,
         applied_promotion=best_label,
         applied_discount=float(base_total - best_total),
         conditional_totals={
