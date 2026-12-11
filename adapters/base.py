@@ -15,7 +15,7 @@ from models.result import PriceResult
 from models.sku import SKU
 from perception.pipeline import PerceptionLevel, PerceptionPipeline
 from services.price_calculator import calculate_actual_price
-from services.product_parser import PlatformProfile, ProductParser
+from services.product_parser import PlatformProfile, ProductParser, product_id_from_url
 from services.sku_parser import SkuParser
 
 logger = logging.getLogger(__name__)
@@ -134,6 +134,34 @@ class BaseShoppingAdapter:
                 raise DeviceError(f"{self.platform}: invalid ocr ref {product_ref}") from exc
         else:
             self.device.click_node(product_ref)
+        self._sleep(0.8)
+        return True
+
+    def open_purchase_product(self, product: Product) -> bool:
+        """在当前控件树重新定位报价，只点击唯一匹配的卡片。"""
+        tree = self.device.get_ui_tree(refresh=True)
+        self._assert_no_manual(tree)
+        visible, _ = self.parser.parse_list(tree)
+        expected = product.product_id or product_id_from_url(self.platform, product.product_url)
+        matches = []
+        for candidate in visible:
+            observed = candidate.product_id or product_id_from_url(
+                self.platform, candidate.product_url
+            )
+            if expected:
+                same = expected == observed
+            else:
+                same = (candidate.title, candidate.shop_name, candidate.display_price) == (
+                    product.title, product.shop_name, product.display_price
+                )
+            if same and candidate.source_ref:
+                matches.append(candidate)
+        if len(matches) != 1:
+            return False
+        ref = matches[0].source_ref
+        if ref is None:
+            return False
+        self.device.click_node(ref, page_version=tree.page_version)
         self._sleep(0.8)
         return True
 

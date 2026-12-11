@@ -745,3 +745,26 @@ def test_missing_required_service_is_pending_with_specific_check() -> None:
     product = Product(platform="taobao", title="测试商品")
     _, result = classify_purchase([product], PurchaseRequirements(service_tags=["退货"]), [])
     assert result.pending[0].checks["service:退货"] == "核对售后条款是否提供「退货」"
+
+
+def test_purchase_open_relocates_card_and_never_clicks_an_unmatched_reference() -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver, load_fixture
+
+    xml = load_fixture("taobao_list.xml")
+    driver = FakeDriver(xml)
+    controller = DeviceController(driver)
+    adapter = TaobaoAdapter(controller, sleep=lambda _: None)
+    product = adapter.get_product_list()[0]
+    old_tree = controller.get_ui_tree(refresh=False)
+    assert product.source_ref is not None
+    old_center = old_tree.get(product.source_ref).center
+
+    driver.xml = xml.replace("[0,220][540,900]", "[0,220][540,800]")
+    assert adapter.open_purchase_product(product)
+    assert driver.clicks[-1] != old_center
+
+    driver.xml = xml.replace(product.title, "另一个不同规格的商品")
+    assert not adapter.open_purchase_product(product)
+    assert len(driver.clicks) == 1

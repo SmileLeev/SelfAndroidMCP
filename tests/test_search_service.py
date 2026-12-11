@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from core.device import DeviceController
-from models.product import ProductDetail, now_cn
+from models.product import Product, ProductDetail, now_cn
 from models.result import SearchParams
 from models.sku import SKU
 from services.price_calculator import calculate_actual_price
@@ -76,6 +76,9 @@ class FakeAdapter:
                 selected=True,
             )
         ]
+
+    def open_purchase_product(self, product: Product) -> bool:
+        return self.open_product(product.source_ref)
 
     def get_purchase_detail(self) -> ProductDetail:
         return self.get_product_detail()

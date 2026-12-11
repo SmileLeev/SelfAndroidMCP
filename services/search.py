@@ -431,7 +431,6 @@ class SearchService:
 
         keep: list[Product] = []
         attempts = coverage.verify_attempts if coverage is not None else 0
-        reopened_page = False
         limit = max(0, params.verify_limit)
         for product in products:
             if should_stop and should_stop():
@@ -449,21 +448,19 @@ class SearchService:
                 on_attempt(attempts)
             try:
                 if params.purchase is not None:
-                    if reopened_page:
-                        product.source_ref = self._refresh_offer_ref(adapter, product)
-                        if not product.source_ref:
-                            keep.append(product)
-                            continue
-                    reopened_page = True
+                    if not adapter.open_purchase_product(product):
+                        keep.append(product)
+                        continue
                     try:
-                        if not adapter.open_product(product.source_ref):
-                            raise RuntimeError("cannot open purchase candidate")
                         detail = adapter.get_purchase_detail()
                         collect_purchase_evidence(
                             product, detail, adapter.get_purchase_skus(), params.purchase
                         )
-                    finally:
-                        self._safe_back(adapter)
+                    except Exception as exc:
+                        if classify_error(exc) is not ErrorKind.MANUAL_REQUIRED:
+                            self._safe_back(adapter)
+                        raise
+                    self._safe_back(adapter)
                     keep.append(product)
                     continue
                 price = self._verify_product(adapter, product)
@@ -516,20 +513,6 @@ class SearchService:
         product.price_verified = False
         product.actual_price = None
         product.unit_price = None
-
-    @staticmethod
-    def _refresh_offer_ref(adapter: BaseShoppingAdapter, product: Product) -> str | None:
-        matches = []
-        for current in adapter.get_product_list():
-            if product.product_id:
-                same_offer = current.product_id == product.product_id
-            else:
-                same_offer = bool(product.shop_name) and (
-                    current.shop_name, current.title, current.display_price
-                ) == (product.shop_name, product.title, product.display_price)
-            if same_offer:
-                matches.append(current)
-        return matches[0].source_ref if len(matches) == 1 else None
 
     def _verify_product(self, adapter: BaseShoppingAdapter, product: Product) -> PriceResult:
         if product.source_ref:
