@@ -77,6 +77,9 @@ class FakeAdapter:
             )
         ]
 
+    def get_purchase_detail(self) -> ProductDetail:
+        return self.get_product_detail()
+
     def get_purchase_skus(self) -> list[SKU]:
         return self.get_skus()
 

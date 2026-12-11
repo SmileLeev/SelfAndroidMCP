@@ -625,3 +625,49 @@ def test_purchase_resume_keeps_verification_budget_after_later_page_failure() ->
     assert resumed.purchase.coverage["taobao"].verify_attempts == 1
     assert [offer.product.product_id for offer in resumed.purchase.pending] == ["2"]
     assert adapter.opened == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "fee", "expected_status", "expected_fee"),
+    [
+        ("可配送", "运费：¥5.00", "confirmed", 5),
+        ("可配送", "包邮", "confirmed", 0),
+        ("可配送", "满99元包邮", "confirmed", None),
+        ("不配送", "包邮", "rejected", None),
+        ("配送状态加载中", "包邮", None, None),
+    ],
+)
+def test_purchase_delivery_requires_explicit_region_status_and_shipping(
+    status: str, fee: str, expected_status: str | None, expected_fee: float | None
+) -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+    from services.product_parser import ProductParser
+    from tests.helpers import load_fixture
+
+    panel = (
+        '<node resource-id="com.taobao.taobao:id/delivery_panel" bounds="[0,930][100,990]">'
+        '<node resource-id="com.taobao.taobao:id/delivery_region" text="测试地区"'
+        ' bounds="[0,930][90,940]" />'
+        f'<node resource-id="com.taobao.taobao:id/delivery_status" text="{status}"'
+        ' bounds="[0,940][90,950]" />'
+        f'<node resource-id="com.taobao.taobao:id/shipping_fee" text="{fee}"'
+        ' bounds="[0,950][90,960]" /></node>'
+    )
+    xml = load_fixture("taobao_detail.xml").replace("</hierarchy>", panel + "</hierarchy>")
+    parser = ProductParser(TaobaoAdapter.profile)
+    detail = parser.parse_purchase_detail(parse_ui_tree(xml))
+    evidence = detail.purchase_evidence.get("delivery")
+    assert (evidence.status if evidence else None) == expected_status
+    assert detail.shipping == expected_fee
+
+    # A second conflicting delivery panel makes the screen ambiguous.
+    if status == "可配送":
+        conflict = panel.replace("可配送", "不配送").replace(
+            "[0,930][100,990]", "[0,990][100,1090]"
+        )
+        detail = parser.parse_purchase_detail(
+            parse_ui_tree(xml.replace("</hierarchy>", conflict + "</hierarchy>"))
+        )
+        assert "delivery" not in detail.purchase_evidence
+        assert detail.shipping is None

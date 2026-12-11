@@ -439,7 +439,7 @@ class SearchService:
                     try:
                         if not adapter.open_product(product.source_ref):
                             raise RuntimeError("cannot open purchase candidate")
-                        detail = adapter.get_product_detail()
+                        detail = adapter.get_purchase_detail()
                         collect_purchase_evidence(
                             product, detail, adapter.get_purchase_skus(), params.purchase
                         )

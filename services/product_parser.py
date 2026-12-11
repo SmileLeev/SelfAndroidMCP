@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from core.selector import Selector
 from core.ui_tree import UiNode, UiTree
 from models.product import Product, ProductDetail, now_cn
+from models.recommendation import PurchaseEvidence
 
 DEFAULT_PRICE_REGEX = r"[¥￥]\s*(\d+(?:\.\d{1,2})?)"
 DEFAULT_SALES_REGEX = (
@@ -297,6 +298,50 @@ class ProductParser:
             confidence=0.7 if title_node else 0.4,
             source_ref=tree.root_ids[0] if tree.root_ids else None,
         )
+
+    def parse_purchase_detail(self, tree: UiTree) -> ProductDetail:
+        """仅从同一配送模块的明确字段提取该地区的运费与配送状态。"""
+        detail = self.parse_detail(tree)
+        detail.shipping = None
+        prefix = f"{self.profile.package_name}:id/"
+        observations: set[tuple[str, bool, float | None]] = set()
+        for node in tree.iter_nodes():
+            if node.resource_id != prefix + "delivery_panel":
+                continue
+            fields: dict[str, set[str]] = {}
+            for child in tree.subtree(node.short_id):
+                if child.resource_id.startswith(prefix):
+                    key = child.resource_id.removeprefix(prefix)
+                    fields.setdefault(key, set()).add(self._node_text(child))
+            regions = fields.get("delivery_region", set())
+            statuses = fields.get("delivery_status", set())
+            if len(regions) != 1 or len(statuses) != 1:
+                continue
+            region = next(iter(regions))
+            status = next(iter(statuses))
+            if not region or status not in {"可配送", "不配送", "该地区不配送"}:
+                continue
+            fee = None
+            fees = fields.get("shipping_fee", set())
+            if status == "可配送" and len(fees) == 1:
+                text = next(iter(fees))
+                if text in {"包邮", "免运费"}:
+                    fee = 0.0
+                else:
+                    match = re.fullmatch(r"(?:运费[：:]?\s*)?[¥￥]?\s*(\d+(?:\.\d{1,2})?)元?", text)
+                    if match:
+                        fee = float(match.group(1))
+            observations.add((region, status == "可配送", fee))
+
+        if len(observations) == 1:
+            region, available, detail.shipping = next(iter(observations))
+            detail.specifications["delivery_region"] = region
+            detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                status="confirmed" if available else "rejected",
+                source="accessibility",
+                checked_at=detail.collected_at,
+            )
+        return detail
 
     def find_product_url(self, tree: UiTree) -> str | None:
         return self._find_url(tree, None)

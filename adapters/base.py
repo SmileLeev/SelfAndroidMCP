@@ -142,6 +142,11 @@ class BaseShoppingAdapter:
         self._assert_no_manual(tree)
         return self.parser.parse_detail(tree)
 
+    def get_purchase_detail(self) -> ProductDetail:
+        tree = self.device.get_ui_tree(refresh=True)
+        self._assert_no_manual(tree)
+        return self.parser.parse_purchase_detail(tree)
+
     def get_skus(self) -> list[SKU]:
         return self._read_skus(strict=False)
 
