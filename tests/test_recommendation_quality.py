@@ -112,3 +112,126 @@ def test_verified_offer_and_wrong_product_use_detail_evidence() -> None:
     assert matching.actual_price == 12
     assert result.status == "verified"
     assert excluded[0].reason == "purchase:identity"
+
+
+def test_purchase_search_scans_later_pages_independent_of_result_limit() -> None:
+    from models.product import ProductDetail
+    from models.result import SearchParams
+    from models.sku import SKU
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    class TwoPages(FakeAdapter):
+        page = 1
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao",
+                    title="测试商品",
+                    product_id=str(self.page),
+                    source_ref=f"offer-{self.page}",
+                    shop_name=f"样本店{self.page}",
+                )
+            ]
+
+        def open_product(self, product_ref: str | None) -> bool:
+            assert product_ref == f"offer-{self.page}"
+            return super().open_product(product_ref)
+
+        def scroll_next(self) -> bool:
+            if self.page == 2:
+                return False
+            self.page += 1
+            return True
+
+        def get_product_detail(self) -> ProductDetail:
+            return ProductDetail(
+                platform="taobao",
+                title="测试商品",
+                product_id=str(self.page),
+                shipping=0,
+                product_url=f"https://example.com/{self.page}",
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    key: PurchaseEvidence(status="confirmed") for key in ("delivery", "link")
+                },
+            )
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="A4",
+                    attributes={"规格": "A4"},
+                    price=10,
+                    price_verified=True,
+                    selected=True,
+                    available=self.page == 2,
+                )
+            ]
+
+    adapter = TwoPages(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    case = CASES["A07"]["request"]
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="打印纸",
+            limit=case["limit"],
+            verify_limit=2,
+            purchase=PurchaseRequirements(
+                sku={"规格": "A4"}, region="测试地区", max_pages=case["max_pages"]
+            ),
+        )
+    )
+    (product,) = result.products
+    assert product.product_id == "2"
+    assert result.excluded[0].reason == "purchase:stock"
+    assert result.purchase is not None
+    assert result.purchase.coverage["taobao"].model_dump() == {
+        "scanned": 2,
+        "verify_attempts": 2,
+        "stop_reason": "max_pages",
+    }
+
+
+def test_same_title_quotes_from_distinct_sellers_are_preserved() -> None:
+    from services.deduplicator import Deduplicator
+
+    case = CASES["A08"]
+    products = [Product.model_validate(row) for row in case["observed"]]
+    unique, duplicates = Deduplicator(exact_offers=True).deduplicate(products)
+    assert len(unique) == case["expected"]["distinct_offers"]
+    assert not duplicates
+
+
+def test_purchase_deadline_preserves_observed_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    from models.result import SearchParams
+    from services import search
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    clock = 0.0
+
+    class SlowPage(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            nonlocal clock
+            clock = 2.0
+            return super().get_product_list()
+
+    monkeypatch.setattr(search.time, "monotonic", lambda: clock)
+    adapter = SlowPage(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    result = service.search(
+        SearchParams(
+            platforms=["taobao", "jd"],
+            keyword="打印纸",
+            purchase=PurchaseRequirements(timeout_seconds=1),
+        )
+    )
+    assert result.purchase is not None
+    assert result.purchase.pending
+    assert adapter.opened == 0
+    assert result.purchase.coverage["taobao"].stop_reason == "time_budget"
+    assert result.purchase.coverage["jd"].stop_reason == "time_budget"
+    assert result.stats[1].status == "skipped"

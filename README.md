@@ -955,6 +955,8 @@ python3 -m ruff check .  # All checks passed
 
 可选采购模式通过 `searchProducts.purchase` 启用。例如 `{"sku":{"规格":"A4"},"region":"测试地区","max_total":80}`。模式启用后，`products` 只列证据齐全的候选，`purchase.pending` 列出需复核的商品和缺失字段。当前平台适配器尚未普遍提供配送及链接有效性证据，实际搜索可能只有待确认项。省略 `purchase` 继续使用原检索行为。
 
+采购模式下，`purchase.scan_limit` 限制每个平台去重后读取的候选数，`purchase.max_pages` 限制每个平台的扫描页数，`verify_limit` 限制每个平台的核价尝试次数，`limit` 限制合计返回的推荐和待确认条数。可用 `purchase.timeout_seconds` 设置本次搜索的时间预算，在设备调用边界检查，到期保留已采集的候选。已发起的设备调用仍遵循各自的超时。各平台的停止原因和计数见 `purchase.coverage`。
+
 详细的任务依赖、实施顺序与验收步骤见 [商品推荐质量实施与验收计划](docs/recommendation-quality-plan.md)。
 
 ## **17. 技术决策记录（ADR）**

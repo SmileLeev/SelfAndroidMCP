@@ -23,8 +23,9 @@ def normalize_url(url: str) -> str:
 class Deduplicator:
     """按商品 ID、链接、标题指纹三级去重，避免重复采集与比价。"""
 
-    def __init__(self, enabled: bool = True) -> None:
+    def __init__(self, enabled: bool = True, exact_offers: bool = False) -> None:
         self.enabled = enabled
+        self.exact_offers = exact_offers
         self._product_ids: set[str] = set()
         self._urls: set[str] = set()
         self._fingerprints: set[str] = set()
@@ -36,16 +37,18 @@ class Deduplicator:
         pid_key = (
             f"{product.platform}:{product.product_id}" if product.product_id else None
         )
-        url_key = normalize_url(product.product_url) if product.product_url else None
+        url_key = product.product_url
+        if url_key and not self.exact_offers:
+            url_key = normalize_url(url_key)
         fingerprint = self._fingerprint(product)
 
         if pid_key and pid_key in self._product_ids:
             return "duplicate_product_id"
         if url_key and url_key in self._urls:
             return "duplicate_url"
-        if fingerprint in self._fingerprints:
+        if not self.exact_offers and fingerprint in self._fingerprints:
             return "duplicate_fingerprint"
-        if self._title_variant(product):
+        if not self.exact_offers and self._title_variant(product):
             return "duplicate_title_variant"
 
         if pid_key:

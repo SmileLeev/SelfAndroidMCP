@@ -79,9 +79,16 @@ class PurchaseCandidate(BaseModel):
     missing: list[str] = Field(default_factory=list)
 
 
+class PurchaseCoverage(BaseModel):
+    scanned: int = 0
+    verify_attempts: int = 0
+    stop_reason: str | None = None
+
+
 class PurchaseResult(BaseModel):
     status: Literal["verified", "pending", "empty"]
     pending: list[PurchaseCandidate] = Field(default_factory=list)
+    coverage: dict[str, PurchaseCoverage] = Field(default_factory=dict)
 
 
 class SearchResult(BaseModel):

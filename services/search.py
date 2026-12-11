@@ -9,7 +9,14 @@ from adapters.base import BaseShoppingAdapter
 from core.recovery import MANUAL_KEYWORDS, ErrorKind, classify_error
 from core.state import InvalidTransition, TaskStateMachine
 from models.product import Product
-from models.result import ExcludedItem, PlatformStat, PriceResult, SearchParams, SearchResult
+from models.result import (
+    ExcludedItem,
+    PlatformStat,
+    PriceResult,
+    PurchaseCoverage,
+    SearchParams,
+    SearchResult,
+)
 from models.task import TaskContext, TaskStatus
 from services.collector import CollectionResult, Collector
 from services.comparator import Comparator
@@ -55,10 +62,25 @@ class SearchService:
         all_products: list[Product] = []
         excluded: list[ExcludedItem] = []
         stats: list[PlatformStat] = []
+        coverage: dict[str, PurchaseCoverage] = {}
+        deadline = None
+        if params.purchase is not None and params.purchase.timeout_seconds is not None:
+            deadline = started + params.purchase.timeout_seconds
+
+        def timed_out() -> bool:
+            return deadline is not None and time.monotonic() >= deadline
 
         for platform in params.platforms:
+            if params.purchase is not None:
+                coverage[platform] = PurchaseCoverage()
+                if timed_out():
+                    coverage[platform].stop_reason = "time_budget"
+                    stats.append(PlatformStat(platform=platform, status="skipped"))
+                    continue
             adapter = self.adapters.get(platform)
             if adapter is None:
+                if platform in coverage:
+                    coverage[platform].stop_reason = "adapter_not_registered"
                 stats.append(
                     PlatformStat(platform=platform, status="failed", error="adapter not registered")
                 )
@@ -72,7 +94,7 @@ class SearchService:
                 else None
             )
             products, platform_excluded, stat = self._search_platform(
-                adapter, params, active_resume
+                adapter, params, active_resume, coverage.get(platform), timed_out
             )
             all_products.extend(products)
             excluded.extend(platform_excluded)
@@ -81,6 +103,11 @@ class SearchService:
         purchase = None
         if params.purchase is not None:
             products, purchase = classify_purchase(all_products, params.purchase, excluded)
+            purchase.coverage = coverage
+            result_limit = max(0, params.limit)
+            products = products[:result_limit]
+            purchase.pending = purchase.pending[:max(0, result_limit - len(products))]
+            purchase.status = "verified" if products else "pending" if purchase.pending else "empty"
         else:
             sort_by = params.sort_by or "unit_price"
             products = Comparator().compare(all_products, sort_by, excluded=excluded).products
@@ -127,6 +154,8 @@ class SearchService:
         adapter: BaseShoppingAdapter,
         params: SearchParams,
         resume_context: TaskContext | None = None,
+        coverage: PurchaseCoverage | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> tuple[list[Product], list[ExcludedItem], PlatformStat]:
         context = resume_context or TaskContext(
             platform=adapter.platform,
@@ -153,6 +182,7 @@ class SearchService:
                 len(prior_products),
             )
         persisted_ids: set[str] = set(context.collected_ids)
+        purchase_products: list[Product] = []
 
         def save(status: TaskStatus, error: str | None = None) -> None:
             context.update_status(status, error=error)
@@ -168,6 +198,21 @@ class SearchService:
                 persisted_ids.update(page_ids)
             save(TaskStatus.COLLECTING)
             self._checkpoint(context.task_id)
+            if coverage is not None:
+                stat.pages += 1
+                coverage.scanned += len(page_products)
+                candidates = []
+                for product in page_products:
+                    reason = self._local_filter_reason(product, params.filters)
+                    if reason:
+                        excluded.append(ExcludedItem(title=product.title, reason=reason))
+                    else:
+                        candidates.append(product)
+                purchase_products.extend(candidates)
+                self._verify(
+                    adapter, candidates, params, excluded, excluded_products,
+                    context.task_id, coverage, should_stop,
+                )
 
         try:
             self._checkpoint(context.task_id)
@@ -197,7 +242,9 @@ class SearchService:
 
             machine.transition(TaskStatus.COLLECTING)
             save(TaskStatus.COLLECTING)
-            deduplicator = Deduplicator(enabled=params.deduplicate)
+            deduplicator = Deduplicator(
+                enabled=params.deduplicate, exact_offers=params.purchase is not None
+            )
             for product in prior_products:
                 deduplicator.add(product)
             collector = Collector(
@@ -206,19 +253,26 @@ class SearchService:
                 sleep=self._sleep,
                 page_interval=self.page_interval,
             )
-            remaining = max(0, params.limit - len(prior_products))
+            page_limit = self.max_pages
+            scan_limit = params.limit
+            if params.purchase is not None:
+                scan_limit = params.purchase.scan_limit
+                if params.purchase.max_pages is not None:
+                    page_limit = min(page_limit, params.purchase.max_pages)
+            remaining = max(0, scan_limit - len(prior_products))
             if remaining > 0:
                 collection = collector.collect(
                     limit=remaining,
-                    max_pages=self.max_pages,
+                    max_pages=page_limit,
                     start_page=max(1, context.page),
                     on_page=on_page,
+                    should_stop=should_stop if coverage is not None else None,
                 )
             else:
                 collection = CollectionResult(stop_reason="limit")
 
             products: list[Product] = list(prior_products)
-            for product in collection.products:
+            for product in collection.products if coverage is None else []:
                 reason = self._local_filter_reason(product, params.filters)
                 if reason:
                     excluded_products.append(product)
@@ -232,9 +286,15 @@ class SearchService:
 
             machine.transition(TaskStatus.VERIFYING)
             save(TaskStatus.VERIFYING)
-            products = self._verify(
-                adapter, products, params, excluded, excluded_products, context.task_id
-            )
+            if coverage is None:
+                products = self._verify(
+                    adapter, products, params, excluded, excluded_products, context.task_id
+                )
+            else:
+                coverage.stop_reason = collection.stop_reason
+                for product in products:
+                    self._clear_purchase_evidence(product)
+                products.extend(purchase_products)
             stat.verified = sum(1 for product in products if product.price_verified)
 
             if self.repository is not None:
@@ -287,6 +347,10 @@ class SearchService:
                 )
             )
             save(machine.status, error=message)
+            if coverage is not None:
+                coverage.stop_reason = stat.status
+                stat.collected = len(purchase_products)
+                return purchase_products, excluded, stat
             return [], excluded, stat
 
     def _verify(
@@ -297,21 +361,23 @@ class SearchService:
         excluded: list[ExcludedItem],
         excluded_products: list[Product],
         task_id: str | None = None,
+        coverage: PurchaseCoverage | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> list[Product]:
         if params.purchase is not None:
             for product in products:
-                product.purchase_evidence.clear()
-                product.price_verified = False
-                product.actual_price = None
-                product.unit_price = None
+                self._clear_purchase_evidence(product)
 
         if not params.verify_sku:
             return products
 
         keep: list[Product] = []
-        attempts = 0
+        attempts = coverage.verify_attempts if coverage is not None else 0
+        reopened_page = False
         limit = max(0, params.verify_limit)
         for product in products:
+            if should_stop and should_stop():
+                break
             if task_id is not None:
                 self._checkpoint(task_id)
             # 已核价、断点恢复后缺少节点引用或超出核价上限时，保留现有数据
@@ -319,8 +385,16 @@ class SearchService:
                 keep.append(product)
                 continue
             attempts += 1
+            if coverage is not None:
+                coverage.verify_attempts = attempts
             try:
                 if params.purchase is not None:
+                    if reopened_page:
+                        product.source_ref = self._refresh_offer_ref(adapter, product)
+                        if not product.source_ref:
+                            keep.append(product)
+                            continue
+                    reopened_page = True
                     try:
                         if not adapter.open_product(product.source_ref):
                             raise RuntimeError("cannot open purchase candidate")
@@ -374,6 +448,27 @@ class SearchService:
             keep.append(product)
 
         return keep
+
+    @staticmethod
+    def _clear_purchase_evidence(product: Product) -> None:
+        product.purchase_evidence.clear()
+        product.price_verified = False
+        product.actual_price = None
+        product.unit_price = None
+
+    @staticmethod
+    def _refresh_offer_ref(adapter: BaseShoppingAdapter, product: Product) -> str | None:
+        matches = []
+        for current in adapter.get_product_list():
+            if product.product_id:
+                same_offer = current.product_id == product.product_id
+            else:
+                same_offer = bool(product.shop_name) and (
+                    current.shop_name, current.title, current.display_price
+                ) == (product.shop_name, product.title, product.display_price)
+            if same_offer:
+                matches.append(current)
+        return matches[0].source_ref if len(matches) == 1 else None
 
     def _verify_product(self, adapter: BaseShoppingAdapter, product: Product) -> PriceResult:
         if product.source_ref:

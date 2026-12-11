@@ -20,6 +20,9 @@ class PurchaseRequirements(BaseModel):
     region: str | None = Field(default=None, min_length=1)
     condition: Literal["new", "used"] | None = None
     service_tags: list[str] = Field(default_factory=list)
+    scan_limit: int = Field(default=50, gt=0)
+    max_pages: int | None = Field(default=None, gt=0)
+    timeout_seconds: float | None = Field(default=None, gt=0)
 
 
 class PurchaseEvidence(BaseModel):
