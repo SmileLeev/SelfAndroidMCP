@@ -450,9 +450,12 @@ interface ShoppingTools {
   ): SKU[];
 
   verifyPrice(
-    productRef: string,
-    skuRef: string
+    params: { platform: string; productRef: string }
   ): PriceResult;
+
+  verifyPrice(
+    params: { platform: string; productUrl: string; purchase: PurchaseRequirements }
+  ): { products: Product[]; purchase: PurchaseResult; excluded: ExcludedItem[] };
 
   compareProducts(
     params: CompareParams
@@ -961,11 +964,19 @@ python3 -m ruff check .  # All checks passed
 
 报价的 `purchase_price` 记录基础总价、运费、购买数量和实际采用的优惠。资格未确认或证据过期的更低价格列在 `conditional_totals`，需要核实适用条件后再用于推荐。
 
+京东详情中观察到的会员价、新人价、参考价和换新估价保留在 `specifications.observed_sku_prices`。核实普通商品价格后，工具会采用目标地区配送行明确显示的无条件免邮或运费金额计算总价。配送状态已确认但运费缺失时，待核验项会指出仍需查看运费。
+
 在 `purchase.choices` 中可查看最低已核实价和备选，`rank` 对应 `products` 的顺序。总价相同的报价可用 `purchase.preferred_service_tags` 指定售后偏好。只有有时效内证据的偏好参与排序。待确认商品的复核动作见 `purchase.pending[].checks`。
 
 提供 `purchase.quantity` 和 `purchase.unit` 后，系统会根据明确的包装量向上取整，并按实际购入数量计算单位价。质量和容量在同类单位间换算；缺少包装量或单位不兼容的商品需复核。
 
 详细的任务依赖、实施顺序与验收步骤见 [商品推荐质量实施与验收计划](docs/recommendation-quality-plan.md)。
+
+采购请求可设置 `purchase.required_title_terms`，在详情核价前要求列表标题包含所有指定词。匹配统一全半角和大小写，忽略空格与连字符。例如 `RTX 3060` 可匹配 `RTX3060`。这项初筛可能漏掉标题被截断的商品。目标型号、显存和可购资格仍以选中 SKU 及详情证据为准。
+
+同一商品存在多款规格时，可用 `purchase.sku_option_prefix` 要求已选项文案以指定文字开头。例如 `多品牌RTX3060 12G随机发货`。淘宝只在规格面板中唯一匹配该行时尝试选中，并再次读取选中状态。该条件与 `purchase.sku` 同时核对。其他平台按实际读取的已选项检查此条件。
+
+已有淘宝、京东或拼多多标准商品链接，或可解析为商品详情的抖音分享短链时，可以调用 `verifyPrice`。传入 `platform`、`productUrl` 和 `purchase`，复核当前规格、库存、配送及总价。结果返回 `products`、`purchase` 和 `excluded`。使用 `productRef` 的旧调用仍返回原核价格式。
 
 ## **17. 技术决策记录（ADR）**
 

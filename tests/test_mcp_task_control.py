@@ -219,6 +219,11 @@ def test_stdio_controls_running_search(command: str, expected: str, purchase_mod
             1, "searchProducts", platforms=["taobao"], keyword="A4打印纸", limit=10, **purchase_args
         )
         assert adapter.entered.wait(5)
+        if purchase_mode:
+            send(
+                7, "verifyPrice", platform="taobao",
+                productUrl="https://outside.example/item", purchase={},
+            )
         send(2, "listTasks")
         (task,) = receive(2)["tasks"]
         assert task["status"] == "collecting"
@@ -231,6 +236,9 @@ def test_stdio_controls_running_search(command: str, expected: str, purchase_mod
         assert result["stats"][0]["status"] == expected
         if purchase_mode:
             assert result["purchase"]["coverage"]["taobao"]["stop_reason"] == expected
+            queued = responses.get(timeout=5)
+            assert queued["id"] == 7 and queued["result"]["isError"]
+            assert "标准商品链接" in queued["result"]["content"][0]["text"]
         send(5, "getTaskProgress", taskId=task["taskId"])
         assert receive(5)["status"] == expected
         if expected == "paused":

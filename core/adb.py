@@ -185,6 +185,9 @@ class AdbClient:
     def press_back(self) -> None:
         self.shell("input", "keyevent", "4")
 
+    def press_enter(self) -> None:
+        self.shell("input", "keyevent", "KEYCODE_ENTER")
+
     def app_start(self, package_name: str) -> None:
         self.shell(
             "monkey", "-p", package_name, "-c", "android.intent.category.LAUNCHER", "1"

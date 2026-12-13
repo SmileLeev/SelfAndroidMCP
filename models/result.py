@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_serializer, model_validator
 
 from models.product import Product
 from models.recommendation import PurchaseRequirements
@@ -27,6 +27,14 @@ class ExcludedItem(BaseModel):
     product_ref: str | None = None
     title: str | None = None
     reason: str
+    evidence_reasons: dict[str, str] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _omit_missing_evidence(self, handler):
+        data = handler(self)
+        if not self.evidence_reasons:
+            data.pop("evidence_reasons", None)
+        return data
 
 
 class PlatformStat(BaseModel):

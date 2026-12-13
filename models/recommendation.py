@@ -1,12 +1,23 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
+from unicodedata import normalize
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 DataSource = Literal["accessibility", "ocr", "template", "vision", "manual", "dom", "api"]
 EvidenceStatus = Literal["confirmed", "rejected", "unknown"]
+TitleTerm = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+SkuOptionPrefix = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=8, max_length=100),
+]
+
+
+def sku_option_matches(label: str, prefix: str) -> bool:
+    observed = "".join(normalize("NFKC", label).casefold().split())
+    expected = "".join(normalize("NFKC", prefix).casefold().split())
+    return len(expected) >= 8 and observed.startswith(expected)
 
 
 class PurchaseRequirements(BaseModel):
@@ -15,6 +26,8 @@ class PurchaseRequirements(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     sku: dict[str, str] = Field(default_factory=dict)
+    sku_option_prefix: SkuOptionPrefix | None = None
+    required_title_terms: list[TitleTerm] = Field(default_factory=list)
     quantity: int = Field(default=1, gt=0)
     unit: str | None = Field(default=None, min_length=1)
     max_total: float | None = Field(default=None, ge=0)

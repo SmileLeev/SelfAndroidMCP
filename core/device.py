@@ -43,6 +43,9 @@ class DeviceDriver(ABC):
     @abstractmethod
     def press_back(self) -> None: ...
 
+    def press_enter(self) -> None:
+        raise DeviceError("设备驱动不支持键盘提交")
+
     @abstractmethod
     def app_start(self, package_name: str) -> None: ...
 
@@ -63,6 +66,9 @@ class DeviceDriver(ABC):
     def clipboard_text(self) -> str | None:
         """读取系统剪贴板；驱动不支持时返回 None。"""
         return None
+
+    def set_clipboard_text(self, text: str) -> bool:
+        return False
 
     def foreground_intent(self) -> ActivityIntent | None:
         return None
@@ -107,6 +113,9 @@ class AdbDriver(DeviceDriver):
 
     def press_back(self) -> None:
         self.client.press_back()
+
+    def press_enter(self) -> None:
+        self.client.press_enter()
 
     def app_start(self, package_name: str) -> None:
         self.client.app_start(package_name)
@@ -162,6 +171,9 @@ class Uiautomator2Driver(DeviceDriver):
     def press_back(self) -> None:
         self._device.press("back")
 
+    def press_enter(self) -> None:
+        self._device.press("enter")
+
     def app_start(self, package_name: str) -> None:
         self._device.app_start(package_name)
 
@@ -203,6 +215,10 @@ class Uiautomator2Driver(DeviceDriver):
         except Exception:  # noqa: BLE001 - 剪贴板读取失败不影响主流程
             return None
         return str(value) if value else None
+
+    def set_clipboard_text(self, text: str) -> bool:
+        self._device.set_clipboard(text)
+        return True
 
     def foreground_intent(self) -> ActivityIntent | None:
         return self._adb.foreground_intent()
@@ -281,7 +297,14 @@ class DeviceController:
         if node is None:
             raise DeviceError(f"node {node_id} not found or stale, please refresh ui tree")
         if self.read_only:
-            forbidden = find_forbidden_action(f"{node.text} {node.description}")
+            labels = [node.text, node.description]
+            if node.clickable:
+                # Some purchase buttons expose only a price on the clickable wrapper.
+                for child_id in node.children:
+                    child = tree.get(child_id)
+                    if child is not None and not child.clickable and not child.children:
+                        labels.extend((child.text, child.description))
+            forbidden = find_forbidden_action(" ".join(labels))
             if forbidden is not None:
                 raise DeviceError(f"只读模式禁止点击包含“{forbidden}”的控件")
         x, y = node.center
@@ -297,6 +320,12 @@ class DeviceController:
             return self.driver.clipboard_text()
         except Exception:  # noqa: BLE001 - 剪贴板仅用于分享链接提取
             return None
+
+    def set_clipboard_text(self, text: str) -> bool:
+        try:
+            return self.driver.set_clipboard_text(text)
+        except Exception:  # noqa: BLE001 - 不支持写入时继续使用变化检测
+            return False
 
     def input_text(self, text: str, *, replace: bool = False) -> None:
         try:
@@ -330,6 +359,10 @@ class DeviceController:
 
     def back(self) -> None:
         self.driver.press_back()
+
+    def press_enter(self) -> None:
+        self.driver.press_enter()
+        self.invalidate()
 
     def launch_app(self, package_name: str) -> None:
         try:

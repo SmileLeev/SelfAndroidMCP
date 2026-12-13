@@ -8,7 +8,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from models.product import Product, ProductDetail
-from models.recommendation import PurchaseEvidence, PurchaseRequirements
+from models.recommendation import PurchaseEvidence, PurchaseRequirements, sku_option_matches
 from models.result import ExcludedItem, PurchaseCandidate, PurchaseChoice, PurchaseResult
 from models.sku import SKU
 from services.price_calculator import calculate_purchase_total, price_purchase_offer
@@ -35,37 +35,81 @@ def _fresh(evidence: PurchaseEvidence, now: datetime, max_age: int) -> bool:
     )
 
 
+def missing_title_terms(product: Product, request: PurchaseRequirements) -> bool:
+    def canonical(text: str) -> str:
+        return re.sub(r"[\s\-‐‑]+", "", unicodedata.normalize("NFKC", text).casefold())
+
+    title = canonical(product.title)
+    return any(
+        term not in title for value in request.required_title_terms if (term := canonical(value))
+    )
+
+
 def verification_priority(
     product: Product, request: PurchaseRequirements
 ) -> tuple[int, int, bool, float]:
     """列表线索决定查看顺序，商品资格仍须由详情证据确认。"""
     exact = 0
     hints = 0
-    title = product.title.casefold()
+    title = unicodedata.normalize("NFKC", product.title).casefold()
     for key, value in request.sku.items():
-        normalized = value.strip().casefold()
+        normalized = unicodedata.normalize("NFKC", value).strip().casefold()
         if not normalized:
             continue
         observed = product.specifications.get(key)
         if isinstance(observed, str) and observed.strip().casefold() == normalized:
             exact += 1
-        elif re.search(rf"(?<![a-z0-9]){re.escape(normalized)}(?![a-z0-9])", title):
-            hints += 1
+        else:
+            pattern = re.escape(normalized)
+            if gpu := re.fullmatch(r"rtx[\s-]*(\d{4})", normalized):
+                pattern = rf"rtx[\s-]*{gpu[1]}(?![\s-]*(?:ti|super))"
+            elif key == "显存" and (memory := re.fullmatch(r"(\d{1,2})\s*gb?", normalized)):
+                pattern = rf"{memory[1]}\s*gb?"
+            if re.search(rf"(?<![a-z0-9]){pattern}(?![a-z0-9])", title):
+                hints += 1
     price = product.display_price
     return (-exact, -hints, price is None, price if price is not None else math.inf)
 
 
 def collect_purchase_evidence(
-    product: Product, detail: ProductDetail, skus: list[SKU], request: PurchaseRequirements
+    product: Product, detail: ProductDetail, skus: list[SKU], request: PurchaseRequirements,
+    *, card_relocated: bool = False,
 ) -> None:
     """只采用指定规格以及可追溯的详情证据。"""
     evidence = dict(detail.purchase_evidence)
+    product.actual_price = None
+    product.unit_price = None
+    product.shipping = None
+    product.purchase_price = None
+    product.price_verified = False
+    product.specifications.pop("verified_delivery_region", None)
+    product.specifications.pop("verified_sku_attributes", None)
+    prices = detail.specifications.get("observed_sku_prices")
+    if prices:
+        product.specifications["observed_sku_prices"] = prices
+    else:
+        product.specifications.pop("observed_sku_prices", None)
+    if terms := detail.specifications.get("observed_store_terms"):
+        product.specifications["observed_store_terms"] = terms
+    else:
+        product.specifications.pop("observed_store_terms", None)
+    if hardware := detail.specifications.get("observed_hardware_specs"):
+        product.specifications["observed_hardware_specs"] = hardware
+    else:
+        product.specifications.pop("observed_hardware_specs", None)
     evidence.pop("total", None)
-    evidence.pop("sku", None)
+    if evidence.get("sku", PurchaseEvidence()).status != "rejected":
+        evidence.pop("sku", None)
     evidence.pop("stock", None)
     evidence.pop("quantity", None)
     if request.region is None or detail.specifications.get("delivery_region") != request.region:
         evidence.pop("delivery", None)
+    elif (
+        (delivery := evidence.get("delivery")) is not None and delivery.status == "confirmed"
+        and _fresh(delivery, datetime.now(UTC), request.evidence_max_age_seconds)
+    ):
+        product.specifications["verified_delivery_region"] = request.region
+        product.shipping = detail.shipping
     if request.condition:
         condition_evidence = evidence.get("condition")
         observed = detail.specifications.get("condition")
@@ -107,14 +151,46 @@ def collect_purchase_evidence(
             status="confirmed", source="ocr", checked_at=detail.collected_at,
             reason="当前唯一 OCR 卡片的标题与回验商品详情相符",
         )
-    if evidence.get("identity", PurchaseEvidence()).status == "rejected":
+    elif (
+        not listed_id and card_relocated and product.platform == detail.platform == "jd"
+        and product.data_source == detail.data_source == "accessibility" and detail.product_id
+        and evidence.get("identity", PurchaseEvidence()).status != "rejected"
+        and evidence.get("link", PurchaseEvidence()).status == "confirmed"
+        and _same_jd_title(product, detail)
+    ):
+        evidence["identity"] = PurchaseEvidence(
+            status="confirmed", source="accessibility", checked_at=detail.collected_at,
+            reason="唯一定位的京东列表卡片与回验商品详情的完整标题一致",
+        )
+    if any(evidence.get(key, PurchaseEvidence()).status == "rejected"
+           for key in ("identity", "sku")):
         product.purchase_evidence = evidence
         return
 
     matches = [sku for sku in skus if request.sku.items() <= sku.attributes.items()]
-    selected = [sku for sku in matches if sku.selected is True]
+    selected = [
+        sku for sku in matches if sku.selected is True and (
+            request.sku_option_prefix is None
+            or sku_option_matches(sku.sku_id, request.sku_option_prefix)
+        )
+    ]
     sku = selected[0] if len(selected) == 1 else None
+    explicitly_selected = [option for option in skus if option.selected is True]
+    if sku is None and len(explicitly_selected) == 1 and any(
+        key in explicitly_selected[0].attributes and explicitly_selected[0].attributes[key] != value
+        for key, value in request.sku.items()
+    ):
+        evidence["sku"] = PurchaseEvidence(
+            status="rejected", source=detail.data_source, checked_at=detail.collected_at,
+            reason="当前选中规格与采购条件冲突",
+        )
+    elif sku is None and request.sku_option_prefix:
+        evidence["sku"] = PurchaseEvidence(
+            source=detail.data_source, checked_at=detail.collected_at,
+            reason=f"未核实当前所选项以「{request.sku_option_prefix}」开头",
+        )
     if sku is not None:
+        product.specifications["verified_sku_attributes"] = dict(sku.attributes)
         evidence["sku"] = PurchaseEvidence(
             status="confirmed", source=detail.data_source, checked_at=detail.collected_at
         )
@@ -178,8 +254,45 @@ def collect_purchase_evidence(
                 evidence["total"] = PurchaseEvidence(
                     status="confirmed", source=detail.data_source, checked_at=checked_at
                 )
+        if "total" not in evidence:
+            checks = []
+            if not sku.price_verified or sku.price is None:
+                label = prices.get("price_label") if isinstance(prices, dict) else None
+                if isinstance(label, str) and any(
+                    term in label for term in ("PLUS", "会员", "新人", "券", "加补")
+                ):
+                    checks.append(f"核实当前账号能否使用「{label}」，或读取普通售价")
+                else:
+                    checks.append("核实所选规格的实际单价")
+            if delivery is None or delivery.status != "confirmed":
+                checks.append("核实目标地区配送及运费")
+            elif detail.shipping is None:
+                checks.append("核实目标地区实际运费")
+            if package_quantity is None:
+                checks.append("核实所选规格的每件数量和单位")
+            if checks:
+                evidence["total"] = PurchaseEvidence(
+                    status="unknown", source=detail.data_source, checked_at=detail.collected_at,
+                    reason="；".join(checks),
+                )
     product.product_url = detail.product_url
+    if sku is None and isinstance(prices, dict) and prices.get("price_label") == "发起拼单":
+        evidence["total"] = PurchaseEvidence(
+            status="unknown", source=detail.data_source, checked_at=detail.collected_at,
+            reason="页面展示拼团价，需核对所选规格、是否适用拼团价及目标地区实际运费",
+        )
     product.purchase_evidence = evidence
+
+
+def _same_jd_title(product: Product, detail: ProductDetail) -> bool:
+    def normalize(value: str) -> str:
+        return "".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+    shop = product.shop_name
+    if shop and shop != "逛过的店" and detail.shop_name and shop != detail.shop_name:
+        return False
+    title = normalize(product.title)
+    return len(title) >= 14 and title == normalize(detail.title)
 
 
 def _same_ocr_listing(product: Product, detail: ProductDetail) -> bool:
@@ -230,6 +343,7 @@ def classify_purchase(
 
     for product in products:
         evidence = product.purchase_evidence
+        product.price_verified = False
         stale = [
             key
             for key in required
@@ -250,6 +364,17 @@ def classify_purchase(
             or evidence[key].checked_at is None
             or key in stale
         ]
+        if "sku" in missing:
+            product.specifications.pop("verified_sku_attributes", None)
+        if "delivery" in missing:
+            product.specifications.pop("verified_delivery_region", None)
+            product.shipping = None
+        if any(key in missing for key in ("sku", "delivery", "total")):
+            product.actual_price = None
+            product.purchase_price = None
+            product.unit_price = None
+            if "total" not in missing:
+                missing.append("total")
         if "link" not in missing:
             try:
                 url = urlsplit(product.product_url or "")
@@ -271,7 +396,13 @@ def classify_purchase(
                     rejected.append("budget")
         if rejected:
             excluded.append(
-                ExcludedItem(title=product.title, reason="purchase:" + ",".join(rejected))
+                ExcludedItem(
+                    title=product.title, reason="purchase:" + ",".join(rejected),
+                    evidence_reasons={
+                        key: evidence[key].reason for key in rejected
+                        if key in evidence and evidence[key].reason
+                    },
+                )
             )
         elif missing:
             pending.append(
@@ -282,12 +413,19 @@ def classify_purchase(
                     checks={
                         key: f"核对售后条款是否提供「{key.removeprefix('service:')}」"
                         if key.startswith("service:")
-                        else _CHECKS[key]
+                        else (
+                            evidence[key].reason
+                            if key in {"total", "identity", "sku"} and key in evidence
+                            and key not in stale
+                            and evidence[key].reason
+                            else _CHECKS[key]
+                        )
                         for key in missing
                     },
                 )
             )
         else:
+            product.price_verified = True
             verified.append(product)
     verified.sort(
         key=lambda product: (

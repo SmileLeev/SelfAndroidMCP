@@ -21,6 +21,17 @@ _ACTION_KEYWORDS = (
     "确定",
     "取消",
 )
+_GPU_BOARD_BRAND = re.compile(
+    r"^(?:[vV]+\s*)?(索泰|铭瑄|耕升|盈通|精粤|技嘉|七彩虹|华硕|微星|映众)"
+)
+
+
+def gpu_board_brand(label: str) -> str | None:
+    """Read an explicit leading vendor, without inferring a brand from the product title."""
+    if any(word in label for word in ("随机发货", "多品牌", "随机品牌")):
+        return None
+    match = _GPU_BOARD_BRAND.match(label.strip())
+    return match[1] if match else None
 
 
 class SkuParser:

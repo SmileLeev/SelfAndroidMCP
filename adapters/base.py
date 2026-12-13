@@ -95,10 +95,7 @@ class BaseShoppingAdapter:
         click_current(input_node.short_id)
         self.device.input_text(keyword, replace=True)
 
-        if self.profile.search_confirm is not None:
-            confirm = self.device.wait_for(self.profile.search_confirm, timeout=5)
-            if confirm is not None and not self.profile.search_input.matches(confirm):
-                click_current(confirm.short_id)
+        self._submit_search(keyword)
         self._sleep(0.8)
         self._dismiss_popups()
         # 抖音等平台默认落在「综合」标签，切换到商品标签才能拿到商品卡片
@@ -109,6 +106,16 @@ class BaseShoppingAdapter:
                 self._sleep(1.2)
                 self._dismiss_popups()
         return True
+
+    def _submit_search(self, keyword: str) -> None:
+        if self.profile.search_confirm is not None:
+            confirm = self.device.wait_for(self.profile.search_confirm, timeout=5)
+            if confirm is not None and not self.profile.search_input.matches(confirm):
+                tree = self.device.get_ui_tree(refresh=False)
+                self.device.click_node(confirm.short_id, page_version=tree.page_version)
+
+    def has_search_results(self, keyword: str) -> bool:
+        return False
 
     def apply_filters(self, filters: dict) -> None:
         # 平台筛选控件差异较大，默认由业务层在本地完成确定性筛选
@@ -211,10 +218,21 @@ class BaseShoppingAdapter:
     def get_purchase_skus(self) -> list[SKU]:
         return self._read_skus(strict=True)
 
+    def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+        return self.get_purchase_detail(), self.get_purchase_skus()
+
     def _read_skus(self, *, strict: bool) -> list[SKU]:
         opened = self._open_sku_panel()
         tree = self.device.get_ui_tree(refresh=True)
         self._assert_no_manual(tree)
+        try:
+            return self._parse_skus(tree, strict=strict)
+        finally:
+            if opened:
+                self.device.back()
+                self._sleep(0.8)
+
+    def _parse_skus(self, tree: UiTree, *, strict: bool) -> list[SKU]:
         price = (
             self.parser.extract_purchase_sku_price(tree)
             if strict else self.parser.extract_first_price(tree)
@@ -227,9 +245,6 @@ class BaseShoppingAdapter:
                 notes.extend(ocr_notes)
         for note in notes:
             logger.debug("%s: %s", self.platform, note)
-        if opened:
-            self.device.back()
-            self._sleep(0.8)
         return skus
 
     def _open_sku_panel(self) -> bool:
@@ -321,6 +336,7 @@ class BaseShoppingAdapter:
             return None
 
     def back_to_list(self) -> None:
+        self._assert_foreground()
         self.device.back()
         self._sleep(0.8)
 

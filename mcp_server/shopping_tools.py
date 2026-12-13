@@ -5,6 +5,7 @@ from threading import Lock
 
 from adapters import build_adapter
 from adapters.base import BaseShoppingAdapter
+from adapters.douyin import resolve_douyin_product_url
 from core.config import Config, SearchConfig
 from core.device import DeviceController
 from models.product import Product
@@ -15,6 +16,8 @@ from perception.ocr import OcrFallback, build_ocr_engine
 from perception.pipeline import PerceptionPipeline
 from services.comparator import Comparator
 from services.price_calculator import calculate_actual_price
+from services.product_parser import product_id_from_url
+from services.recommendation import classify_purchase, collect_purchase_evidence
 from services.search import SearchService
 from storage.database import Database
 from storage.repository import ProductRepository, TaskRepository
@@ -214,7 +217,59 @@ def tool_specs(
         return {"skus": [sku.model_dump(mode="json") for sku in skus]}
 
     def verify_price(arguments: dict) -> dict:
-        adapter = _adapter(str(arguments.get("platform", "")))
+        platform = str(arguments.get("platform", ""))
+        if "productUrl" in arguments:
+            url = arguments["productUrl"]
+            if not isinstance(url, str) or "productRef" in arguments:
+                raise ValueError("标准商品链接和列表商品引用只能选其一")
+            request = PurchaseRequirements.model_validate(arguments.get("purchase"))
+            if platform == "douyin":
+                resolved = resolve_douyin_product_url(url)
+                if resolved is None:
+                    raise ValueError("请提供可解析为商品详情的抖音分享短链")
+                launch_url, item_id = resolved
+            else:
+                item_id = product_id_from_url(platform, url)
+                if not item_id or not item_id.isascii() or not item_id.isdigit():
+                    raise ValueError("请提供受支持平台的标准商品链接")
+                launch_url = {
+                    "jd": f"https://item.jd.com/{item_id}.html",
+                    "taobao": f"https://item.taobao.com/item.htm?id={item_id}",
+                    "pdd": f"https://mobile.yangkeduo.com/goods.html?goods_id={item_id}",
+                }[platform]
+            adapter = _adapter(platform)
+            service = get_service()
+            package = adapter.profile.package_name
+            if service.allowed_packages and package not in service.allowed_packages:
+                raise ValueError("商品所属 App 不在白名单")
+            if adapter.device.is_screen_on() is False:
+                raise ValueError("请解锁手机后继续核价")
+            if not adapter.device.view_uri(package, launch_url):
+                raise ValueError("商品链接未能在目标 App 打开")
+            adapter._sleep(1.2)
+            adapter._assert_foreground()
+            wait_for_route = getattr(adapter, "wait_for_purchase_route", None)
+            if wait_for_route:
+                wait_for_route()
+            read_target = getattr(adapter, "read_targeted_purchase_offer", None)
+            if request.sku_option_prefix and read_target:
+                detail, skus = read_target(request.sku_option_prefix)
+            else:
+                detail, skus = adapter.read_purchase_offer()
+            product = Product(
+                platform=platform, product_id=item_id, product_url=launch_url, title=detail.title,
+            )
+            collect_purchase_evidence(product, detail, skus, request)
+            excluded = []
+            verified, report = classify_purchase([product], request, excluded)
+            return {
+                "products": [item.model_dump(mode="json") for item in verified],
+                "purchase": report.model_dump(mode="json"),
+                "excluded": [item.model_dump(mode="json") for item in excluded],
+            }
+        if "purchase" in arguments:
+            raise ValueError("使用采购条件核价时请提供标准商品链接")
+        adapter = _adapter(platform)
         adapter.open_product(arguments.get("productRef"))
         detail = adapter.get_product_detail()
         skus = adapter.get_skus()
@@ -355,14 +410,22 @@ def tool_specs(
         },
         {
             "name": "verifyPrice",
-            "description": "按指定 SKU 验证实际到手价",
+            "description": "通过商品引用核价，或用受支持的商品链接和采购条件复核",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "platform": {"type": "string"},
                     "productRef": {"type": "string"},
+                    "productUrl": {"type": "string"},
+                    "purchase": PurchaseRequirements.model_json_schema(),
                 },
-                "required": ["platform", "productRef"],
+                "required": ["platform"],
+                "oneOf": [
+                    {"required": ["productRef"], "not": {"anyOf": [
+                        {"required": ["productUrl"]}, {"required": ["purchase"]},
+                    ]}},
+                    {"required": ["productUrl", "purchase"], "not": {"required": ["productRef"]}},
+                ],
             },
             "handler": verify_price,
         },

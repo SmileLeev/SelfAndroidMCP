@@ -186,14 +186,26 @@ def _matches_any(value: str, hints: Iterable[str]) -> bool:
 
 
 def product_id_from_url(platform: str, value: str | None) -> str | None:
-    if platform != "taobao" or not value:
+    if not value:
         return None
     try:
         url = urlsplit(value)
     except ValueError:
         return None
+    if platform == "jd" and url.scheme == "https" and url.netloc in {
+        "item.jd.com", "item.m.jd.com",
+    }:
+        match = re.fullmatch(r"/(\d+)\.html|/product/([A-Za-z0-9_-]{10,80})\.html", url.path)
+        return (match[1] or match[2]) if match else None
     if (
-        url.scheme != "https"
+        platform == "pdd" and url.scheme == "https"
+        and url.netloc == "mobile.yangkeduo.com"
+        and url.path in {"/goods.html", "/goods1.html", "/goods2.html"}
+    ):
+        ids = parse_qs(url.query).get("goods_id", [])
+        return ids[0] if len(ids) == 1 and re.fullmatch(r"[0-9]{1,30}", ids[0]) else None
+    if (
+        platform != "taobao" or url.scheme != "https"
         or url.netloc not in {"item.taobao.com", "detail.tmall.com"}
         or url.path != "/item.htm"
     ):
@@ -398,6 +410,12 @@ class ProductParser:
     ) -> tuple[list[Product], list[str]]:
         """从 OCR 或视觉模型返回的文本行构造商品，只使用行内已有信息。"""
         items = [line for line in lines if line.text and line.text.strip()]
+        if self.profile.platform == "pdd":
+            # The subsidy badge is a separate OCR box immediately before the title.
+            items = [
+                line for line in items
+                if not re.fullmatch(r"百(?:亿补|[1lI丨])贴\s*", line.text.strip())
+            ]
         products: list[Product] = []
         notes: list[str] = []
         seen: set[tuple[str, float]] = set()
@@ -585,8 +603,12 @@ class ProductParser:
         for node in tree.iter_nodes():
             if node.resource_id != f"{self.profile.package_name}:id/sku_price":
                 continue
-            text = self._node_text(node)
-            if re.fullmatch(r"[¥￥]?\s*\d+(?:\.\d{1,2})?", text):
+            for value in (node.text, node.description):
+                text = value.strip()
+                if not text:
+                    continue
+                if not re.fullmatch(r"[¥￥]?\s*\d+(?:\.\d{1,2})?", text):
+                    return None
                 prices.add(float(text.lstrip("¥￥").strip()))
         return next(iter(prices)) if len(prices) == 1 else None
 
@@ -642,8 +664,7 @@ class ProductParser:
 
         def has_title_above(card: UiNode) -> bool:
             return any(
-                self._is_title(self._node_text(candidate))
-                and not self._is_shop_name(self._node_text(candidate))
+                self._is_card_title(tree, candidate)
                 and candidate.bounds.bottom <= price_node.bounds.top + 4
                 for candidate in tree.subtree(card.short_id)
             )
@@ -656,8 +677,7 @@ class ProductParser:
         fallback = chain[0] if chain else price_node
         for current in chain:
             if any(
-                self._is_title(self._node_text(candidate))
-                and not self._is_shop_name(self._node_text(candidate))
+                self._is_card_title(tree, candidate)
                 for candidate in tree.subtree(current.short_id)
             ):
                 return current
@@ -680,8 +700,7 @@ class ProductParser:
         titles = [
             node
             for node in candidates
-            if self._is_title(self._node_text(node))
-            and not self._is_shop_name(self._node_text(node))
+            if self._is_card_title(tree, node)
         ]
         if not titles:
             return None
@@ -693,6 +712,18 @@ class ProductParser:
                 return above[0]
         titles.sort(key=lambda node: (node.bounds.top, node.bounds.left))
         return titles[0]
+
+    def _is_card_title(self, tree: UiTree, node: UiNode) -> bool:
+        text = self._node_text(node)
+        if not self._is_title(text) or self._is_shop_name(text):
+            return False
+        parent = tree.get(node.parent) if node.parent else None
+        for group in (node, parent):
+            if group is not None:
+                labels = {self._node_text(tree.get(child)) for child in group.children}
+                if {"“", "”"} <= labels:
+                    return False
+        return True
 
     @staticmethod
     def _is_shop_name(text: str) -> bool:

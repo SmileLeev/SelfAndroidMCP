@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from threading import RLock
 
@@ -26,6 +27,7 @@ from services.price_calculator import calculate_actual_price, compute_unit_price
 from services.recommendation import (
     classify_purchase,
     collect_purchase_evidence,
+    missing_title_terms,
     verification_priority,
 )
 from services.task_control import TaskCancelled, TaskControl, TaskPaused
@@ -114,6 +116,15 @@ class SearchService:
         purchase = None
         if params.purchase is not None:
             products, purchase = classify_purchase(all_products, params.purchase, excluded)
+            verified_by_platform = Counter(product.platform for product in products)
+            evaluated_by_platform = Counter(product.platform for product in all_products)
+            pending_by_platform = Counter(item.product.platform for item in purchase.pending)
+            for stat in stats:
+                platform = stat.platform
+                stat.verified = verified_by_platform[platform]
+                stat.excluded += evaluated_by_platform[platform] - (
+                    stat.verified + pending_by_platform[platform]
+                )
             purchase.coverage = coverage
             result_limit = max(0, params.limit)
             products = products[:result_limit]
@@ -177,6 +188,7 @@ class SearchService:
         )
         if not context.params:
             context.params = params.model_dump(mode="json")
+        was_manual = context.status is TaskStatus.MANUAL_REQUIRED
         machine = TaskStateMachine()
         excluded: list[ExcludedItem] = []
         excluded_products: list[Product] = []
@@ -212,13 +224,19 @@ class SearchService:
             return ids
         purchase_products: list[Product] = []
         prior_purchase_products: list[Product] = []
+
+        def purchase_filter_reason(product: Product) -> str | None:
+            if params.purchase is not None and missing_title_terms(product, params.purchase):
+                return "purchase:missing_title_terms"
+            return self._local_filter_reason(product, params.filters)
+
         if coverage is not None:
             coverage.verify_attempts = context.purchase_verify_attempts
             coverage.scanned = len(prior_products)
             for product in prior_products:
                 if record_id(product) not in persisted_ids or not product.purchase_evidence:
                     self._clear_purchase_evidence(product)
-                reason = self._local_filter_reason(product, params.filters)
+                reason = purchase_filter_reason(product)
                 if reason:
                     excluded.append(ExcludedItem(title=product.title, reason=reason))
                 else:
@@ -272,7 +290,7 @@ class SearchService:
                 coverage.scanned += len(page_products)
                 candidates = []
                 for product in page_products:
-                    reason = self._local_filter_reason(product, params.filters)
+                    reason = purchase_filter_reason(product)
                     if reason:
                         excluded.append(ExcludedItem(title=product.title, reason=reason))
                     else:
@@ -313,13 +331,17 @@ class SearchService:
             self._throttle()
             if adapter.device.is_screen_on() is False:
                 raise RuntimeError("设备锁屏，任务已暂停，解锁后调用 resumeSearch 继续")
-            adapter.launch()
-            self._assert_no_manual(adapter)
+            check_results = getattr(adapter, "has_search_results", None)
+            has_current_results = was_manual and check_results and check_results(params.keyword)
+            if not has_current_results:
+                adapter.launch()
+                self._assert_no_manual(adapter)
 
             machine.transition(TaskStatus.SEARCHING)
             save(TaskStatus.SEARCHING)
             self._throttle()
-            adapter.search(params.keyword)
+            if not has_current_results:
+                adapter.search(params.keyword)
             adapter.apply_filters(params.filters)
             self._assert_no_manual(adapter)
             self._checkpoint(context.task_id)
@@ -457,6 +479,7 @@ class SearchService:
         if params.purchase is not None:
             for product in products:
                 self._clear_purchase_evidence(product)
+                product.specifications["verification_stage"] = "not_attempted"
 
         if not params.verify_sku:
             return products
@@ -471,6 +494,10 @@ class SearchService:
                 self._checkpoint(task_id)
             # 已核价、断点恢复后缺少节点引用或超出核价上限时，保留现有数据
             if product.price_verified or product.source_ref is None or attempts >= limit:
+                if params.purchase is not None:
+                    product.specifications["verification_stage"] = (
+                        "missing_card_reference" if product.source_ref is None else "verify_budget"
+                    )
                 keep.append(product)
                 continue
             attempts += 1
@@ -480,23 +507,44 @@ class SearchService:
                 on_attempt(attempts)
             try:
                 if params.purchase is not None:
+                    product.specifications["verification_stage"] = "opening_detail"
                     if not adapter.open_purchase_product(product):
+                        product.specifications["verification_stage"] = "card_not_relocated"
                         keep.append(product)
                         continue
                     try:
-                        detail = adapter.get_purchase_detail()
+                        product.specifications["verification_stage"] = "reading_detail"
+                        read_target = getattr(adapter, "read_targeted_purchase_offer", None)
+                        prefix = params.purchase.sku_option_prefix
+                        if prefix and read_target:
+                            detail, skus = read_target(prefix)
+                        else:
+                            detail, skus = adapter.read_purchase_offer()
+                        listed = product.model_copy()
                         collect_purchase_evidence(
-                            product, detail, adapter.get_purchase_skus(), params.purchase
+                            product, detail, skus, params.purchase, card_relocated=True,
                         )
+                        product.specifications["verification_stage"] = "evidence_collected"
                     except Exception as exc:
                         if classify_error(exc) is not ErrorKind.MANUAL_REQUIRED:
                             self._safe_back(adapter)
                         raise
                     self._safe_back(adapter)
+                    recheck = getattr(adapter, "recheck_purchase_identity", None)
+                    evidence = product.purchase_evidence
+                    if (
+                        recheck and detail.product_id and "identity" not in evidence
+                        and all(key in evidence and evidence[key].status == "confirmed"
+                                for key in ("link", "sku", "stock", "delivery", "total"))
+                    ):
+                        if identity := recheck(listed, detail.product_id):
+                            evidence["identity"] = identity
                     keep.append(product)
                     continue
                 price = self._verify_product(adapter, product)
             except Exception as exc:  # noqa: BLE001 - 单个商品核价失败不阻断整批
+                if params.purchase is not None:
+                    product.specifications["verification_error"] = classify_error(exc).value
                 if classify_error(exc) is ErrorKind.MANUAL_REQUIRED:
                     raise
                 logger.warning("verify failed for %s: %s", product.title, exc)
@@ -541,9 +589,18 @@ class SearchService:
     @staticmethod
     def _clear_purchase_evidence(product: Product) -> None:
         product.purchase_evidence.clear()
+        for field in (
+            "observed_sku_prices", "observed_store_terms", "observed_hardware_specs",
+            "verified_delivery_region",
+            "verified_sku_attributes",
+            "verification_stage",
+            "verification_error",
+        ):
+            product.specifications.pop(field, None)
         product.purchase_price = None
         product.price_verified = False
         product.actual_price = None
+        product.shipping = None
         product.unit_price = None
 
     def _verify_product(self, adapter: BaseShoppingAdapter, product: Product) -> PriceResult:

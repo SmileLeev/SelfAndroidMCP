@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import json
 
+import pytest
+
 from mcp_server.server import McpServer
 from mcp_server.shopping_tools import tool_specs
 from models.product import Product, ProductDetail, now_cn
@@ -10,6 +12,70 @@ from models.recommendation import PurchaseEvidence
 from models.sku import SKU
 from tests.helpers import load_fixture
 from tests.test_search_service import FakeAdapter, _service
+
+
+@pytest.mark.parametrize("url", [
+    "https://item.taobao.com.example.com/item.htm?id=123",
+    "https://item.jd.com/123.html",
+    "https://e.tb.cn/h.TestLink",
+])
+def test_verify_price_url_rejects_unsupported_links_before_device_navigation(url):
+    def unexpected():
+        pytest.fail("无效链接不能初始化服务或访问手机")
+
+    verify = next(spec["handler"] for spec in tool_specs(unexpected, unexpected)
+                  if spec["name"] == "verifyPrice")
+    with pytest.raises(ValueError, match="标准商品链接"):
+        verify({"platform": "taobao", "productUrl": url, "purchase": {}})
+
+
+def test_verify_price_douyin_rejects_non_short_link_before_network_or_device(monkeypatch):
+    from adapters import douyin
+
+    def unexpected(*args):
+        pytest.fail("不符合约束的抖音链接不能发出网络请求或访问手机")
+
+    monkeypatch.setattr(douyin, "build_opener", unexpected)
+    verify = next(spec["handler"] for spec in tool_specs(unexpected, unexpected)
+                  if spec["name"] == "verifyPrice")
+    with pytest.raises(ValueError, match="抖音分享短链"):
+        verify({
+            "platform": "douyin",
+            "productUrl": "https://v.douyin.com.example.com/redirect/",
+            "purchase": {},
+        })
+
+
+def test_verify_price_url_rejects_a_different_native_item(monkeypatch):
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    opened = []
+
+    def view_uri(package, url):
+        opened.append((package, url))
+        return True
+
+    monkeypatch.setattr(device, "view_uri", view_uri)
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (
+        ProductDetail(platform="taobao", title="错误商品", product_id="456"),
+        [],
+    ))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123&tracking=ignore",
+        "purchase": {},
+    })
+    assert opened == [("com.taobao.taobao", "https://item.taobao.com/item.htm?id=123")]
+    assert not result["products"] and not result["purchase"]["pending"]
+    assert result["excluded"][0]["reason"] == "purchase:identity"
 
 
 class PurchaseAdapter(FakeAdapter):
