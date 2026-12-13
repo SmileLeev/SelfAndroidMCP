@@ -326,7 +326,7 @@ def test_pdd_purchase_detail_distinguishes_title_from_reviews():
 
 
 @pytest.mark.parametrize(("host", "expected"), [
-    ("mobile.yangkeduo.com", "998693621158"),
+    ("mobile.yangkeduo.com", "123456789012"),
     ("outside.example", None),
 ])
 def test_pdd_share_only_accepts_the_first_same_domain_redirect(monkeypatch, host, expected):
@@ -337,7 +337,7 @@ def test_pdd_share_only_accepts_the_first_same_domain_redirect(monkeypatch, host
     class Opener:
         def open(self, url, timeout):
             assert url == "https://mobile.yangkeduo.com/goods2.html?ps=test"
-            location = f"https://{host}/goods.html?goods_id=998693621158&tracking=ignored"
+            location = f"https://{host}/goods.html?goods_id=123456789012&tracking=ignored"
             raise HTTPError(url, 307, "redirect", {"Location": location}, None)
 
     monkeypatch.setattr(pdd, "build_opener", lambda _: Opener())
@@ -493,12 +493,12 @@ def test_jd_share_strips_tracking_and_rejects_external_redirect(monkeypatch) -> 
             raise HTTPError(url, 302, "redirect", {"Location": target}, None)
 
     monkeypatch.setattr(jd, "build_opener", lambda _: Opener())
-    target = "https://item.m.jd.com/product/abc123XYZtoken.html?utm_user=example"
+    target = "https://item.m.jd.com/product/abc123XYZtoken.html?tracking=fixture"
     assert jd._canonical_jd_link("https://3.cn/abc-def") == (
         "https://item.jd.com/product/abc123XYZtoken.html"
     )
-    target = "https://item.m.jd.com/product/100212943477.html?utm_user=example"
-    assert jd._canonical_jd_link("https://3.cn/abc-def") == "https://item.jd.com/100212943477.html"
+    target = "https://item.m.jd.com/product/234567890123.html?tracking=fixture"
+    assert jd._canonical_jd_link("https://3.cn/abc-def") == "https://item.jd.com/234567890123.html"
     target = "https://outside.example/product/abc123XYZtoken.html"
     assert jd._canonical_jd_link("https://3.cn/abc-def") is None
 
@@ -1537,7 +1537,7 @@ def test_taobao_purchase_link_reopens_and_compares_product_id(
     from core.device import DeviceController
     from tests.helpers import FakeDriver, load_fixture
 
-    url = "https://e.tb.cn/h.TestLink?tk=test"
+    url = "https://e.tb.cn/h.TestLink?tracking=fixture"
     canonical = "https://item.taobao.com/item.htm?id=123"
     activity = "com.taobao.taobao/com.taobao.android.detail.alittdetail.TTDetailActivity"
     original = parse_foreground_intent(f"""
