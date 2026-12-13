@@ -3,20 +3,40 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
+from threading import RLock
 
 from adapters.base import BaseShoppingAdapter
 from core.recovery import MANUAL_KEYWORDS, ErrorKind, classify_error
 from core.state import InvalidTransition, TaskStateMachine
 from models.product import Product
-from models.result import ExcludedItem, PlatformStat, PriceResult, SearchParams, SearchResult
+from models.result import (
+    ExcludedItem,
+    PlatformStat,
+    PriceResult,
+    PurchaseCoverage,
+    SearchParams,
+    SearchResult,
+)
 from models.task import TaskContext, TaskStatus
 from services.collector import CollectionResult, Collector
 from services.comparator import Comparator
 from services.deduplicator import Deduplicator
 from services.price_calculator import calculate_actual_price, compute_unit_price
+from services.recommendation import (
+    classify_purchase,
+    collect_purchase_evidence,
+    missing_title_terms,
+    verification_priority,
+)
 from services.task_control import TaskCancelled, TaskControl, TaskPaused
-from storage.repository import ProductRepository, TaskRepository, product_storage_id
+from storage.repository import (
+    ProductRepository,
+    TaskRepository,
+    product_storage_id,
+    purchase_offer_storage_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +60,7 @@ class SearchService:
         self.repository = repository
         self.tasks = task_repository
         self.control = control or TaskControl()
+        self.task_lock = RLock()
         self._sleep = sleep
         self.page_interval = page_interval
         self.max_pages = max_pages
@@ -54,10 +75,25 @@ class SearchService:
         all_products: list[Product] = []
         excluded: list[ExcludedItem] = []
         stats: list[PlatformStat] = []
+        coverage: dict[str, PurchaseCoverage] = {}
+        deadline = None
+        if params.purchase is not None and params.purchase.timeout_seconds is not None:
+            deadline = started + params.purchase.timeout_seconds
+
+        def timed_out() -> bool:
+            return deadline is not None and time.monotonic() >= deadline
 
         for platform in params.platforms:
+            if params.purchase is not None:
+                coverage[platform] = PurchaseCoverage()
+                if timed_out():
+                    coverage[platform].stop_reason = "time_budget"
+                    stats.append(PlatformStat(platform=platform, status="skipped"))
+                    continue
             adapter = self.adapters.get(platform)
             if adapter is None:
+                if platform in coverage:
+                    coverage[platform].stop_reason = "adapter_not_registered"
                 stats.append(
                     PlatformStat(platform=platform, status="failed", error="adapter not registered")
                 )
@@ -71,19 +107,39 @@ class SearchService:
                 else None
             )
             products, platform_excluded, stat = self._search_platform(
-                adapter, params, active_resume
+                adapter, params, active_resume, coverage.get(platform), timed_out
             )
             all_products.extend(products)
             excluded.extend(platform_excluded)
             stats.append(stat)
 
-        sort_by = params.sort_by or "unit_price"
-        comparison = Comparator().compare(all_products, sort_by, excluded=excluded)
+        purchase = None
+        if params.purchase is not None:
+            products, purchase = classify_purchase(all_products, params.purchase, excluded)
+            verified_by_platform = Counter(product.platform for product in products)
+            evaluated_by_platform = Counter(product.platform for product in all_products)
+            pending_by_platform = Counter(item.product.platform for item in purchase.pending)
+            for stat in stats:
+                platform = stat.platform
+                stat.verified = verified_by_platform[platform]
+                stat.excluded += evaluated_by_platform[platform] - (
+                    stat.verified + pending_by_platform[platform]
+                )
+            purchase.coverage = coverage
+            result_limit = max(0, params.limit)
+            products = products[:result_limit]
+            purchase.choices = purchase.choices[:result_limit]
+            purchase.pending = purchase.pending[:max(0, result_limit - len(products))]
+            purchase.status = "verified" if products else "pending" if purchase.pending else "empty"
+        else:
+            sort_by = params.sort_by or "unit_price"
+            products = Comparator().compare(all_products, sort_by, excluded=excluded).products
 
         return SearchResult(
             keyword=params.keyword,
             platforms=params.platforms,
-            products=comparison.products,
+            products=products,
+            purchase=purchase,
             excluded=excluded,
             stats=stats,
             duration_ms=int((time.monotonic() - started) * 1000),
@@ -121,6 +177,8 @@ class SearchService:
         adapter: BaseShoppingAdapter,
         params: SearchParams,
         resume_context: TaskContext | None = None,
+        coverage: PurchaseCoverage | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> tuple[list[Product], list[ExcludedItem], PlatformStat]:
         context = resume_context or TaskContext(
             platform=adapter.platform,
@@ -130,6 +188,7 @@ class SearchService:
         )
         if not context.params:
             context.params = params.model_dump(mode="json")
+        was_manual = context.status is TaskStatus.MANUAL_REQUIRED
         machine = TaskStateMachine()
         excluded: list[ExcludedItem] = []
         excluded_products: list[Product] = []
@@ -146,22 +205,116 @@ class SearchService:
                 context.page,
                 len(prior_products),
             )
-        persisted_ids: set[str] = set(context.collected_ids)
+        purchase_prefix = f"purchase:{context.task_id}:"
+        persisted_ids = {
+            key for key in context.collected_ids
+            if coverage is None or key.startswith(purchase_prefix)
+        }
+
+        def record_id(product: Product) -> str:
+            if coverage is not None:
+                return purchase_offer_storage_id(context.task_id, product)
+            return product_storage_id(product)
+
+        def persist(products: list[Product]) -> list[str]:
+            ids = [record_id(product) for product in products]
+            if self.repository is not None:
+                for product, key in zip(products, ids, strict=True):
+                    self.repository.upsert(product, record_id=key)
+            return ids
+        purchase_products: list[Product] = []
+        prior_purchase_products: list[Product] = []
+
+        def purchase_filter_reason(product: Product) -> str | None:
+            if params.purchase is not None and missing_title_terms(product, params.purchase):
+                return "purchase:missing_title_terms"
+            return self._local_filter_reason(product, params.filters)
+
+        if coverage is not None:
+            coverage.verify_attempts = context.purchase_verify_attempts
+            coverage.scanned = len(prior_products)
+            for product in prior_products:
+                if record_id(product) not in persisted_ids or not product.purchase_evidence:
+                    self._clear_purchase_evidence(product)
+                reason = purchase_filter_reason(product)
+                if reason:
+                    excluded.append(ExcludedItem(title=product.title, reason=reason))
+                else:
+                    prior_purchase_products.append(product)
+
+        def save_purchase_attempt(attempts: int) -> None:
+            context.purchase_verify_attempts = attempts
+            context.purchase_page_verify_attempts += 1
+            save(TaskStatus.COLLECTING)
 
         def save(status: TaskStatus, error: str | None = None) -> None:
-            context.update_status(status, error=error)
-            if self.tasks is not None:
-                self.tasks.save(context)
+            with self.task_lock:
+                if status in {
+                    TaskStatus.LAUNCHING, TaskStatus.SEARCHING, TaskStatus.COLLECTING,
+                    TaskStatus.VERIFYING, TaskStatus.COMPLETED,
+                }:
+                    self._checkpoint(context.task_id)
+                context.update_status(status, error=error)
+                if self.tasks is not None:
+                    self.tasks.save(context)
+
+        def finish_requested() -> tuple[list[Product], list[ExcludedItem], PlatformStat] | None:
+            task_id = context.task_id
+            if self.control.is_cancelled(task_id):
+                target, message = TaskStatus.CANCELLED, str(TaskCancelled(task_id))
+            elif self.control.is_paused(task_id):
+                target, message = TaskStatus.PAUSED, str(TaskPaused(task_id))
+            else:
+                return None
+            result = self._finish_interrupted(
+                machine, context, save, stat, excluded, target, message
+            )
+            if coverage is not None:
+                coverage.stop_reason = target.value
+                if target is TaskStatus.PAUSED:
+                    return prior_purchase_products + purchase_products, excluded, stat
+            return result
 
         def on_page(page_number: int, page_products: list[Product]) -> None:
+            if page_number != context.page:
+                context.purchase_page_verify_attempts = 0
             context.page = page_number
             if self.repository is not None and page_products:
-                self.repository.upsert_many(page_products)
-                page_ids = [product_storage_id(product) for product in page_products]
+                page_ids = persist(page_products)
                 context.collected_ids.extend(page_ids)
                 persisted_ids.update(page_ids)
             save(TaskStatus.COLLECTING)
             self._checkpoint(context.task_id)
+            if coverage is not None and params.purchase is not None:
+                stat.pages += 1
+                coverage.scanned += len(page_products)
+                candidates = []
+                for product in page_products:
+                    reason = purchase_filter_reason(product)
+                    if reason:
+                        excluded.append(ExcludedItem(title=product.title, reason=reason))
+                    else:
+                        candidates.append(product)
+                purchase_products.extend(candidates)
+                ordered = sorted(
+                    candidates, key=lambda product: verification_priority(product, params.purchase)
+                )
+                page_cap = params.purchase.verify_per_page
+                verify_params = params
+                if page_cap is not None:
+                    remaining_on_page = max(0, page_cap - context.purchase_page_verify_attempts)
+                    verify_params = params.model_copy(update={
+                        "verify_limit": min(
+                            params.verify_limit, coverage.verify_attempts + remaining_on_page
+                        ),
+                    })
+                try:
+                    self._verify(
+                        adapter, ordered, verify_params, excluded, excluded_products,
+                        context.task_id, coverage, should_stop, save_purchase_attempt,
+                    )
+                finally:
+                    persist(candidates)
 
         try:
             self._checkpoint(context.task_id)
@@ -178,20 +331,26 @@ class SearchService:
             self._throttle()
             if adapter.device.is_screen_on() is False:
                 raise RuntimeError("设备锁屏，任务已暂停，解锁后调用 resumeSearch 继续")
-            adapter.launch()
-            self._assert_no_manual(adapter)
+            check_results = getattr(adapter, "has_search_results", None)
+            has_current_results = was_manual and check_results and check_results(params.keyword)
+            if not has_current_results:
+                adapter.launch()
+                self._assert_no_manual(adapter)
 
             machine.transition(TaskStatus.SEARCHING)
             save(TaskStatus.SEARCHING)
             self._throttle()
-            adapter.search(params.keyword)
+            if not has_current_results:
+                adapter.search(params.keyword)
             adapter.apply_filters(params.filters)
             self._assert_no_manual(adapter)
             self._checkpoint(context.task_id)
 
             machine.transition(TaskStatus.COLLECTING)
             save(TaskStatus.COLLECTING)
-            deduplicator = Deduplicator(enabled=params.deduplicate)
+            deduplicator = Deduplicator(
+                enabled=params.deduplicate, exact_offers=params.purchase is not None
+            )
             for product in prior_products:
                 deduplicator.add(product)
             collector = Collector(
@@ -200,19 +359,26 @@ class SearchService:
                 sleep=self._sleep,
                 page_interval=self.page_interval,
             )
-            remaining = max(0, params.limit - len(prior_products))
+            page_limit = self.max_pages
+            scan_limit = params.limit
+            if params.purchase is not None:
+                scan_limit = params.purchase.scan_limit
+                if params.purchase.max_pages is not None:
+                    page_limit = min(page_limit, params.purchase.max_pages)
+            remaining = max(0, scan_limit - len(prior_products))
             if remaining > 0:
                 collection = collector.collect(
                     limit=remaining,
-                    max_pages=self.max_pages,
+                    max_pages=page_limit,
                     start_page=max(1, context.page),
                     on_page=on_page,
+                    should_stop=should_stop if coverage is not None else None,
                 )
             else:
                 collection = CollectionResult(stop_reason="limit")
 
             products: list[Product] = list(prior_products)
-            for product in collection.products:
+            for product in collection.products if coverage is None else []:
                 reason = self._local_filter_reason(product, params.filters)
                 if reason:
                     excluded_products.append(product)
@@ -226,42 +392,48 @@ class SearchService:
 
             machine.transition(TaskStatus.VERIFYING)
             save(TaskStatus.VERIFYING)
-            products = self._verify(
-                adapter, products, params, excluded, excluded_products, context.task_id
-            )
+            if coverage is None:
+                products = self._verify(
+                    adapter, products, params, excluded, excluded_products, context.task_id
+                )
+            else:
+                coverage.stop_reason = collection.stop_reason
+                products = prior_purchase_products + purchase_products
             stat.verified = sum(1 for product in products if product.price_verified)
 
-            if self.repository is not None:
-                final_ids = {product_storage_id(product) for product in products}
-                stale_ids = [record_id for record_id in persisted_ids if record_id not in final_ids]
-                if stale_ids:
-                    self.repository.delete_many(stale_ids)
-                self.repository.upsert_many(products)
+            with self.task_lock:
+                self._checkpoint(context.task_id)
+                final_ids = persist(products)
+                if self.repository is not None:
+                    stale_ids = persisted_ids.difference(final_ids)
+                    if stale_ids:
+                        self.repository.delete_many(list(stale_ids))
 
-            context.collected_ids = [product_storage_id(product) for product in products]
-            machine.transition(TaskStatus.COMPLETED)
-            stat.status = "completed"
-            stat.collected = len(products)
-            stat.excluded = len(excluded)
-            stat.pages = collection.pages_scanned
-            stat.duplicates = collection.duplicates
-            stat.perception = self._perception_counts(products)
-            save(TaskStatus.COMPLETED)
-            self.control.clear(context.task_id)
+                context.collected_ids = list(dict.fromkeys(final_ids))
+                machine.transition(TaskStatus.COMPLETED)
+                stat.status = "completed"
+                stat.collected = len(products)
+                stat.excluded = len(excluded)
+                stat.pages = collection.pages_scanned
+                stat.duplicates = collection.duplicates
+                stat.perception = self._perception_counts(products)
+                save(TaskStatus.COMPLETED)
+                self.control.clear(context.task_id)
             return products, excluded, stat
 
-        except TaskPaused as exc:
-            return self._finish_interrupted(
-                machine, context, save, stat, excluded, TaskStatus.PAUSED, str(exc)
-            )
-        except TaskCancelled as exc:
-            return self._finish_interrupted(
-                machine, context, save, stat, excluded, TaskStatus.CANCELLED, str(exc)
-            )
+        except (TaskPaused, TaskCancelled):
+            with self.task_lock:
+                interrupted = finish_requested()
+                if interrupted is not None:
+                    return interrupted
+                raise
         except Exception as exc:  # noqa: BLE001 - 平台失败需记录并继续其他平台
             kind = classify_error(exc)
             logger.warning("%s search failed (%s): %s", adapter.platform, kind.value, exc)
-            self.control.clear(context.task_id)
+            with self.task_lock:
+                interrupted = finish_requested()
+                if interrupted is not None:
+                    return interrupted
             self._enter_recovery(machine, adapter, kind)
             message = str(exc)
             if kind is ErrorKind.MANUAL_REQUIRED:
@@ -280,7 +452,16 @@ class SearchService:
                     title=f"{adapter.platform} 检索失败", reason=f"{kind.value}: {message}"
                 )
             )
-            save(machine.status, error=message)
+            with self.task_lock:
+                interrupted = finish_requested()
+                if interrupted is not None:
+                    return interrupted
+                save(machine.status, error=message)
+            if coverage is not None:
+                coverage.stop_reason = stat.status
+                available = prior_purchase_products + purchase_products
+                stat.collected = len(available)
+                return available, excluded, stat
             return [], excluded, stat
 
     def _verify(
@@ -291,27 +472,85 @@ class SearchService:
         excluded: list[ExcludedItem],
         excluded_products: list[Product],
         task_id: str | None = None,
+        coverage: PurchaseCoverage | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        on_attempt: Callable[[int], None] | None = None,
     ) -> list[Product]:
+        if params.purchase is not None:
+            for product in products:
+                self._clear_purchase_evidence(product)
+                product.specifications["verification_stage"] = "not_attempted"
+
         if not params.verify_sku:
             return products
 
         keep: list[Product] = []
-        attempts = 0
+        attempts = coverage.verify_attempts if coverage is not None else 0
         limit = max(0, params.verify_limit)
         for product in products:
+            if should_stop and should_stop():
+                break
             if task_id is not None:
                 self._checkpoint(task_id)
             # 已核价、断点恢复后缺少节点引用或超出核价上限时，保留现有数据
             if product.price_verified or product.source_ref is None or attempts >= limit:
+                if params.purchase is not None:
+                    product.specifications["verification_stage"] = (
+                        "missing_card_reference" if product.source_ref is None else "verify_budget"
+                    )
                 keep.append(product)
                 continue
             attempts += 1
+            if coverage is not None:
+                coverage.verify_attempts = attempts
+            if on_attempt is not None:
+                on_attempt(attempts)
             try:
+                if params.purchase is not None:
+                    product.specifications["verification_stage"] = "opening_detail"
+                    if not adapter.open_purchase_product(product):
+                        product.specifications["verification_stage"] = "card_not_relocated"
+                        keep.append(product)
+                        continue
+                    try:
+                        product.specifications["verification_stage"] = "reading_detail"
+                        read_target = getattr(adapter, "read_targeted_purchase_offer", None)
+                        prefix = params.purchase.sku_option_prefix
+                        if prefix and read_target:
+                            detail, skus = read_target(prefix)
+                        else:
+                            detail, skus = adapter.read_purchase_offer()
+                        listed = product.model_copy()
+                        collect_purchase_evidence(
+                            product, detail, skus, params.purchase, card_relocated=True,
+                        )
+                        product.specifications["verification_stage"] = "evidence_collected"
+                    except Exception as exc:
+                        if classify_error(exc) is not ErrorKind.MANUAL_REQUIRED:
+                            self._safe_back(adapter)
+                        raise
+                    self._safe_back(adapter)
+                    recheck = getattr(adapter, "recheck_purchase_identity", None)
+                    evidence = product.purchase_evidence
+                    if (
+                        recheck and detail.product_id and "identity" not in evidence
+                        and all(key in evidence and evidence[key].status == "confirmed"
+                                for key in ("link", "sku", "stock", "delivery", "total"))
+                    ):
+                        if identity := recheck(listed, detail.product_id):
+                            evidence["identity"] = identity
+                    keep.append(product)
+                    continue
                 price = self._verify_product(adapter, product)
             except Exception as exc:  # noqa: BLE001 - 单个商品核价失败不阻断整批
+                if params.purchase is not None:
+                    product.specifications["verification_error"] = classify_error(exc).value
                 if classify_error(exc) is ErrorKind.MANUAL_REQUIRED:
                     raise
                 logger.warning("verify failed for %s: %s", product.title, exc)
+                if params.purchase is not None:
+                    keep.append(product)
+                    continue
                 excluded_products.append(product)
                 excluded.append(
                     ExcludedItem(
@@ -346,6 +585,23 @@ class SearchService:
             keep.append(product)
 
         return keep
+
+    @staticmethod
+    def _clear_purchase_evidence(product: Product) -> None:
+        product.purchase_evidence.clear()
+        for field in (
+            "observed_sku_prices", "observed_store_terms", "observed_hardware_specs",
+            "verified_delivery_region",
+            "verified_sku_attributes",
+            "verification_stage",
+            "verification_error",
+        ):
+            product.specifications.pop(field, None)
+        product.purchase_price = None
+        product.price_verified = False
+        product.actual_price = None
+        product.shipping = None
+        product.unit_price = None
 
     def _verify_product(self, adapter: BaseShoppingAdapter, product: Product) -> PriceResult:
         if product.source_ref:

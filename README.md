@@ -450,9 +450,12 @@ interface ShoppingTools {
   ): SKU[];
 
   verifyPrice(
-    productRef: string,
-    skuRef: string
+    params: { platform: string; productRef: string }
   ): PriceResult;
+
+  verifyPrice(
+    params: { platform: string; productUrl: string; purchase: PurchaseRequirements }
+  ): { products: Product[]; purchase: PurchaseResult; excluded: ExcludedItem[] };
 
   compareProducts(
     params: CompareParams
@@ -901,20 +904,20 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 
 ### **16.1 当前开发进度**
 
-> 更新时间：2026-12-09
+> 更新时间：2026-12-11
 
 | 阶段 | 交付内容 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | 第一阶段：可行性验证 | ADB / Mobile MCP / uiautomator2 真机验证 | 已完成首轮设备验证 | USB ADB 已连接 Android 13 真机。测试机重启后通过 uiautomator2 完成自动点击、中文输入和搜索提交。第三方 Mobile MCP 独立链路待测 |
 | 第二阶段：基础自动化 | 统一设备操作层、控件树裁剪、增量 Diff、状态机、异常恢复、OCR | 部分通过真机 | 双驱动已实测读取控件树。uiautomator2 的列表滑动、前台恢复和旧节点拦截均已验证。macOS 端已接入系统 Vision OCR 并用于淘宝、拼多多、闲鱼列表与淘宝详情；锁屏拦截、解锁续采和 `adb reconnect` 后恢复已按 §14.1 记录样本与耗时。验证码转人工闭环已实现：任务进入 `manual_required` 后可由 `resumeSearch` 续采，并有单测覆盖，真机验收待补 |
 | 第三阶段：电商平台适配 | 淘宝、京东、拼多多、闲鱼、抖音商城、1688 | 淘宝链路已打通 | 淘宝搜索、OCR 列表采集、详情、SKU 核价和分享链接已实测通过；京东搜索与列表（标题、店铺、销量）已校准；拼多多 OCR 配对与抖音商品列表本轮修复；闲鱼支持人工搜索后 `resumeSearch` 续采；1688 需已安装 App 的测试环境 |
-| 第四阶段：Agent 集成 | Shopping MCP Server、设备/业务工具、Codex Skill | 淘宝全链路已验证 | stdio MCP 握手、设备启动和淘宝搜索已实测。22 个工具（11 设备 + 10 业务 + 1 `getTokenStats`）已注册，淘宝采集、详情核价与分享链接链路通过；断点续采已完成锁屏与 `adb reconnect` 真机验收，暂停/取消/进度查询已由假设备集成测试覆盖，命令级真机验证待补 |
+| 第四阶段：Agent 集成 | Shopping MCP Server、设备/业务工具、Codex Skill | 淘宝任务控制已实测 | stdio MCP 握手、设备启动和淘宝搜索已实测。23 个工具（11 设备 + 11 业务 + 1 `getTokenStats`）已注册。RTX 3060 12GB 真机已验证运行中任务发现、暂停、进度、续采、取消、部分结果及淘宝链接回验；严格采购推荐仍缺目标 SKU、库存及地区运费证据。详见[真机验收记录](docs/recommendation-quality-plan.md#rtx-3060-12gb-真机验收) |
 | 第五阶段：性能与稳定性优化 | 增量同步、批量执行、缓存、Token 统计、回归测试 | 已有单机样本 | 控件树读取耗时见 §14.2。已具备增量 Diff、SQLite 缓存、批量执行、本地 Token 估算与 `getTokenStats` 会话统计，检索结果按 `stats[].perception` 汇总各级感知命中数；连续操作成功率、批量性能及 Token 对照实验待采样 |
 
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 113 passed（含 OpenCV 模板测试）
+python3 -m pytest      # 156 passed（含 OpenCV 模板测试）
 python3 -m ruff check .  # All checks passed
 ```
 
@@ -929,7 +932,7 @@ python3 -m ruff check .  # All checks passed
 | 1688 平台适配 | 需先安装 App 并完成搜索框与列表控件校准，再按 §14.2 补测 |
 | 跨平台详情与 SKU | 京东、拼多多、抖音、闲鱼的详情标题、SKU 选项、实际价格与分享链接尚未逐项实测 |
 | 淘宝列表价格复核 | 有 1 条控件树卡片价格（13.41）与当前屏幕展示不一致，需复核卡片归属后再更新准确率 |
-| 任务控制真机验证 | 在运行中的采集任务上调用 `pauseTask` / `cancelTask`，确认在页边界停止且进度可查询，暂停后 `resumeSearch` 能续采 |
+| 采购任务多页续采 | RTX 3060 12GB 已验证第 1 页暂停、重启 App 后续采以及取消后不可续采，后续在第 2 页及之后暂停并检查累计核价预算、报价归属和去重 |
 | 验证码转人工真机验收 | 在淘宝或京东触发验证码，确认任务进入 `manual_required`、进度提示可操作，人工完成验证后 `resumeSearch` 从当前页续采且不重复商品 |
 | 视觉模型对照实验 | 当前全部走控件树/本地 OCR，Token 为 0；需在注入 L4 视觉模型后按 §14.1 统计调用占比与降幅，并对比 `stats[].perception` 各级命中数与 `getTokenStats` 估算值 |
 
@@ -953,7 +956,27 @@ python3 -m ruff check .  # All checks passed
 - 用相同的平台、扫描页数、核价次数和时间预算比较现有流程与改进流程。报告前 3 项至少一件有效的任务比例、推荐误入率、已核实价格准确率、最低已知可买价命中率、空结果率及 P95 耗时，同时记录平台失败数和每项指标的样本分母。最低价以人工复核样本及实际扫描范围为准。
 - 先记录基线，再根据样本规模确定量化目标。首轮合入条件为关键反例无误推荐，前 3 项有效命中率和最低已知可买价命中率至少有一项改善且另一项不下降，并保留暂停、续采、取消和部分结果回归。用固定夹具验证规则，用已授权真机验证库存、运费、优惠和链接时效。
 
+可选采购模式通过 `searchProducts.purchase` 启用。例如 `{"sku":{"规格":"A4"},"region":"测试地区","max_total":80}`。模式启用后，`products` 只列证据齐全的候选，`purchase.pending` 列出需复核的商品和缺失字段。当前平台适配器尚未普遍提供配送及链接有效性证据，实际搜索可能只有待确认项。省略 `purchase` 继续使用原检索行为。
+
+采购模式下，`purchase.scan_limit` 限制每个平台去重后读取的候选数，`purchase.max_pages` 限制每个平台的扫描页数，`verify_limit` 限制每个平台的核价尝试次数，`limit` 限制合计返回的推荐和待确认条数。可用 `purchase.timeout_seconds` 设置本次搜索的时间预算，在设备调用边界检查，到期保留已采集的候选。已发起的设备调用仍遵循各自的超时。各平台的停止原因和计数见 `purchase.coverage`。续采沿用该平台任务已用的核价次数，时间预算对每次调用单独计算。可设置 `purchase.verify_per_page` 为后续页面预留核价额度。列表规格和标题只用于安排核价顺序，合格资格仍以详情证据为准。
+
+采购模式的证据默认有效 900 秒，可通过 `purchase.evidence_max_age_seconds` 调整。缺少核验时间的证据需要复核，过期字段见 `purchase.pending[].stale`。
+
+报价的 `purchase_price` 记录基础总价、运费、购买数量和实际采用的优惠。资格未确认或证据过期的更低价格列在 `conditional_totals`，需要核实适用条件后再用于推荐。
+
+京东详情中观察到的会员价、新人价、参考价和换新估价保留在 `specifications.observed_sku_prices`。核实普通商品价格后，工具会采用目标地区配送行明确显示的无条件免邮或运费金额计算总价。配送状态已确认但运费缺失时，待核验项会指出仍需查看运费。
+
+在 `purchase.choices` 中可查看最低已核实价和备选，`rank` 对应 `products` 的顺序。总价相同的报价可用 `purchase.preferred_service_tags` 指定售后偏好。只有有时效内证据的偏好参与排序。待确认商品的复核动作见 `purchase.pending[].checks`。
+
+提供 `purchase.quantity` 和 `purchase.unit` 后，系统会根据明确的包装量向上取整，并按实际购入数量计算单位价。质量和容量在同类单位间换算；缺少包装量或单位不兼容的商品需复核。
+
 详细的任务依赖、实施顺序与验收步骤见 [商品推荐质量实施与验收计划](docs/recommendation-quality-plan.md)。
+
+采购请求可设置 `purchase.required_title_terms`，在详情核价前要求列表标题包含所有指定词。匹配统一全半角和大小写，忽略空格与连字符。例如 `RTX 3060` 可匹配 `RTX3060`。这项初筛可能漏掉标题被截断的商品。目标型号、显存和可购资格仍以选中 SKU 及详情证据为准。
+
+同一商品存在多款规格时，可用 `purchase.sku_option_prefix` 要求已选项文案以指定文字开头。例如 `多品牌RTX3060 12G随机发货`。淘宝只在规格面板中唯一匹配该行时尝试选中，并再次读取选中状态。该条件与 `purchase.sku` 同时核对。其他平台按实际读取的已选项检查此条件。
+
+已有淘宝、京东或拼多多标准商品链接，或可解析为商品详情的抖音分享短链时，可以调用 `verifyPrice`。传入 `platform`、`productUrl` 和 `purchase`，复核当前规格、库存、配送及总价。结果返回 `products`、`purchase` 和 `excluded`。使用 `productRef` 的旧调用仍返回原核价格式。
 
 ## **17. 技术决策记录（ADR）**
 

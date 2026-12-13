@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from core.device import DeviceController, DeviceError
 from core.recovery import MANUAL_KEYWORDS
+from core.safety import find_forbidden_action
 from core.selector import Selector
 from core.ui_tree import UiTree
 from models.product import Product, ProductDetail
@@ -15,7 +16,7 @@ from models.result import PriceResult
 from models.sku import SKU
 from perception.pipeline import PerceptionLevel, PerceptionPipeline
 from services.price_calculator import calculate_actual_price
-from services.product_parser import PlatformProfile, ProductParser
+from services.product_parser import PlatformProfile, ProductParser, product_id_from_url
 from services.sku_parser import SkuParser
 
 logger = logging.getLogger(__name__)
@@ -47,10 +48,17 @@ class BaseShoppingAdapter:
     def launch(self) -> bool:
         self.device.launch_app(self.profile.package_name)
         self._sleep(1.0)
+        self._assert_foreground()
         self._dismiss_popups()
         return True
 
+    def _assert_foreground(self) -> None:
+        current = self.device.current_package()
+        if current is not None and current != self.profile.package_name:
+            raise DeviceError(f"{self.platform}: 目标 App 未在前台，当前包名为 {current}")
+
     def search(self, keyword: str) -> bool:
+        self._assert_foreground()
         def click_current(node_id: str) -> None:
             tree = self.device.get_ui_tree(refresh=False)
             self.device.click_node(node_id, page_version=tree.page_version)
@@ -87,10 +95,7 @@ class BaseShoppingAdapter:
         click_current(input_node.short_id)
         self.device.input_text(keyword, replace=True)
 
-        if self.profile.search_confirm is not None:
-            confirm = self.device.wait_for(self.profile.search_confirm, timeout=5)
-            if confirm is not None and not self.profile.search_input.matches(confirm):
-                click_current(confirm.short_id)
+        self._submit_search(keyword)
         self._sleep(0.8)
         self._dismiss_popups()
         # 抖音等平台默认落在「综合」标签，切换到商品标签才能拿到商品卡片
@@ -102,12 +107,23 @@ class BaseShoppingAdapter:
                 self._dismiss_popups()
         return True
 
+    def _submit_search(self, keyword: str) -> None:
+        if self.profile.search_confirm is not None:
+            confirm = self.device.wait_for(self.profile.search_confirm, timeout=5)
+            if confirm is not None and not self.profile.search_input.matches(confirm):
+                tree = self.device.get_ui_tree(refresh=False)
+                self.device.click_node(confirm.short_id, page_version=tree.page_version)
+
+    def has_search_results(self, keyword: str) -> bool:
+        return False
+
     def apply_filters(self, filters: dict) -> None:
         # 平台筛选控件差异较大，默认由业务层在本地完成确定性筛选
         logger.debug("%s: filters applied locally: %s", self.platform, filters)
 
     # ---------- 商品读取 ----------
     def get_product_list(self) -> list[Product]:
+        self._assert_foreground()
         if self.perception is not None:
             result = self.perception.collect_products()
             if result.manual_required and not result.products:
@@ -137,27 +153,98 @@ class BaseShoppingAdapter:
         self._sleep(0.8)
         return True
 
+    def open_purchase_product(self, product: Product) -> bool:
+        """从当前屏幕重新定位报价，只点击唯一匹配的卡片。"""
+        tree = self.device.get_ui_tree(refresh=True)
+        self._assert_no_manual(tree)
+        if product.data_source == "ocr" and self.perception is not None:
+            if self.device.current_package() != self.profile.package_name:
+                return False
+            visible = self.perception.locate_ocr_products(self.device.screenshot())
+        else:
+            visible, _ = self.parser.parse_list(tree)
+        expected = product.product_id or product_id_from_url(self.platform, product.product_url)
+        matches = []
+        for candidate in visible:
+            observed = candidate.product_id or product_id_from_url(
+                self.platform, candidate.product_url
+            )
+            if expected:
+                same = expected == observed
+            else:
+                same = (candidate.title, candidate.shop_name, candidate.display_price) == (
+                    product.title, product.shop_name, product.display_price
+                )
+            if same:
+                matches.append(candidate)
+        if len(matches) != 1:
+            return False
+        ref = matches[0].source_ref
+        if ref is None:
+            return False
+        if ref.startswith("ocr:"):
+            point = re.fullmatch(r"ocr:(\d+),(\d+)", ref)
+            size = self.device.screen_size
+            if point is None or size is None or find_forbidden_action(matches[0].title):
+                return False
+            x, y = map(int, point.groups())
+            if not (0 < x < size[0] and 0 < y < size[1]):
+                return False
+            if any(
+                n.bounds.left <= x < n.bounds.right and n.bounds.top <= y < n.bounds.bottom
+                and find_forbidden_action(f"{n.text} {n.description}")
+                for n in tree.iter_nodes()
+            ):
+                return False
+            self.device.click_point(x, y)
+        else:
+            self.device.click_node(ref, page_version=tree.page_version)
+        self._sleep(0.8)
+        return True
+
     def get_product_detail(self) -> ProductDetail:
         tree = self.device.get_ui_tree(refresh=True)
         self._assert_no_manual(tree)
         return self.parser.parse_detail(tree)
 
+    def get_purchase_detail(self) -> ProductDetail:
+        tree = self.device.get_ui_tree(refresh=True)
+        self._assert_no_manual(tree)
+        return self.parser.parse_purchase_detail(tree)
+
     def get_skus(self) -> list[SKU]:
+        return self._read_skus(strict=False)
+
+    def get_purchase_skus(self) -> list[SKU]:
+        return self._read_skus(strict=True)
+
+    def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+        return self.get_purchase_detail(), self.get_purchase_skus()
+
+    def _read_skus(self, *, strict: bool) -> list[SKU]:
         opened = self._open_sku_panel()
         tree = self.device.get_ui_tree(refresh=True)
         self._assert_no_manual(tree)
-        price = self.parser.extract_first_price(tree)
-        skus, notes = self.sku_parser.parse(tree, price=price)
-        if not skus and self.perception is not None:
+        try:
+            return self._parse_skus(tree, strict=strict)
+        finally:
+            if opened:
+                self.device.back()
+                self._sleep(0.8)
+
+    def _parse_skus(self, tree: UiTree, *, strict: bool) -> list[SKU]:
+        price = (
+            self.parser.extract_purchase_sku_price(tree)
+            if strict else self.parser.extract_first_price(tree)
+        )
+        skus, notes = self.sku_parser.parse(tree, price=price, strict=strict)
+        if not strict and not skus and self.perception is not None:
             lines, error = self.perception.ocr.extract(self.device.screenshot())
             if error is None:
                 skus, ocr_notes = self.sku_parser.parse_text_lines(lines, price=price)
                 notes.extend(ocr_notes)
         for note in notes:
             logger.debug("%s: %s", self.platform, note)
-        if opened:
-            self.device.back()
-            self._sleep(0.8)
         return skus
 
     def _open_sku_panel(self) -> bool:
@@ -249,6 +336,7 @@ class BaseShoppingAdapter:
             return None
 
     def back_to_list(self) -> None:
+        self._assert_foreground()
         self.device.back()
         self._sleep(0.8)
 

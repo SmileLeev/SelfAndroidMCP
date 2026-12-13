@@ -41,6 +41,7 @@ class Collector:
         max_pages: int = 10,
         start_page: int = 1,
         on_page: Callable[[int, list[Product]], None] | None = None,
+        should_stop: Callable[[], bool] | None = None,
     ) -> CollectionResult:
         products: list[Product] = []
         duplicates = 0
@@ -51,17 +52,22 @@ class Collector:
 
         if page > 1:
             for _ in range(page - 1):
+                if should_stop is not None and should_stop():
+                    return CollectionResult(stop_reason="time_budget")
                 if not self.adapter.scroll_next():
                     return CollectionResult(stop_reason="no_more")
                 self._sleep(self.page_interval)
 
         while page <= max_pages and len(products) < limit:
-            page_products = self._read_page()
+            if should_stop is not None and should_stop():
+                stop_reason = "time_budget"
+                break
+            page_products = self._read_page(should_stop)
             pages += 1
             last_page = page
 
             if not page_products:
-                stop_reason = "empty"
+                stop_reason = "time_budget" if should_stop and should_stop() else "empty"
                 break
 
             added: list[Product] = []
@@ -81,6 +87,9 @@ class Collector:
             if len(products) >= limit:
                 stop_reason = "limit"
                 break
+            if should_stop is not None and should_stop():
+                stop_reason = "time_budget"
+                break
             if page >= max_pages:
                 stop_reason = "max_pages"
                 break
@@ -98,9 +107,11 @@ class Collector:
             last_page=last_page,
         )
 
-    def _read_page(self) -> list[Product]:
+    def _read_page(self, should_stop: Callable[[], bool] | None = None) -> list[Product]:
         """页面可能仍在加载，空结果有限次重试后再判定为无数据。"""
         for attempt in range(self.empty_retries + 1):
+            if should_stop is not None and should_stop():
+                break
             products = self.adapter.get_product_list()
             if products or attempt >= self.empty_retries:
                 return products

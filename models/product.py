@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer
 
-DataSource = Literal["accessibility", "ocr", "template", "vision", "manual", "dom", "api"]
+from models.recommendation import DataSource, PurchaseEvidence, PurchasePriceBreakdown
 
 
 def now_cn() -> datetime:
@@ -31,6 +31,8 @@ class Product(BaseModel):
     unit_price: float | None = None
     product_url: str | None = None
     price_verified: bool = False
+    purchase_evidence: dict[str, PurchaseEvidence] = Field(default_factory=dict)
+    purchase_price: PurchasePriceBreakdown | None = None
     data_source: DataSource = "accessibility"
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     collected_at: datetime = Field(default_factory=now_cn)
@@ -43,6 +45,15 @@ class Product(BaseModel):
         if value is not None and value < 0:
             raise ValueError("price must be non-negative")
         return value
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if not self.purchase_evidence:
+            data.pop("purchase_evidence", None)
+        if self.purchase_price is None:
+            data.pop("purchase_price", None)
+        return data
 
     def to_public_dict(self) -> dict[str, Any]:
         return self.model_dump(mode="json")

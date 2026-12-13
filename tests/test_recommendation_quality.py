@@ -1,0 +1,1607 @@
+from __future__ import annotations
+
+import json
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from models.product import Product, now_cn
+from models.recommendation import PurchaseEvidence, PurchaseRequirements
+from services.price_calculator import calculate_actual_price, calculate_purchase_total
+
+FIXTURE = Path(__file__).parent / "fixtures" / "recommendation_quality.json"
+CASES = {case["id"]: case for case in json.loads(FIXTURE.read_text())["cases"]}
+
+
+def test_douyin_search_unwinds_only_cached_product_details(monkeypatch):
+    from adapters.base import BaseShoppingAdapter
+    from adapters.douyin import _DETAIL_ACTIVITY, DouyinAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    package = "com.ss.android.ugc.aweme"
+    result = ".search.activity.SearchResultActivity"
+    driver = FakeDriver("<hierarchy />")
+    device = DeviceController(driver)
+    monkeypatch.setattr(device, "foreground_intent", lambda: ActivityIntent(
+        str(driver.back_count), package, _DETAIL_ACTIVITY if driver.back_count < 2 else result,
+    ))
+
+    def submit(self, keyword):
+        assert driver.back_count == 2
+        assert keyword == "RTX3060 12GB"
+        return True
+
+    monkeypatch.setattr(BaseShoppingAdapter, "search", submit)
+    assert DouyinAdapter(device, sleep=lambda _: None).search("RTX3060 12GB")
+
+
+@pytest.mark.parametrize("host", ["haohuo.jinritemai.com", "outside.example"])
+def test_douyin_share_accepts_only_public_product_redirect(monkeypatch, host):
+    from urllib.error import HTTPError
+
+    from adapters import douyin
+
+    short = "https://v.douyin.com/SpecTest/"
+
+    class Opener:
+        def open(self, url, timeout):
+            assert url == short
+            location = f"https://{host}/ecommerce/trade/detail/index.html?id=123&tracking=1"
+            raise HTTPError(url, 302, "redirect", {"Location": location}, None)
+
+    monkeypatch.setattr(douyin, "build_opener", lambda _: Opener())
+    expected = (short, "123") if host == "haohuo.jinritemai.com" else None
+    assert douyin._douyin_shared_offer(f"分享 {short}") == expected
+
+
+def test_douyin_conflicting_selected_memory_excludes_offer(monkeypatch):
+    from adapters.douyin import _DETAIL_ACTIVITY, DouyinAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+    from tests.helpers import FakeDriver
+
+    package = "com.ss.android.ugc.aweme"
+    xml = f"""<hierarchy>
+      <node package="{package}" class="android.widget.TextView"
+        text="已选：RTX3060 12G，8GB" bounds="[20,400][800,495]" />
+    </hierarchy>"""
+    device = DeviceController(FakeDriver(xml))
+    monkeypatch.setattr(
+        device, "foreground_intent", lambda: ActivityIntent("detail", package, _DETAIL_ACTIVITY),
+    )
+    adapter = DouyinAdapter(device)
+    product = Product(platform="douyin", title="耕升 RTX3060 12G")
+    req = PurchaseRequirements(sku={"型号": "RTX 3060", "显存": "12GB"})
+    collect_purchase_evidence(product, adapter.get_purchase_detail(), [], req)
+    excluded = []
+    verified, report = classify_purchase([product], req, excluded)
+    assert not verified and not report.pending
+    assert excluded[0].reason == "purchase:sku"
+    assert "多个不同的显存容量" in excluded[0].model_dump()["evidence_reasons"]["sku"]
+
+
+@pytest.mark.parametrize("option_brand", ["铭瑄", "索泰"])
+def test_douyin_checks_selected_brand_against_detail_title(monkeypatch, option_brand):
+    from adapters.douyin import _DETAIL_ACTIVITY, DouyinAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    package = "com.ss.android.ugc.aweme"
+    xml = f"""<hierarchy>
+      <node package="{package}" class="android.widget.TextView"
+        text="索泰 RTX3060 12G 独立显卡电竞台式机电脑游戏图形黑神话悟空"
+        bounds="[20,200][800,260]" />
+      <node package="{package}" class="android.widget.TextView"
+        text="已选：{option_brand} RTX3060 TRB 12G SO，12GB" bounds="[20,400][800,495]" />
+    </hierarchy>"""
+    device = DeviceController(FakeDriver(xml))
+    monkeypatch.setattr(
+        device, "foreground_intent", lambda: ActivityIntent("detail", package, _DETAIL_ACTIVITY),
+    )
+    detail, skus = DouyinAdapter(device).read_purchase_offer()
+    if option_brand == "索泰":
+        assert len(skus) == 1 and skus[0].selected
+        assert skus[0].attributes == {"型号": "RTX 3060", "显存": "12GB", "品牌": "索泰"}
+    else:
+        assert not skus and detail.purchase_evidence["identity"].status == "rejected"
+
+
+def test_purchase_priority_prefers_3060_12g_over_3060_ti_listing():
+    from services.recommendation import verification_priority
+
+    request = PurchaseRequirements(sku={"型号": "RTX 3060", "显存": "12GB"})
+    target = Product(platform="taobao", title="全新ＲＴＸ３０６０-12G显卡", display_price=2100)
+    other = Product(platform="taobao", title="RTX 3060 Ti 8GB", display_price=1900)
+    assert verification_priority(target, request) < verification_priority(other, request)
+
+
+@pytest.mark.parametrize("district", ["浦东新区", "徐汇区"])
+def test_taobao_delivery_ignores_matching_street_behind_address_sheet(district):
+    from adapters.taobao import _address_is_pudong
+    from perception.ocr import OcrText
+
+    street = "样例街道测试门牌附近"
+    lines = [
+        OcrText(text=text, confidence=0.99, bounds=bounds)
+        for text, bounds in [
+            (street + " 包邮", [44, 420, 900, 470]),
+            ("收货地址", [430, 570, 650, 631]),
+            (f"上海市 {district}", [44, 830, 450, 873]),
+            (street, [44, 893, 730, 942]),
+            ("上海市 浦东新区", [44, 1060, 451, 1098]),
+        ]
+    ]
+    assert _address_is_pudong(lines, street) == (district == "浦东新区")
+
+
+@pytest.mark.parametrize("separator", ["⋯1", ".|", "…｜"])
+def test_taobao_delivery_extracts_same_street_from_ocr_punctuation_variants(separator):
+    from adapters.taobao import _delivery_street
+
+    street = "样例小区模拟测试路段"
+    assert _delivery_street(f"{street}{separator} 包邮 预计5小时内发货") == street
+    assert _delivery_street(f"{street}{separator} 包邮 预计明日送达") == street
+    assert _delivery_street(f"{street}⋯|包邮 预计后天送达") == street
+    assert _delivery_street(f"{street}{separator} PLUS会员包邮 预计5小时内发货") is None
+
+
+@pytest.mark.parametrize(
+    ("highlighted", "suffix", "stock_status", "available", "footer", "price"), [
+    (True, "", "有货", True, "", None),
+    (True, "", "有货", True, "立即购买", 2080.0),
+    (True, "", "有货", True, "立即购买|会员券后价", None),
+    (True, "", "缺货", False, "立即购买", None),
+    (False, "", "有货", None, "", None),
+    (True, "/8G", "有货", None, "", None),
+])
+def test_taobao_visual_sku_needs_unambiguous_highlight(
+    highlighted, suffix, stock_status, available, footer, price,
+):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from adapters.taobao import _visual_gpu_sku
+    from perception.ocr import OcrText
+
+    image = Image.new("RGB", (200, 300), "white")
+    if highlighted:
+        image.paste((234, 90, 10), (20, 155, 65, 175))
+    png = BytesIO()
+    image.save(png, format="PNG")
+    lines = [
+        OcrText(text=text, confidence=0.99, bounds=bounds)
+        for text, bounds in [
+            ("RTX3060 12G", [10, 44, 80, 55]),
+            ("¥2080", [90, 44, 130, 55]),
+            (stock_status, [60, 76, 95, 88]),
+            ("商品规格（67）", [10, 110, 120, 130]),
+            (f"多品牌RTX3060 12G{suffix}随机发货 ¥2080", [20, 155, 190, 175]),
+            ("微星RTX3060Ti 8G ¥2080", [20, 190, 190, 210]),
+            *((label, [100, 247, 180, 272]) for label in footer.split("|")),
+        ]
+    ]
+    sku = _visual_gpu_sku(png.getvalue(), lines)
+    if available is not None:
+        assert sku and sku.selected and sku.available is available and sku.price == price
+        assert sku.price_verified is (price is not None)
+        assert sku.attributes == {"型号": "RTX 3060", "显存": "12GB"}
+    else:
+        assert sku is None
+
+
+@pytest.mark.parametrize("has_border", [True, False])
+@pytest.mark.parametrize("price_label", ["平台加补后", ""])
+def test_taobao_outlined_sku_matches_the_separate_price(has_border, price_label):
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    from adapters.taobao import _visual_gpu_sku
+    from perception.ocr import OcrText
+
+    image = Image.new("RGB", (400, 500), "white")
+    if has_border:
+        ImageDraw.Draw(image).rectangle((20, 180, 350, 237), outline=(234, 90, 10), width=2)
+    png = BytesIO()
+    image.save(png, format="PNG")
+    lines = [
+        OcrText(text=text, confidence=0.99, bounds=bounds)
+        for text, bounds in [
+            (f"{price_label}¥2639", [120, 45, 255, 75]),
+            ("商品规格（29）", [20, 130, 170, 150]),
+            ("映众RTX3060 黑金至尊 显卡（12G）", [30, 193, 275, 225]),
+            ("¥2639", [271, 195, 340, 226]),
+        ]
+    ]
+    sku = _visual_gpu_sku(png.getvalue(), lines)
+    if has_border:
+        assert sku and sku.selected
+        assert sku.attributes == {"型号": "RTX 3060", "显存": "12GB", "品牌": "映众"}
+        assert sku.price is None and not sku.price_verified
+    else:
+        assert sku is None
+
+
+def test_taobao_resume_verifies_query_in_header():
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+
+    tree = parse_ui_tree("""<hierarchy>
+      <node bounds="[30,145][900,200]" content-desc="RTX 3060 12GB 显卡" />
+      <node bounds="[50,760][900,820]" text="RTX 3060 Ti 显卡" />
+    </hierarchy>""", screen_size=(1080, 2400))
+    assert TaobaoAdapter._has_query_header(tree, "RTX 3060 12GB 显卡")
+    assert not TaobaoAdapter._has_query_header(tree, "RTX 3060 Ti 显卡")
+
+
+def test_taobao_store_observations_do_not_prove_selected_sku_warranty():
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from core.ui_tree import parse_ui_tree
+    from models.product import ProductDetail
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+    from tests.helpers import FakeDriver
+
+    tree = parse_ui_tree("""<hierarchy>
+      <node resource-id="com.taobao.taobao:id/ll_dinamicx_container" bounds="[0,0][400,70]">
+        <node text="店铺评分超过99%同行" bounds="[0,10][350,65]" />
+      </node>
+      <node bounds="[0,80][400,160]">
+        <node class="android.widget.LinearLayout" clickable="true"
+            content-desc="质保期:1年" bounds="[0,80][180,150]" />
+        <node text="1年" bounds="[0,85][90,150]" />
+      </node>
+    </hierarchy>""")
+    adapter = TaobaoAdapter(DeviceController(FakeDriver("<hierarchy />")))
+    terms = adapter._observed_store_terms(tree)
+    assert terms == {"rating_comparison": "店铺评分超过99%同行", "product_warranty_term": "1年"}
+    request = PurchaseRequirements(service_tags=["一年质保"])
+    product = Product(platform="taobao", title="二手 RTX 3060 12GB")
+    detail = ProductDetail(
+        platform="taobao", title=product.title, specifications={"observed_store_terms": terms},
+    )
+    collect_purchase_evidence(product, detail, [], request)
+    _, result = classify_purchase([product], request, [])
+    assert "service:一年质保" in result.pending[0].missing
+    assert product.specifications["observed_store_terms"] == terms
+
+
+@pytest.mark.parametrize(("reopened_id", "status"), [("123", "confirmed"), ("456", "rejected")])
+def test_taobao_rechecks_the_card_against_the_original_item_id(reopened_id, status):
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    package = "com.taobao.taobao"
+    listing = ActivityIntent("list", package, "com.taobao.search.sf.MainSearchResultActivity")
+    reopened = ActivityIntent(
+        "detail", package, "com.taobao.android.detail.alittdetail.TTDetailActivity",
+        f"https://item.taobao.com/item.htm?id={reopened_id}",
+    )
+
+    class Driver(FakeDriver):
+        foreground = listing
+
+        def foreground_intent(self):
+            return self.foreground
+
+        def press_back(self):
+            self.foreground = listing
+
+    class Adapter(TaobaoAdapter):
+        def open_purchase_product(self, product):
+            driver.foreground = reopened
+            return True
+
+    driver = Driver("<hierarchy />")
+    adapter = Adapter(DeviceController(driver), sleep=lambda _: None)
+    candidate = Product(platform="taobao", title="RTX 3060 12GB", data_source="ocr")
+    evidence = adapter.recheck_purchase_identity(candidate, "123")
+    assert evidence and evidence.status == status
+    assert driver.foreground_intent() == listing
+
+
+def test_pdd_purchase_detail_distinguishes_title_from_reviews():
+    from adapters.pdd import PDDAdapter
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    title = "技嘉RTX3060 WINDFORCE OC 12G风魔 台式电脑显卡 全新国行"
+    resource = "com.xunmeng.pinduoduo:id/tv_title"
+    xml = f"""<hierarchy>
+      <node resource-id="{resource}" class="android.widget.TextView"
+        text="商品评价(18)" bounds="[0,450][800,520]" />
+      <node resource-id="{resource}" class="android.view.ViewGroup" clickable="true"
+        content-desc="{title}" bounds="[0,320][800,420]" />
+    </hierarchy>"""
+    assert PDDAdapter(DeviceController(FakeDriver(xml))).get_purchase_detail().title == title
+
+
+@pytest.mark.parametrize(("host", "expected"), [
+    ("mobile.yangkeduo.com", "998693621158"),
+    ("outside.example", None),
+])
+def test_pdd_share_only_accepts_the_first_same_domain_redirect(monkeypatch, host, expected):
+    from urllib.error import HTTPError
+
+    from adapters import pdd
+
+    class Opener:
+        def open(self, url, timeout):
+            assert url == "https://mobile.yangkeduo.com/goods2.html?ps=test"
+            location = f"https://{host}/goods.html?goods_id=998693621158&tracking=ignored"
+            raise HTTPError(url, 307, "redirect", {"Location": location}, None)
+
+    monkeypatch.setattr(pdd, "build_opener", lambda _: Opener())
+    clipboard = "分享 https://mobile.yangkeduo.com/goods2.html?ps=test"
+    assert pdd._shared_pdd_item_id(clipboard) == expected
+
+
+def test_purchase_refresh_clears_old_price_and_explains_pdd_group_quote():
+    from models.product import ProductDetail
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    title = "技嘉 RTX3060 12G"
+    product = Product(platform="pdd", title=title, actual_price=2000, price_verified=True,
+                      shipping=0)
+    detail = ProductDetail(platform="pdd", title=title, specifications={
+        "observed_sku_prices": {"price_label": "发起拼单", "prominent_price": "¥2782"},
+    })
+    request = PurchaseRequirements(sku={"型号": "RTX 3060", "显存": "12GB"})
+    collect_purchase_evidence(product, detail, [], request)
+    verified, result = classify_purchase([product], request, [])
+    assert verified == [] and product.actual_price is None and product.price_verified is False
+    assert product.shipping is None
+    assert "拼团价" in result.pending[0].checks["total"]
+
+
+@pytest.mark.parametrize(("checked", "status", "expected"), [
+    ("true", "现货，预计明日送达", True),
+    ("false", "现货，预计明日送达", False),
+    ("true", "无货，预计到货时间未知", False),
+])
+def test_jd_pudong_stock_requires_checked_address_and_delivery(checked, status, expected):
+    from adapters.jd import _pudong_address_has_stock
+
+    package = 'package="com.jingdong.app.mall"'
+    xml = f"""<hierarchy>
+        <node {package} text="选择地址" />
+        <node {package} class="android.widget.RadioButton"
+            checked="{checked}" text="上海市 浦东新区" bounds="[44,541][1036,728]" />
+        <node {package} class="android.widget.RadioButton" checked="true"
+            text="辅助控件" bounds="[44,740][313,800]" />
+        <node {package} class="android.widget.TextView" text="{status}" />
+    </hierarchy>"""
+    assert _pudong_address_has_stock(xml) is expected
+
+
+@pytest.mark.parametrize("prefix", ["", "PLUS正式会员专享，"])
+def test_jd_warranty_reads_same_row_and_does_not_assume_membership(prefix):
+    from adapters.jd import _three_year_warranty
+    from core.ui_tree import parse_ui_tree
+
+    resource = "com.jd.lib.productdetail.feature:id/"
+    clause = "签收后的3年内，因商品质量问题可享受维修服务"
+    tree = parse_ui_tree(f"""<hierarchy>
+      <node bounds="[0,0][100,100]" resource-id="{resource}brx" text="安心保障" />
+      <node bounds="[0,0][100,100]" class="android.view.ViewGroup">
+        <node bounds="[0,0][100,100]" resource-id="{resource}bqj">
+          <node bounds="[0,0][100,100]" resource-id="{resource}bqi" text="三年质保" />
+        </node>
+        <node bounds="[0,0][100,100]" resource-id="{resource}bq6" text="{prefix}{clause}" />
+      </node>
+      <node bounds="[0,0][100,100]" resource-id="{resource}bq6" text="其他售后条款" />
+    </hierarchy>""")
+    assert _three_year_warranty(tree) == (None if prefix else clause)
+
+
+def test_jd_waits_for_native_detail_and_reads_explicit_title():
+    from adapters.jd import JDAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    package = "com.jingdong.app.mall"
+    title = "梅捷 RTX3060 焱龙双风扇 12G"
+
+    class Driver(FakeDriver):
+        def foreground_intent(self):
+            activity = "ProductDetailActivity" if self.loaded else "SearchActivity"
+            return ActivityIntent("record", package, f"com.jd.{activity}")
+
+    driver = Driver("<hierarchy />")
+    driver.loaded = False
+
+    def load_detail(_):
+        driver.loaded = True
+        driver.xml = (
+            '<hierarchy><node resource-id="com.jd.lib.productdetail.feature:id/cj" '
+            f'text="{title}" bounds="[0,0][100,80]" /></hierarchy>'
+        )
+
+    adapter = JDAdapter(DeviceController(driver), sleep=load_detail)
+    assert adapter._wait_for_purchase_detail().title == title
+
+
+@pytest.mark.parametrize(("activity", "backs"), [
+    ("com.jd.lib.search.view.Activity.ProductListActivity", 0),
+    ("com.jd.lib.search.view.Activity.SearchActivity", 0),
+    ("com.jd.lib.productdetail.ProductDetailActivity", 1),
+])
+def test_jd_failed_detail_open_does_not_back_out_of_results(monkeypatch, activity, backs):
+    from adapters.jd import JDAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    driver = FakeDriver("<hierarchy />")
+    device = DeviceController(driver)
+    monkeypatch.setattr(device, "foreground_intent", lambda: ActivityIntent(
+        "current", "com.jingdong.app.mall", activity,
+    ))
+    JDAdapter(device, sleep=lambda _: None).back_to_list()
+    assert driver.back_count == backs
+
+
+@pytest.mark.parametrize("editor_matches", [True, False])
+def test_jd_search_submits_only_the_verified_editor_query(monkeypatch, editor_matches):
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController, DeviceError
+    from core.ui_tree import UiNode
+    from tests.helpers import FakeDriver
+
+    query = "RTX3060 12G 显卡"
+    driver = FakeDriver(
+        f'<hierarchy><node class="android.widget.TextView" text="{query}" '
+        'bounds="[0,0][300,80]" /></hierarchy>'
+    )
+    device = DeviceController(driver)
+    submissions = []
+
+    def wait_for(selector, *, timeout):
+        assert selector.text == query and selector.class_name == "android.widget.EditText"
+        return UiNode(short_id="editor", text=query) if editor_matches else None
+
+    monkeypatch.setattr(device, "wait_for", wait_for)
+    monkeypatch.setattr(device, "press_enter", lambda: submissions.append(query))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    if editor_matches:
+        adapter._submit_search(query)
+        assert submissions == [query]
+    else:
+        with pytest.raises(DeviceError, match="未回显"):
+            adapter._submit_search(query)
+        assert submissions == []
+
+
+def test_jd_share_strips_tracking_and_rejects_external_redirect(monkeypatch) -> None:
+    from urllib.error import HTTPError
+
+    from adapters import jd
+
+    class Opener:
+        def open(self, url, timeout):
+            assert url == "https://3.cn/abc-def"
+            raise HTTPError(url, 302, "redirect", {"Location": target}, None)
+
+    monkeypatch.setattr(jd, "build_opener", lambda _: Opener())
+    target = "https://item.m.jd.com/product/abc123XYZtoken.html?utm_user=example"
+    assert jd._canonical_jd_link("https://3.cn/abc-def") == (
+        "https://item.jd.com/product/abc123XYZtoken.html"
+    )
+    target = "https://item.m.jd.com/product/100212943477.html?utm_user=example"
+    assert jd._canonical_jd_link("https://3.cn/abc-def") == "https://item.jd.com/100212943477.html"
+    target = "https://outside.example/product/abc123XYZtoken.html"
+    assert jd._canonical_jd_link("https://3.cn/abc-def") is None
+
+
+@pytest.mark.parametrize(("id_after", "sku_after", "status"), [
+    ("123", "RTX 3060 12G", "confirmed"),
+    ("456", "RTX 3060 12G", "rejected"),
+    ("123", "RTX 3060 8G", None),
+])
+def test_jd_reopened_link_checks_id_and_selected_sku(id_after, sku_after, status) -> None:
+    from adapters.jd import JDAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from tests.helpers import FakeDriver
+
+    package = "com.jingdong.app.mall"
+    activity = "com.jd.lib.productdetail.ProductDetailActivity"
+
+    class Driver(FakeDriver):
+        def foreground_intent(self):
+            return ActivityIntent("reopened" if self.reopened else "original", package, activity)
+
+        def view_uri(self, package_name, uri):
+            assert (package_name, uri) == (package, "https://item.jd.com/123.html")
+            self.reopened = True
+            return True
+
+        def press_back(self):
+            self.reopened = False
+
+    class Adapter(JDAdapter):
+        def _copy_offer_link(self):
+            return f"https://item.jd.com/{id_after}.html"
+
+        def get_purchase_detail(self):
+            return ProductDetail(platform="jd", title="显卡", specifications={
+                "observed_sku_prices": {"selected_sku": f"已选中{sku_after}"},
+            })
+
+    driver = Driver("<hierarchy />")
+    driver.reopened = False
+    adapter = Adapter(DeviceController(driver), sleep=lambda _: None)
+    detail = ProductDetail(platform="jd", title="显卡", product_url="https://item.jd.com/123.html")
+    adapter._verify_offer_link(detail, [SKU(sku_id="RTX 3060 12G")])
+    assert not driver.reopened
+    evidence = detail.purchase_evidence.get("link")
+    assert (evidence.status if evidence else None) == status
+
+
+@pytest.mark.parametrize(("label", "status"), [("RTX3060 12G", "confirmed"),
+                                               ("RTX3060Ti 8G", "rejected")])
+def test_jd_selected_sku_keeps_new_customer_price_out_of_total(label, status) -> None:
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.recommendation import collect_purchase_evidence
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {"a9o": f"已选中{label}", "ae5": "¥2479", "ae9": "新人到手价", "aec": "¥2499"}
+    nodes = "".join(f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][5,5]"/>'
+                    for key, value in fields.items())
+    nodes += (
+        f'<node resource-id="{prefix}a9o" text="RTX3060 8G" bounds="[0,0][5,5]"/>'
+        f'<node resource-id="{prefix}b5p" text="上海市 浦东新区 测试地址，无货" '
+        'bounds="[0,0][5,5]"/>'
+        f'<node resource-id="{prefix}bcx" bounds="[0,0][5,5]">'
+        f'<node resource-id="{prefix}bcy" text="以旧换新" bounds="[0,0][5,5]"/>'
+        f'<node resource-id="{prefix}bco" text="预估仅需¥2300" bounds="[0,0][5,5]"/>'
+        '</node>'
+    )
+    adapter = JDAdapter(DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>")))
+    product = Product(platform="jd", title="RTX 3060 显卡")
+    detail = adapter.get_purchase_detail()
+    request = PurchaseRequirements(sku={"型号": "RTX 3060", "显存": "12GB"},
+                                   region="上海市浦东新区")
+    collect_purchase_evidence(product, detail, adapter.get_purchase_skus(), request)
+    assert product.purchase_evidence["sku"].status == status
+    assert product.specifications["observed_sku_prices"]["price_label"] == "新人到手价"
+    assert product.specifications["observed_sku_prices"]["trade_in_estimate"] == "预估仅需¥2300"
+    assert product.purchase_evidence["delivery"].status == "rejected"
+    assert "测试地址" not in product.model_dump_json()
+    assert product.actual_price is None
+
+
+def test_strict_sku_price_refuses_conflicting_accessibility_description() -> None:
+    from core.ui_tree import parse_ui_tree
+    from services.product_parser import PlatformProfile, ProductParser
+
+    tree = parse_ui_tree('''<hierarchy><node resource-id="com.taobao.taobao:id/sku_price"
+        text="¥2499" content-desc="新人到手价¥2479" bounds="[0,0][5,5]" /></hierarchy>''')
+    parser = ProductParser(PlatformProfile(platform="taobao", package_name="com.taobao.taobao"))
+    assert parser.extract_purchase_sku_price(tree) is None
+
+
+@pytest.mark.parametrize(
+    ("regional_shipping", "total"), [
+        ("上海市 浦东新区，有货，包邮", 1999),
+        ("上海市 浦东新区，有货，运费：￥8.50", 2007.5),
+        ("上海市 浦东新区，有货，PLUS会员免运费", None),
+        ("上海市 浦东新区，有货，包邮，运费：8元", None),
+        ("上海市 浦东新区，有货", None),
+    ],
+)
+def test_jd_quote_requires_shipping_tied_to_the_region(regional_shipping, total) -> None:
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.recommendation import collect_purchase_evidence
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {"a9o": "已选中RTX3060 12G", "ae5": "¥1999", "ae9": "京东价", "a5x": "包邮",
+              "b5p": regional_shipping, "b60": "有货"}
+    nodes = "".join(f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][5,5]"/>'
+                    for key, value in fields.items())
+    adapter = JDAdapter(DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>")))
+    detail, skus = adapter.read_purchase_offer()
+    request = PurchaseRequirements(sku={"型号": "RTX 3060", "显存": "12GB"},
+                                   region="上海市浦东新区")
+    product = Product(platform="jd", title="RTX 3060 12G")
+    collect_purchase_evidence(product, detail, skus, request)
+    assert product.purchase_evidence["stock"].status == "confirmed"
+    assert product.purchase_evidence["delivery"].status == "confirmed"
+    assert product.actual_price == total
+    assert product.shipping == (None if total is None else total - 1999)
+
+
+def test_jd_alternate_detail_price_keeps_new_customer_quote_conditional():
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    p = "com.jd.lib.productdetail.feature:id/"
+    xml = f"""<hierarchy>
+      <node resource-id="{p}a9o" text="已选中全新RTX 3060 12G公版涡轮" bounds="[0,0][5,5]" />
+      <node resource-id="{p}sl" bounds="[0,10][400,300]">
+        <node resource-id="{p}so" bounds="[0,10][400,110]">
+          <node resource-id="{p}sv" text="¥2699" bounds="[0,20][100,95]" />
+          <node resource-id="{p}t0" text="新人到手价" bounds="[101,20][200,95]" />
+        </node>
+        <node resource-id="{p}se" bounds="[0,115][400,200]">
+          <node text="¥2799" bounds="[0,117][90,175]" />
+        </node>
+      </node>
+    </hierarchy>"""
+    adapter = JDAdapter(DeviceController(FakeDriver(xml)))
+    detail, skus = adapter.read_purchase_offer()
+    prices = detail.specifications["observed_sku_prices"]
+    assert prices["prominent_price"] == "¥2699" and prices["reference_price"] == "¥2799"
+    assert prices["price_label"] == "新人到手价"
+    assert len(skus) == 1 and not skus[0].price_verified and skus[0].price is None
+
+
+def test_quoted_card_review_is_not_the_product_title() -> None:
+    from core.ui_tree import parse_ui_tree
+    from services.product_parser import PlatformProfile, ProductParser
+
+    xml = '''<hierarchy><node clickable="true" bounds="[0,0][500,500]">
+    <node content-desc="万丽RTX3060 12GB星云台式机显卡" bounds="[0,50][475,100]" />
+    <node content-desc="上机一次性点亮" bounds="[0,120][475,155]">
+      <node text="“" bounds="[0,120][15,155]" />
+      <node text="上机一次性点亮" bounds="[15,120][450,155]" />
+      <node text="”" bounds="[450,120][475,155]" />
+    </node>
+    <node text="¥1999" bounds="[0,165][200,200]" />
+    </node></hierarchy>'''
+    parser = ProductParser(PlatformProfile(platform="jd", package_name="com.jingdong.app.mall"))
+    products, _ = parser.parse_list(parse_ui_tree(xml))
+    assert [product.title for product in products] == ["万丽RTX3060 12GB星云台式机显卡"]
+
+
+@pytest.mark.parametrize(("relocated", "suffix", "confirmed"), [
+    (True, "", True),
+    (False, "", False),
+    (True, "配件", False),
+])
+def test_jd_identity_requires_relocated_card_and_same_complete_title(relocated, suffix, confirmed):
+    from models.product import ProductDetail
+    from services.recommendation import collect_purchase_evidence
+
+    title = "梅捷 RTX3060 焱龙 12G 双风扇独立显卡"
+    product = Product(platform="jd", title=title, shop_name="逛过的店")
+    detail = ProductDetail(
+        platform="jd", title=title + suffix, product_id="123",
+        product_url="https://item.jd.com/123.html",
+        purchase_evidence={"link": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    collect_purchase_evidence(
+        product, detail, [], PurchaseRequirements(), card_relocated=relocated,
+    )
+    assert ("identity" in product.purchase_evidence) is confirmed
+
+
+def test_required_title_terms_filter_before_verification() -> None:
+    from models.result import SearchParams
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    xml = load_fixture("taobao_list.xml")
+    xml = xml.replace("A4打印纸 70g 500张", "万丽ＲＴＸ３０６０ 12GB 显卡")
+    adapter = FakeAdapter(xml)
+    service, _, _ = _service(adapter)
+    result = service.search(SearchParams(
+        platforms=["taobao"], keyword="RTX 3060", verify_limit=1,
+        purchase=PurchaseRequirements(required_title_terms=["RTX-3060"]),
+    ))
+    assert result.purchase is not None
+    assert result.purchase.coverage["taobao"].verify_attempts == 1
+    assert [item.reason for item in result.excluded] == ["purchase:missing_title_terms"]
+    (candidate,) = result.purchase.pending
+    assert candidate.product.title == "万丽ＲＴＸ３０６０ 12GB 显卡"
+
+
+@pytest.mark.parametrize("case_id", ["A04", "A06"])
+def test_documented_legacy_price_baseline(case_id: str) -> None:
+    case = CASES[case_id]
+    fields = {key: value for key, value in case["observed"].items() if key != "member_eligible"}
+    result = calculate_actual_price(**fields)
+    assert result.model_dump(include=set(case["baseline"])) == case["baseline"]
+
+
+def test_purchase_total_requires_shipping_and_rounds_up_packages() -> None:
+    case = CASES["A02"]
+    result = calculate_purchase_total(
+        package_price=Decimal(case["observed"]["sku_price"]),
+        shipping=Decimal(case["observed"]["shipping"]),
+        requested_quantity=case["request"]["quantity"],
+        package_quantity=case["observed"]["package_quantity"],
+    )
+    assert result == (case["expected"]["packages"], Decimal(case["expected"]["total"]))
+
+    assert (
+        calculate_purchase_total(
+            package_price=Decimal("10"), shipping=None, requested_quantity=1, package_quantity=1
+        )
+        is None
+    )
+
+
+def test_purchase_contract_preserves_legacy_products() -> None:
+    product = Product(platform="taobao", title="测试商品")
+    assert "purchase_evidence" not in product.model_dump()
+    assert PurchaseRequirements().quantity == 1
+
+    product.purchase_evidence["shipping"] = PurchaseEvidence(status="unknown")
+    assert Product.model_validate_json(product.model_dump_json()) == product
+    with pytest.raises(ValidationError):
+        PurchaseRequirements(quantity=0)
+
+
+def test_purchase_search_separates_unverified_offers_from_legacy_results() -> None:
+    from models.result import SearchParams
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    params = SearchParams(platforms=["taobao"], keyword="打印纸", limit=1)
+    result = service.search(params)
+    assert result.products[0].price_verified
+    assert result.purchase is None
+
+    result = service.search(
+        params.model_copy(
+            update={"purchase": PurchaseRequirements(sku={"规格": "A4"}, region="测试地区")}
+        )
+    )
+    assert not result.products
+    assert result.purchase is not None
+    (candidate,) = result.purchase.pending
+    assert "stock" not in candidate.missing
+    assert {"identity", "delivery", "link", "total"} <= set(candidate.missing)
+    assert candidate.product.actual_price is None
+
+
+def test_verified_offer_and_wrong_product_use_detail_evidence() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(sku={"规格": "A4"}, region="测试地区", max_total=12)
+    detail = ProductDetail(
+        platform="taobao",
+        title="测试商品",
+        product_id="1",
+        shipping=2,
+        product_url="https://example.com/item/1",
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("delivery", "link")
+        },
+    )
+    sku = SKU(
+        sku_id="1",
+        attributes={"规格": "A4"},
+        selected=True,
+        available=True,
+        price=10,
+        price_verified=True,
+    )
+    matching = Product(platform="taobao", title="匹配商品", product_id="1")
+    mismatch = Product(platform="taobao", title="错卡商品", product_id="2")
+    for product in (matching, mismatch):
+        collect_purchase_evidence(product, detail, [sku], request)
+    excluded = []
+    verified, result = classify_purchase([mismatch, matching], request, excluded)
+    assert verified == [matching]
+    assert matching.actual_price == 12
+    assert result.status == "verified"
+    assert excluded[0].reason == "purchase:identity"
+
+
+def test_purchase_search_scans_later_pages_independent_of_result_limit() -> None:
+    from models.product import ProductDetail
+    from models.result import SearchParams
+    from models.sku import SKU
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    class TwoPages(FakeAdapter):
+        page = 1
+        opened_refs: list[str | None]
+
+        def __init__(self, xml: str) -> None:
+            super().__init__(xml)
+            self.opened_refs = []
+
+        def get_product_list(self) -> list[Product]:
+            candidates = [
+                Product(
+                    platform="taobao",
+                    title="测试商品 A4",
+                    product_id=str(self.page),
+                    source_ref=f"offer-{self.page}",
+                    shop_name=f"样本店{self.page}",
+                    display_price=10,
+                )
+            ]
+            if self.page == 1:
+                candidates.insert(
+                    0,
+                    Product(
+                        platform="taobao",
+                        title="测试商品 A40",
+                        product_id="distractor",
+                        source_ref="distractor",
+                        display_price=1,
+                    ),
+                )
+            return candidates
+
+        def open_product(self, product_ref: str | None) -> bool:
+            self.opened_refs.append(product_ref)
+            return super().open_product(product_ref)
+
+        def scroll_next(self) -> bool:
+            if self.page == 2:
+                return False
+            self.page += 1
+            return True
+
+        def get_product_detail(self) -> ProductDetail:
+            return ProductDetail(
+                platform="taobao",
+                title="测试商品",
+                product_id=str(self.page),
+                shipping=0,
+                product_url=f"https://example.com/{self.page}",
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+                    for key in ("delivery", "link")
+                },
+            )
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="A4",
+                    attributes={"规格": "A4"},
+                    price=10,
+                    price_verified=True,
+                    selected=True,
+                    available=self.page == 2,
+                )
+            ]
+
+    adapter = TwoPages(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    case = CASES["A07"]["request"]
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="打印纸",
+            limit=case["limit"],
+            verify_limit=2,
+            purchase=PurchaseRequirements(
+                sku={"规格": "A4"},
+                region="测试地区",
+                max_pages=case["max_pages"],
+                verify_per_page=1,
+            ),
+        )
+    )
+    (product,) = result.products
+    assert product.product_id == "2"
+    assert result.excluded[0].reason == "purchase:stock"
+    assert adapter.opened_refs == ["offer-1", "offer-2"]
+    assert result.purchase is not None
+    assert result.purchase.coverage["taobao"].model_dump() == {
+        "scanned": 3,
+        "verify_attempts": 2,
+        "stop_reason": "max_pages",
+    }
+
+
+def test_same_title_quotes_from_distinct_sellers_are_preserved() -> None:
+    from services.deduplicator import Deduplicator
+
+    case = CASES["A08"]
+    products = [Product.model_validate(row) for row in case["observed"]]
+    unique, duplicates = Deduplicator(exact_offers=True).deduplicate(products)
+    assert len(unique) == case["expected"]["distinct_offers"]
+    assert not duplicates
+
+
+def test_purchase_deadline_preserves_observed_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    from models.result import SearchParams
+    from services import search
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    clock = 0.0
+
+    class SlowPage(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            nonlocal clock
+            clock = 2.0
+            return super().get_product_list()
+
+    monkeypatch.setattr(search.time, "monotonic", lambda: clock)
+    adapter = SlowPage(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    result = service.search(
+        SearchParams(
+            platforms=["taobao", "jd"],
+            keyword="打印纸",
+            purchase=PurchaseRequirements(timeout_seconds=1),
+        )
+    )
+    assert result.purchase is not None
+    assert result.purchase.pending
+    assert adapter.opened == 0
+    assert result.purchase.coverage["taobao"].stop_reason == "time_budget"
+    assert result.purchase.coverage["jd"].stop_reason == "time_budget"
+    assert result.stats[1].status == "skipped"
+
+
+def test_same_named_purchase_offers_survive_resume() -> None:
+    from models.result import SearchParams
+    from models.task import TaskContext, TaskStatus
+    from storage.repository import purchase_offer_storage_id
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, repository, tasks = _service(adapter)
+    params = SearchParams(
+        platforms=["taobao"],
+        keyword="打印纸",
+        verify_sku=False,
+        purchase=PurchaseRequirements(scan_limit=2),
+    )
+    task = TaskContext(
+        platform="taobao",
+        keyword=params.keyword,
+        params=params.model_dump(mode="json"),
+        status=TaskStatus.PAUSED,
+        page=1,
+    )
+    for row in CASES["A08"]["observed"]:
+        product = Product.model_validate(row)
+        key = purchase_offer_storage_id(task.task_id, product)
+        repository.upsert(product, record_id=key)
+        task.collected_ids.append(key)
+    tasks.save(task)
+
+    result = service.resume(task.task_id)
+    assert result.purchase is not None
+    assert {item.product.shop_name for item in result.purchase.pending} == {"样本店甲", "样本店乙"}
+    assert all(item.product.actual_price is None for item in result.purchase.pending)
+
+
+@pytest.mark.parametrize("matching_rows", [1, 2])
+def test_taobao_targeted_option_requires_unique_visible_match(monkeypatch, matching_rows):
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from perception.ocr import OcrText
+    from tests.helpers import FakeDriver
+
+    driver = FakeDriver("<hierarchy />")
+    device = DeviceController(driver)
+    monkeypatch.setattr(device, "foreground_intent", lambda: ActivityIntent(
+        "123", "com.taobao.taobao", "com.taobao.DetailActivity",
+        "https://item.taobao.com/item.htm?id=123",
+    ))
+    prefix = "多品牌RTX3060 12G随机发货"
+    lines = [OcrText(text="商品规格（60）", confidence=0.9, bounds=[30, 820, 250, 860])]
+    lines.extend(
+        OcrText(text=prefix, confidence=0.9, bounds=[120, y, 700, y + 44])
+        for y in range(1300, 1300 + matching_rows * 80, 80)
+    )
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    assert adapter._select_visible_option(lines, prefix, "123") == (matching_rows == 1)
+    assert driver.clicks == ([(410, 1322)] if matching_rows == 1 else [])
+
+
+def test_expired_sku_and_delivery_remove_verified_values() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    now = now_cn()
+    evidence = {
+        key: PurchaseEvidence(status="confirmed", checked_at=now)
+        for key in ("identity", "sku", "stock", "delivery", "total", "link")
+    }
+    for key in ("sku", "delivery"):
+        evidence[key].checked_at = now - timedelta(seconds=60)
+    product = Product(
+        platform="taobao", title="测试报价", product_url="https://example.com/item",
+        actual_price=2080, shipping=0,
+        specifications={
+            "verified_sku_attributes": {"显存": "12GB"},
+            "verified_delivery_region": "上海市浦东新区",
+            "observed_sku_prices": {"prominent_price": "¥2080"},
+        },
+        purchase_evidence=evidence,
+    )
+    verified, result = classify_purchase(
+        [product], PurchaseRequirements(evidence_max_age_seconds=30), [],
+    )
+    assert not verified and result.pending[0].missing == ["sku", "delivery", "total"]
+    assert product.shipping is None and product.actual_price is None
+    assert product.specifications == {"observed_sku_prices": {"prominent_price": "¥2080"}}
+
+
+def test_stale_price_or_link_requires_revalidation() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    request = PurchaseRequirements(evidence_max_age_seconds=30)
+    now = now_cn()
+    evidence = {
+        key: PurchaseEvidence(status="confirmed", checked_at=now)
+        for key in ("identity", "sku", "stock", "delivery", "total", "link")
+    }
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_url="https://example.com/item",
+        actual_price=5,
+        purchase_evidence=evidence,
+    )
+    for key in ("total", "link"):
+        product.purchase_evidence[key].checked_at = now - timedelta(seconds=60)
+
+    verified, result = classify_purchase([product], request, [])
+    assert not verified
+    assert result.pending[0].stale == ["link", "total"]
+    assert result.pending[0].product.actual_price is None
+
+    product.purchase_evidence["link"] = PurchaseEvidence(status="rejected", checked_at=now)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+    assert not verified and not result.pending
+    assert excluded[0].reason == "purchase:link"
+
+
+def test_purchase_promotions_respect_eligibility_threshold_and_no_implicit_stacking() -> None:
+    from datetime import timedelta
+
+    from models.recommendation import PurchasePromotion
+    from services.price_calculator import price_purchase_offer
+
+    now = now_cn()
+    promotions = [
+        PurchasePromotion(
+            label="会员价",
+            kind="member_package_price",
+            amount=Decimal("4"),
+            eligible=None,
+            checked_at=now,
+        ),
+        PurchasePromotion(
+            label="满 15 减 4",
+            kind="order_discount",
+            amount=Decimal("4"),
+            minimum_subtotal=Decimal("15"),
+            eligible=True,
+            checked_at=now,
+        ),
+        PurchasePromotion(
+            label="满 21 减 10",
+            kind="order_discount",
+            amount=Decimal("10"),
+            minimum_subtotal=Decimal("21"),
+            eligible=True,
+            checked_at=now,
+        ),
+        PurchasePromotion(
+            label="独立券",
+            kind="order_discount",
+            amount=Decimal("3"),
+            eligible=True,
+            checked_at=now,
+        ),
+        PurchasePromotion(
+            label="旧券",
+            kind="order_discount",
+            amount=Decimal("5"),
+            eligible=True,
+            checked_at=now - timedelta(hours=1),
+        ),
+    ]
+    total, breakdown = price_purchase_offer(
+        package_price=Decimal("10"),
+        shipping=Decimal("2"),
+        packages=2,
+        package_quantity=500,
+        request=PurchaseRequirements(unit="张"),
+        promotions=promotions,
+        now=now,
+    )
+    assert total == Decimal("18")
+    assert breakdown.base_total == 22
+    assert breakdown.applied_promotion == "满 15 减 4"
+    assert breakdown.quantity == 1000
+    assert breakdown.conditional_totals == {"会员价": 10, "旧券": 17}
+
+
+def test_budget_requiring_unconfirmed_discount_stays_pending() -> None:
+    from models.recommendation import PurchasePriceBreakdown
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="优惠待确认",
+        actual_price=20,
+        product_url="https://example.com/item",
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("identity", "sku", "stock", "delivery", "link", "total")
+        },
+        purchase_price=PurchasePriceBreakdown(
+            packages=1,
+            quantity=1,
+            unit=None,
+            subtotal=20,
+            shipping=0,
+            base_total=20,
+            conditional_totals={"会员价": 10},
+        ),
+    )
+    excluded = []
+    verified, result = classify_purchase([product], PurchaseRequirements(max_total=12), excluded)
+    assert not verified and not excluded
+    assert result.pending[0].missing == ["promotion_eligibility"]
+
+
+def test_verified_alternatives_prefer_confirmed_service_only_at_equal_price() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    now = now_cn()
+    request = PurchaseRequirements(preferred_service_tags=["可退货"], evidence_max_age_seconds=30)
+    required = ("identity", "sku", "stock", "delivery", "link", "total")
+    offers = []
+    for item_id, amount in (("a", 10), ("b", 10), ("c", 9), ("d", 11)):
+        offers.append(
+            Product(
+                platform="taobao",
+                title="测试商品",
+                product_id=item_id,
+                actual_price=amount,
+                product_url=f"https://example.com/{item_id}",
+                purchase_evidence={
+                    key: PurchaseEvidence(status="confirmed", checked_at=now) for key in required
+                },
+            )
+        )
+    offers[0].purchase_evidence["preferred_service:可退货"] = PurchaseEvidence(
+        status="confirmed", checked_at=now - timedelta(seconds=60)
+    )
+    for offer in (offers[1], offers[3]):
+        offer.purchase_evidence["preferred_service:可退货"] = PurchaseEvidence(
+            status="confirmed", checked_at=now
+        )
+    pending = Product(platform="taobao", title="待核候选", display_price=1)
+    for sequence in (offers, list(reversed(offers))):
+        verified, result = classify_purchase([pending, *sequence], request, [])
+        assert [product.product_id for product in verified] == ["c", "b", "a", "d"]
+        assert [choice.matching_preferences for choice in result.choices] == [
+            [],
+            ["可退货"],
+            [],
+            ["可退货"],
+        ]
+        assert result.choices[0].role == "lowest_verified_price"
+        assert result.choices[1].role == "verified_alternative"
+        assert "规格" in result.pending[0].checks["sku"]
+
+
+def test_purchase_parser_does_not_infer_stock_or_price_from_detail() -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+    from services.product_parser import ProductParser
+    from services.sku_parser import SkuParser
+    from tests.helpers import load_fixture
+
+    profile = TaobaoAdapter.profile
+    products = ProductParser(profile)
+    skus = SkuParser(profile)
+    xml = load_fixture("taobao_detail.xml")
+    tree = parse_ui_tree(xml)
+    detail = products.parse_detail(tree)
+    assert detail.product_id == "123456"
+    assert "link" not in detail.purchase_evidence
+    assert products.extract_purchase_sku_price(tree) is None
+    parsed, _ = skus.parse(tree, strict=True)
+    assert parsed[0].selected is True
+    assert parsed[0].available is None
+    assert not parsed[0].price_verified
+
+    tree = parse_ui_tree(xml.replace('selected="true"', 'selected="false"'))
+    parsed, _ = skus.parse(tree, strict=True)
+    assert not parsed
+
+
+def test_purchase_parser_accepts_only_unambiguous_sku_fields() -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+    from services.product_parser import ProductParser
+    from services.sku_parser import SkuParser
+    from tests.helpers import load_fixture
+
+    profile = TaobaoAdapter.profile
+    products = ProductParser(profile)
+    skus = SkuParser(profile)
+    xml = load_fixture("taobao_detail.xml").replace(
+        "</hierarchy>",
+        '<node text="缺货" resource-id="com.taobao.taobao:id/sku_stock" bounds="[0,930][10,940]" />'
+        '<node text="¥18.90" resource-id="com.taobao.taobao:id/sku_price"'
+        ' bounds="[0,940][10,950]" />'
+        "</hierarchy>",
+    )
+    tree = parse_ui_tree(xml)
+    parsed, _ = skus.parse(tree, price=products.extract_purchase_sku_price(tree), strict=True)
+    (sku,) = parsed
+    assert sku.available is False
+    assert sku.price == 18.90
+    assert sku.price_verified
+
+    tree = parse_ui_tree(xml.replace('text="¥18.90"', 'text="会员价¥18.90"'))
+    assert products.extract_purchase_sku_price(tree) is None
+    tree = parse_ui_tree(xml.replace("item.taobao.com", "item.taobao.com.example.org"))
+    assert products.parse_detail(tree).product_id is None
+
+
+@pytest.mark.parametrize(
+    ("package_label", "target_unit", "expected"),
+    [
+        ("500g", "kg", "1/2"),
+        ("1.5L", "毫升", "1500"),
+        ("500张", "张", "500"),
+        ("500张×3包", "张", None),
+        ("500ml", "kg", None),
+    ],
+)
+def test_purchase_size_converts_only_compatible_units(
+    package_label: str, target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="pack", attributes={"包装量": package_label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (Fraction(expected) if expected is not None else None)
+
+
+def test_purchase_price_reports_total_quantity_and_unit_cost_after_rounding_packs() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=2, unit="kg", region="测试地区")
+    detail = ProductDetail(
+        platform="taobao",
+        title="测试商品",
+        product_id="1",
+        shipping=2,
+        specifications={"delivery_region": "测试地区", "available_packages": 3},
+        purchase_evidence={"delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    product = Product(platform="taobao", title="测试商品", product_id="1")
+    sku = SKU(
+        sku_id="pack",
+        attributes={"净含量": "750g"},
+        selected=True,
+        available=True,
+        price=10,
+        price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    assert product.actual_price == 32
+    assert product.purchase_price is not None
+    assert product.purchase_price.packages == 3
+    assert product.purchase_price.quantity == 2.25
+    assert product.purchase_price.unit == "kg"
+    assert product.purchase_price.unit_price == 14.2222
+
+
+def test_purchase_resume_keeps_verification_budget_after_later_page_failure() -> None:
+    from models.product import ProductDetail
+    from models.result import SearchParams
+    from models.sku import SKU
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    class InterruptedPages(FakeAdapter):
+        page = 1
+        fail = True
+
+        def search(self, keyword: str) -> bool:
+            self.page = 1
+            return super().search(keyword)
+
+        def get_product_list(self) -> list[Product]:
+            if self.page == 2 and self.fail:
+                raise RuntimeError("timeout")
+            return [
+                Product(
+                    platform="taobao",
+                    title=f"测试报价{self.page}",
+                    product_id=str(self.page),
+                    source_ref=f"offer-{self.page}",
+                )
+            ]
+
+        def scroll_next(self) -> bool:
+            if self.page == 2:
+                return False
+            self.page = 2
+            return True
+
+        def get_product_detail(self) -> ProductDetail:
+            return ProductDetail(
+                platform="taobao",
+                title="测试报价1",
+                product_id="1",
+                shipping=0,
+                product_url="https://example.com/offer/1",
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+                    for key in ("delivery", "link")
+                },
+            )
+
+        def get_skus(self) -> list[SKU]:
+            return [SKU(sku_id="a4", available=True, selected=True, price=10, price_verified=True)]
+
+    adapter = InterruptedPages(load_fixture("taobao_list.xml"))
+    service, _, tasks = _service(adapter)
+    first = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="打印纸",
+            verify_limit=1,
+            purchase=PurchaseRequirements(region="测试地区"),
+        )
+    )
+    assert [product.product_id for product in first.products] == ["1"]
+    assert first.stats[0].status == "failed"
+    task_id = first.stats[0].task_id
+    assert task_id is not None
+    assert tasks.load(task_id).purchase_verify_attempts == 1
+
+    adapter.fail = False
+    resumed = service.resume(task_id)
+    assert [product.product_id for product in resumed.products] == ["1"]
+    assert resumed.purchase is not None
+    assert resumed.purchase.coverage["taobao"].verify_attempts == 1
+    assert [offer.product.product_id for offer in resumed.purchase.pending] == ["2"]
+    assert adapter.opened == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "fee", "expected_status", "expected_fee"),
+    [
+        ("可配送", "运费：¥5.00", "confirmed", 5),
+        ("可配送", "包邮", "confirmed", 0),
+        ("可配送", "满99元包邮", "confirmed", None),
+        ("不配送", "包邮", "rejected", None),
+        ("配送状态加载中", "包邮", None, None),
+    ],
+)
+def test_purchase_delivery_requires_explicit_region_status_and_shipping(
+    status: str, fee: str, expected_status: str | None, expected_fee: float | None
+) -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+    from services.product_parser import ProductParser
+    from tests.helpers import load_fixture
+
+    panel = (
+        '<node resource-id="com.taobao.taobao:id/delivery_panel" bounds="[0,930][100,990]">'
+        '<node resource-id="com.taobao.taobao:id/delivery_region" text="测试地区"'
+        ' bounds="[0,930][90,940]" />'
+        f'<node resource-id="com.taobao.taobao:id/delivery_status" text="{status}"'
+        ' bounds="[0,940][90,950]" />'
+        f'<node resource-id="com.taobao.taobao:id/shipping_fee" text="{fee}"'
+        ' bounds="[0,950][90,960]" /></node>'
+    )
+    xml = load_fixture("taobao_detail.xml").replace("</hierarchy>", panel + "</hierarchy>")
+    parser = ProductParser(TaobaoAdapter.profile)
+    detail = parser.parse_purchase_detail(parse_ui_tree(xml))
+    evidence = detail.purchase_evidence.get("delivery")
+    assert (evidence.status if evidence else None) == expected_status
+    assert detail.shipping == expected_fee
+
+    # A second conflicting delivery panel makes the screen ambiguous.
+    if status == "可配送":
+        conflict = panel.replace("可配送", "不配送").replace(
+            "[0,930][100,990]", "[0,990][100,1090]"
+        )
+        detail = parser.parse_purchase_detail(
+            parse_ui_tree(xml.replace("</hierarchy>", conflict + "</hierarchy>"))
+        )
+        assert "delivery" not in detail.purchase_evidence
+        assert detail.shipping is None
+
+
+def test_purchase_terms_distinguish_conflicting_services_and_expired_links() -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+    from services.product_parser import ProductParser
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+    from tests.helpers import load_fixture
+
+    def field(name: str, value: str) -> str:
+        return (
+            f'<node resource-id="com.taobao.taobao:id/{name}" text="{value}"'
+            ' bounds="[0,950][90,960]" />'
+        )
+
+    markup = "".join(
+        [
+            field("product_condition", "二手"),
+            field("service_tag", "支持退货"),
+            field("service_tag", "不支持退货"),
+            field("service_tag", "不支持换货"),
+            field("service_tag", "支持保修"),
+            field("product_status", "商品已下架"),
+        ]
+    )
+    xml = load_fixture("taobao_detail.xml").replace("</hierarchy>", markup + "</hierarchy>")
+    parser = ProductParser(TaobaoAdapter.profile)
+    detail = parser.parse_purchase_detail(parse_ui_tree(xml))
+    assert detail.specifications["condition"] == "used"
+    assert detail.service_tags == ["保修"]
+    assert "service:退货" not in detail.purchase_evidence
+    assert detail.purchase_evidence["service:换货"].status == "rejected"
+
+    request = PurchaseRequirements(condition="new", service_tags=["换货"])
+    product = Product(platform="taobao", title="测试商品", product_id="123456")
+    collect_purchase_evidence(product, detail, [], request)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+    assert not verified and not result.pending
+    assert excluded[0].reason == "purchase:link,condition,service:换货"
+
+    conflict = xml.replace("</hierarchy>", field("product_status", "商品在售") + "</hierarchy>")
+    conflicting_detail = parser.parse_purchase_detail(parse_ui_tree(conflict))
+    assert "link" not in conflicting_detail.purchase_evidence
+
+
+def test_missing_required_service_is_pending_with_specific_check() -> None:
+    from services.recommendation import classify_purchase
+
+    product = Product(platform="taobao", title="测试商品")
+    _, result = classify_purchase([product], PurchaseRequirements(service_tags=["退货"]), [])
+    assert result.pending[0].checks["service:退货"] == "核对售后条款是否提供「退货」"
+
+
+def test_purchase_open_relocates_card_and_never_clicks_an_unmatched_reference() -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver, load_fixture
+
+    xml = load_fixture("taobao_list.xml")
+    driver = FakeDriver(xml)
+    controller = DeviceController(driver)
+    adapter = TaobaoAdapter(controller, sleep=lambda _: None)
+    product = adapter.get_product_list()[0]
+    old_tree = controller.get_ui_tree(refresh=False)
+    assert product.source_ref is not None
+    old_center = old_tree.get(product.source_ref).center
+
+    driver.xml = xml.replace("[0,220][540,900]", "[0,220][540,800]")
+    assert adapter.open_purchase_product(product)
+    assert driver.clicks[-1] != old_center
+
+    driver.xml = xml.replace(product.title, "另一个不同规格的商品")
+    assert not adapter.open_purchase_product(product)
+    assert len(driver.clicks) == 1
+
+
+@pytest.mark.parametrize(("opened_id", "expected", "canonical_supported"), [
+    ("123", "confirmed", True),
+    ("123", "confirmed", False),
+    ("456", "rejected", True),
+])
+def test_taobao_purchase_link_reopens_and_compares_product_id(
+    opened_id, expected, canonical_supported,
+) -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent, parse_foreground_intent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver, load_fixture
+
+    url = "https://e.tb.cn/h.TestLink?tk=test"
+    canonical = "https://item.taobao.com/item.htm?id=123"
+    activity = "com.taobao.taobao/com.taobao.android.detail.alittdetail.TTDetailActivity"
+    original = parse_foreground_intent(f"""
+      topResumedActivity=ActivityRecord{{old u0 {activity}}} t2}}
+      * Hist #2: ActivityRecord{{other u0 {activity}}} t2}}
+        Intent {{ dat=http://item.taobao.com/item.htm?id=999 }}
+      * Hist #1: ActivityRecord{{old u0 {activity}}} t2}}
+        Intent {{ dat=http://item.taobao.com/item.htm?id=123 }}
+    """)
+    assert original is not None
+
+    class LinkDriver(FakeDriver):
+        current = original
+
+        def foreground_intent(self) -> ActivityIntent | None:
+            return self.current
+
+        def view_uri(self, package_name: str, uri: str) -> bool:
+            if uri == canonical and not canonical_supported:
+                return False
+            assert package_name == "com.taobao.taobao"
+            assert uri == (canonical if canonical_supported else url)
+            self.current = ActivityIntent(
+                "reopened", package_name, activity.split("/")[1],
+                f"http://item.taobao.com/item.htm?id={opened_id}",
+            )
+            return True
+
+        def press_back(self) -> None:
+            super().press_back()
+            self.current = original
+
+    fixture = load_fixture("taobao_detail.xml")
+    fixture = fixture.replace("https://item.taobao.com/item.htm?id=123456", url)
+    driver = LinkDriver(fixture)
+    adapter = TaobaoAdapter(DeviceController(driver), sleep=lambda _: None)
+    assert not adapter._allowed_product_url("https://e.tb.cn.example.org/h.TestLink")
+    assert not adapter._allowed_product_url("https://e.tb.cn@outside.example/h.TestLink")
+    detail = adapter.get_purchase_detail()
+    assert detail.product_id == "123"
+    assert detail.product_url == (canonical if canonical_supported else url)
+    assert detail.purchase_evidence["link"].status == expected
+    assert driver.current == original
+    assert driver.back_count == 1
+
+
+def test_ocr_listing_without_id_requires_matching_title_and_verified_link() -> None:
+    from models.product import ProductDetail
+    from services.recommendation import collect_purchase_evidence
+
+    product = Product(
+        platform="taobao", title="：打印纸 晨光A4复印打印纸70g500张",
+        data_source="ocr", source_ref="ocr:100,300",
+    )
+    detail = ProductDetail(platform="taobao", title="晨光A4复印打印纸70g500张办公用纸",
+                           product_id="123")
+    request = PurchaseRequirements()
+    collect_purchase_evidence(product, detail, [], request)
+    assert "identity" not in product.purchase_evidence
+
+    detail.purchase_evidence["link"] = PurchaseEvidence(status="confirmed", checked_at=now_cn())
+    collect_purchase_evidence(product, detail, [], request)
+    assert product.purchase_evidence["identity"].status == "confirmed"
+
+    detail.title = "晨光A4复印打印纸80g500张办公用纸"
+    collect_purchase_evidence(product, detail, [], request)
+    assert "identity" not in product.purchase_evidence

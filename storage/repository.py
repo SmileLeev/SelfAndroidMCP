@@ -17,12 +17,28 @@ def product_storage_id(product: Product) -> str:
     return hashlib.sha1(f"{product.platform}|{basis}".encode()).hexdigest()
 
 
+def purchase_offer_storage_id(task_id: str, product: Product) -> str:
+    """采购报价按任务隔离，避免核价结果覆盖通用缓存。"""
+    if product.product_id:
+        offer = ("product", product.product_id)
+    else:
+        offer = (
+            "listing",
+            product_storage_id(product),
+            product.shop_name,
+            product.display_price,
+            None if product.shop_name else product.collected_at.isoformat(),
+        )
+    encoded = json.dumps(offer, ensure_ascii=False).encode()
+    return f"purchase:{task_id}:{hashlib.sha256(encoded).hexdigest()}"
+
+
 class ProductRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    def upsert(self, product: Product) -> str:
-        record_id = product_storage_id(product)
+    def upsert(self, product: Product, *, record_id: str | None = None) -> str:
+        record_id = record_id or product_storage_id(product)
         timestamp = now_cn().isoformat()
         self.database.execute(
             """
@@ -80,9 +96,10 @@ class ProductRepository:
             return []
         placeholders = ",".join("?" for _ in ids)
         rows = self.database.query(
-            f"SELECT product_json FROM products WHERE id IN ({placeholders})", tuple(ids)
+            f"SELECT id, product_json FROM products WHERE id IN ({placeholders})", tuple(ids)
         )
-        return [Product.model_validate_json(row["product_json"]) for row in rows]
+        products = {row["id"]: Product.model_validate_json(row["product_json"]) for row in rows}
+        return [products[key] for key in dict.fromkeys(ids) if key in products]
 
     def delete_many(self, ids: list[str]) -> int:
         if not ids:

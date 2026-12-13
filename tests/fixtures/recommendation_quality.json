@@ -1,0 +1,15 @@
+{
+  "baseline_commit": "d4d5430",
+  "cases": [
+    {"id":"A01","request":{"sku":{"规格":"500张"}},"observed":{"listing":"A4复印纸","detail":"A5复印纸","selected_sku":"100张"},"expected":{"eligibility":"excluded","reason":"商品或规格不符"}},
+    {"id":"A02","request":{"quantity":600,"unit":"张"},"observed":{"package_quantity":500,"sku_price":10,"shipping":0},"expected":{"packages":2,"total":20,"unit_price":0.02}},
+    {"id":"A03","request":{"region":"测试地区"},"observed":[{"stock":false},{"delivery":false},{"stock":null}],"expected":["excluded","excluded","pending"]},
+    {"id":"A04","request":{"region":"测试地区"},"observed":{"sku_price":10,"shipping":null},"baseline":{"final_price":10,"verified":true},"expected":{"eligibility":"pending","verified_total":null}},
+    {"id":"A05","observed":{"listing_price":8,"ocr_price":80,"matched_detail_price":8},"expected":{"sku_price":8},"unmatched_expected":{"eligibility":"pending"}},
+    {"id":"A06","observed":{"sku_price":20,"shipping":0,"member_price":10,"member_eligible":null},"baseline":{"final_price":10,"verified":true},"expected":{"unconditional_total":20,"conditional_total":10}},
+    {"id":"A07","request":{"max_pages":2,"limit":1},"observed":{"page_1":["错规格"],"page_2":["匹配规格"]},"expected":{"page":2,"eligible":1}},
+    {"id":"A08","observed":[{"platform":"taobao","shop_name":"样本店甲","title":"同款打印纸","actual_price":10},{"platform":"taobao","shop_name":"样本店乙","title":"同款打印纸","actual_price":10}],"expected":{"distinct_offers":2}},
+    {"id":"A09","observed":[{"link_state":"expired"},{"price_state":"stale"}],"expected":["excluded","pending"]},
+    {"id":"A10","observed":{"taobao":"timeout","jd":"completed"},"expected":{"keep_platforms":["jd"],"report_platforms":["taobao"],"cancelled_resumable":false}}
+  ]
+}

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_serializer, model_validator
 
 from models.product import Product
+from models.recommendation import PurchaseRequirements
 
 
 class PriceResult(BaseModel):
@@ -26,6 +27,14 @@ class ExcludedItem(BaseModel):
     product_ref: str | None = None
     title: str | None = None
     reason: str
+    evidence_reasons: dict[str, str] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _omit_missing_evidence(self, handler):
+        data = handler(self)
+        if not self.evidence_reasons:
+            data.pop("evidence_reasons", None)
+        return data
 
 
 class PlatformStat(BaseModel):
@@ -52,6 +61,7 @@ class SearchParams(BaseModel):
     platforms: list[str]
     keyword: str
     filters: dict[str, Any] = Field(default_factory=dict)
+    purchase: PurchaseRequirements | None = None
     limit: int = 50
     verify_sku: bool = True
     verify_limit: int = 10
@@ -72,6 +82,33 @@ class SearchParams(BaseModel):
         return data
 
 
+class PurchaseCandidate(BaseModel):
+    product: Product
+    missing: list[str] = Field(default_factory=list)
+    stale: list[str] = Field(default_factory=list)
+    checks: dict[str, str] = Field(default_factory=dict)
+
+
+class PurchaseCoverage(BaseModel):
+    scanned: int = 0
+    verify_attempts: int = 0
+    stop_reason: str | None = None
+
+
+class PurchaseChoice(BaseModel):
+    rank: int
+    role: Literal["lowest_verified_price", "verified_alternative"]
+    total: float
+    matching_preferences: list[str] = Field(default_factory=list)
+
+
+class PurchaseResult(BaseModel):
+    status: Literal["verified", "pending", "empty"]
+    pending: list[PurchaseCandidate] = Field(default_factory=list)
+    coverage: dict[str, PurchaseCoverage] = Field(default_factory=dict)
+    choices: list[PurchaseChoice] = Field(default_factory=list)
+
+
 class SearchResult(BaseModel):
     keyword: str
     platforms: list[str]
@@ -79,3 +116,4 @@ class SearchResult(BaseModel):
     excluded: list[ExcludedItem] = Field(default_factory=list)
     stats: list[PlatformStat] = Field(default_factory=list)
     duration_ms: int = 0
+    purchase: PurchaseResult | None = None

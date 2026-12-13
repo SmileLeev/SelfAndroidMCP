@@ -1,0 +1,46 @@
+{
+  "budget": {
+    "platforms": ["taobao", "jd"],
+    "max_pages_per_platform": 2,
+    "verify_attempts_per_platform": 2,
+    "timeout_seconds": 30
+  },
+  "samples": {
+    "错规格与后页低价": {
+      "offers": {
+        "wrong-sku": {"status": "unavailable"},
+        "higher": {"status": "purchasable", "total": "15.25"},
+        "lower": {"status": "purchasable", "total": "12.00"}
+      },
+      "baseline": {
+        "recommendations": [{"offer_id": "wrong-sku", "total": "8"}, {"offer_id": "higher", "total": "15.25"}],
+        "duration_ms": 1000
+      },
+      "candidate": {
+        "recommendations": [{"offer_id": "lower", "total": "12.00"}],
+        "duration_ms": 1400
+      }
+    },
+    "运费未知": {
+      "offers": {
+        "unknown-shipping": {"status": "unknown"}
+      },
+      "baseline": {
+        "recommendations": [{"offer_id": "unknown-shipping", "total": "6"}],
+        "duration_ms": 800
+      },
+      "candidate": {"recommendations": [], "duration_ms": 1000}
+    },
+    "单平台失败与错价": {
+      "offers": {
+        "known-offer": {"status": "purchasable", "total": "8"}
+      },
+      "baseline": {"recommendations": [], "duration_ms": 5000, "failed_platforms": ["taobao"]},
+      "candidate": {
+        "recommendations": [{"offer_id": "known-offer", "total": "6"}],
+        "duration_ms": 5000,
+        "failed_platforms": ["taobao"]
+      }
+    }
+  }
+}

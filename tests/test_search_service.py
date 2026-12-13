@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from core.device import DeviceController
-from models.product import ProductDetail, now_cn
+from models.product import Product, ProductDetail, now_cn
 from models.result import SearchParams
 from models.sku import SKU
 from services.price_calculator import calculate_actual_price
@@ -76,6 +76,18 @@ class FakeAdapter:
                 selected=True,
             )
         ]
+
+    def open_purchase_product(self, product: Product) -> bool:
+        return self.open_product(product.source_ref)
+
+    def get_purchase_detail(self) -> ProductDetail:
+        return self.get_product_detail()
+
+    def get_purchase_skus(self) -> list[SKU]:
+        return self.get_skus()
+
+    def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+        return self.get_purchase_detail(), self.get_purchase_skus()
 
     def get_actual_price(self, sku: SKU, shipping: float | None = None):
         return calculate_actual_price(
@@ -186,6 +198,103 @@ def test_manual_takeover_can_resume_after_user_action() -> None:
 
     assert resumed.stats[0].status == "completed"
     assert len(resumed.products) == 2
+
+
+def test_manual_resume_preserves_a_verified_current_results_page() -> None:
+    class Adapter(ManualThenOkAdapter):
+        search_calls = 0
+
+        def search(self, keyword):
+            self.search_calls += 1
+            return super().search(keyword)
+
+        def has_search_results(self, keyword):
+            return not self.captcha and keyword == "A4打印纸"
+
+    adapter = Adapter()
+    service, _, tasks = _service(adapter)
+    service.search(SearchParams(platforms=["taobao"], keyword="A4打印纸"))
+    task = tasks.list_all()[0]
+    assert task.status.value == "manual_required"
+    adapter.captcha = False
+
+    result = service.resume(task.task_id)
+    assert result.stats[0].status == "completed"
+    assert adapter.search_calls == 1
+
+
+@pytest.mark.parametrize(("status", "option_prefix", "matched"), [
+    ("confirmed", None, True),
+    ("rejected", None, True),
+    ("confirmed", "多品牌RTX3060 12G随机发货", True),
+    ("confirmed", "多品牌RTX3060 12G随机发货", False),
+])
+def test_purchase_identity_recheck_receives_original_list_card(status, option_prefix, matched):
+    from models.recommendation import PurchaseEvidence, PurchaseRequirements
+
+    class Adapter(FakeAdapter):
+        returned = False
+
+        def get_product_list(self):
+            return [Product(platform="taobao", title="二手RTX3060 12G随机发货",
+                            display_price=2080, source_ref="ocr:90,100", data_source="ocr")]
+
+        def read_purchase_offer(self):
+            when = now_cn()
+            detail = ProductDetail(
+                platform="taobao", title="多型号显卡商品详情", product_id="123",
+                product_url="https://item.taobao.com/item.htm?id=123", shipping=0,
+                specifications={"delivery_region": "上海市浦东新区"},
+                purchase_evidence={
+                    key: PurchaseEvidence(status="confirmed", checked_at=when)
+                    for key in ("link", "delivery")
+                },
+            )
+            sku = SKU(
+                sku_id="3060-12g", attributes={"型号": "RTX 3060", "显存": "12GB"},
+                selected=True, available=True, price=2080, price_verified=True,
+            )
+            return detail, [sku]
+
+        def read_targeted_purchase_offer(self, prefix):
+            assert prefix == option_prefix
+            detail, skus = self.read_purchase_offer()
+            skus[0].sku_id = (
+                "多品牌 RTX3060 12G 随机发货 ¥2080" if matched else
+                "七彩虹RTX3060 12G双风扇"
+            )
+            return detail, skus
+
+        def back_to_list(self):
+            self.returned = True
+
+        def recheck_purchase_identity(self, listed, expected):
+            assert self.returned and listed.product_url is None and expected == "123"
+            assert listed.source_ref == "ocr:90,100"
+            return PurchaseEvidence(status=status, checked_at=now_cn())
+
+    service, _, _ = _service(Adapter("<hierarchy />"))
+    result = service.search(SearchParams(
+        platforms=["taobao"], keyword="RTX3060",
+        purchase=PurchaseRequirements(
+            sku={"型号": "RTX 3060", "显存": "12GB"}, region="上海市浦东新区",
+            sku_option_prefix=option_prefix,
+        ),
+    ))
+    if not matched:
+        assert not result.products and result.purchase.pending[0].product.actual_price is None
+        assert "sku" in result.purchase.pending[0].missing
+        assert option_prefix in result.purchase.pending[0].checks["sku"]
+    elif status == "confirmed":
+        assert len(result.products) == 1 and result.products[0].actual_price == 2080
+        assert result.products[0].price_verified
+        assert result.products[0].specifications["verified_sku_attributes"] == {
+            "型号": "RTX 3060", "显存": "12GB",
+        }
+        assert result.stats[0].verified == 1 and result.stats[0].excluded == 0
+    else:
+        assert not result.products
+        assert result.stats[0].verified == 0 and result.stats[0].excluded == 1
 
 
 def test_search_applies_price_filter_locally() -> None:

@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
+
+from models.recommendation import PurchasePriceBreakdown, PurchasePromotion, PurchaseRequirements
 from models.result import PriceResult
 
 
@@ -69,4 +74,90 @@ def calculate_actual_price(
         unit_price=compute_unit_price(final_price, quantity),
         verified=verified,
         notes=notes,
+    )
+
+
+def calculate_purchase_total(
+    *,
+    package_price: Decimal | None,
+    shipping: Decimal | None,
+    requested_quantity: int,
+    package_quantity: int | None,
+) -> tuple[int, Decimal] | None:
+    """计算已知包装与运费的无条件总价，运费按整笔采购计。"""
+    if requested_quantity <= 0:
+        raise ValueError("requested_quantity must be positive")
+    if package_price is None or shipping is None or package_quantity is None:
+        return None
+    if package_quantity <= 0:
+        raise ValueError("package_quantity must be positive")
+    for amount in (package_price, shipping):
+        if not amount.is_finite() or amount < 0:
+            raise ValueError("amount must be finite and non-negative")
+    packages = (requested_quantity + package_quantity - 1) // package_quantity
+    total = (package_price * packages + shipping).quantize(Decimal("0.01"), ROUND_HALF_UP)
+    return packages, total
+
+
+def price_purchase_offer(
+    *,
+    package_price: Decimal,
+    shipping: Decimal,
+    packages: int,
+    package_quantity: Fraction,
+    request: PurchaseRequirements,
+    promotions: list[PurchasePromotion],
+    now: datetime,
+) -> tuple[Decimal, PurchasePriceBreakdown]:
+    """在完整的基础报价上比较独立优惠，资格未知的金额仅供复核。"""
+    cent = Decimal("0.01")
+    subtotal = package_price * packages
+    base_total = (subtotal + shipping).quantize(cent, ROUND_HALF_UP)
+    best_total = base_total
+    best_label = None
+    conditional: dict[str, float] = {}
+
+    for promotion in promotions:
+        if promotion.eligible is False or subtotal < promotion.minimum_subtotal:
+            continue
+        adjusted_subtotal = (
+            max(Decimal(0), subtotal - promotion.amount)
+            if promotion.kind == "order_discount"
+            else promotion.amount * packages
+        )
+        total = (adjusted_subtotal + shipping).quantize(cent, ROUND_HALF_UP)
+        if total >= base_total:
+            continue
+        if not (
+            promotion.eligible is True
+            and promotion.checked_at is not None
+            and 0
+            <= (now - promotion.checked_at).total_seconds()
+            <= request.evidence_max_age_seconds
+        ):
+            amount = float(total)
+            conditional[promotion.label] = min(amount, conditional.get(promotion.label, amount))
+        elif total < best_total:
+            best_total = total
+            best_label = promotion.label
+
+    quantity = packages * package_quantity
+    unit_price = None
+    if request.unit is not None:
+        unit_cost = best_total * quantity.denominator / quantity.numerator
+        unit_price = float(unit_cost.quantize(Decimal("0.0001"), ROUND_HALF_UP))
+
+    return best_total, PurchasePriceBreakdown(
+        packages=packages,
+        quantity=float(quantity),
+        unit=request.unit,
+        subtotal=float(subtotal),
+        shipping=float(shipping),
+        base_total=float(base_total),
+        unit_price=unit_price,
+        applied_promotion=best_label,
+        applied_discount=float(base_total - best_total),
+        conditional_totals={
+            label: total for label, total in conditional.items() if total < float(best_total)
+        },
     )

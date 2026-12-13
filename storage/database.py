@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from threading import Lock
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS products (
@@ -45,18 +46,21 @@ class Database:
         if path != ":memory:":
             Path(path).expanduser().parent.mkdir(parents=True, exist_ok=True)
         self.path = path
+        self._lock = Lock()
         self.connection = sqlite3.connect(path, check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
         self.connection.executescript(_SCHEMA)
         self.connection.commit()
 
     def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
-        cursor = self.connection.execute(sql, params)
-        self.connection.commit()
-        return cursor
+        with self._lock:
+            with self.connection:
+                return self.connection.execute(sql, params)
 
     def query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
-        return list(self.connection.execute(sql, params).fetchall())
+        with self._lock:
+            return self.connection.execute(sql, params).fetchall()
 
     def close(self) -> None:
-        self.connection.close()
+        with self._lock:
+            self.connection.close()

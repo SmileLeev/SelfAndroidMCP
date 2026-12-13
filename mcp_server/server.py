@@ -4,8 +4,10 @@ import argparse
 import json
 import logging
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from threading import Lock
 from typing import Any, TextIO
 
 from core.config import Config, load_config
@@ -14,6 +16,7 @@ from mcp_server.shopping_tools import build_tools
 
 PROTOCOL_VERSION = "2024-11-05"
 logger = logging.getLogger(__name__)
+_TASK_CONTROL_TOOLS = {"listTasks", "getTaskProgress", "pauseTask", "cancelTask"}
 
 
 def _error(message_id: Any, code: int, message: str) -> dict:
@@ -97,7 +100,7 @@ class McpServer:
         if not isinstance(params, dict):
             return _error(message_id, -32602, "params must be an object")
         name = params.get("name")
-        tool = self._tools.get(name)
+        tool = self._tools.get(name) if isinstance(name, str) else None
         if tool is None:
             return _error(message_id, -32602, f"unknown tool: {name}")
         arguments = params.get("arguments") or {}
@@ -129,19 +132,35 @@ class McpServer:
             )
 
     def serve(self, stdin: TextIO, stdout: TextIO) -> None:
-        for line in stdin:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                message = json.loads(line)
-            except json.JSONDecodeError as exc:
-                response: dict | None = _error(None, -32700, f"parse error: {exc}")
-            else:
-                response = self.handle(message)
+        output_lock = Lock()
+
+        def write(response: dict | None) -> None:
             if response is not None:
-                stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
-                stdout.flush()
+                with output_lock:
+                    stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
+                    stdout.flush()
+
+        def dispatch(message: Any) -> None:
+            write(self.handle(message))
+
+        # Serialize device operations while the reader handles task controls.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            for line in stdin:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    message = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    write(_error(None, -32700, f"parse error: {exc}"))
+                    continue
+                if isinstance(message, dict) and message.get("method") == "tools/call":
+                    params = message.get("params")
+                    name = params.get("name") if isinstance(params, dict) else None
+                    if isinstance(name, str) and name not in _TASK_CONTROL_TOOLS:
+                        worker.submit(dispatch, message)
+                        continue
+                dispatch(message)
 
 
 def build_server(config: Config | None = None) -> McpServer:

@@ -1,18 +1,23 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from threading import Lock
 
 from adapters import build_adapter
 from adapters.base import BaseShoppingAdapter
+from adapters.douyin import resolve_douyin_product_url
 from core.config import Config, SearchConfig
 from core.device import DeviceController
 from models.product import Product
+from models.recommendation import PurchaseRequirements
 from models.result import SearchParams
 from models.task import TaskContext, TaskStatus
 from perception.ocr import OcrFallback, build_ocr_engine
 from perception.pipeline import PerceptionPipeline
 from services.comparator import Comparator
 from services.price_calculator import calculate_actual_price
+from services.product_parser import product_id_from_url
+from services.recommendation import classify_purchase, collect_purchase_evidence
 from services.search import SearchService
 from storage.database import Database
 from storage.repository import ProductRepository, TaskRepository
@@ -47,11 +52,13 @@ def build_service(config: Config, controller: DeviceController) -> SearchService
 
 def _lazy_service(factory: Callable[[], SearchService]) -> Callable[[], SearchService]:
     holder: dict[str, SearchService] = {}
+    lock = Lock()
 
     def get() -> SearchService:
-        if "service" not in holder:
-            holder["service"] = factory()
-        return holder["service"]
+        with lock:
+            if "service" not in holder:
+                holder["service"] = factory()
+            return holder["service"]
 
     return get
 
@@ -82,7 +89,10 @@ def tool_specs(
         return params.model_copy(update=updates)
 
     def search_products(arguments: dict) -> dict:
-        return get_service().search(_search_params(arguments)).model_dump(mode="json")
+        result = get_service().search(_search_params(arguments)).model_dump(mode="json")
+        if result.get("purchase") is None:
+            result.pop("purchase", None)
+        return result
 
     def collect_products(arguments: dict) -> dict:
         platform = arguments.get("platform")
@@ -105,7 +115,10 @@ def tool_specs(
         task_id = arguments.get("taskId")
         if not task_id:
             raise ValueError("taskId is required")
-        return get_service().resume(str(task_id)).model_dump(mode="json")
+        result = get_service().resume(str(task_id)).model_dump(mode="json")
+        if result.get("purchase") is None:
+            result.pop("purchase", None)
+        return result
 
     def _load_task(task_id: str) -> tuple[SearchService, TaskContext]:
         service = get_service()
@@ -153,29 +166,37 @@ def tool_specs(
 
     def pause_task(arguments: dict) -> dict:
         task_id = _require_task_id(arguments)
-        service, context = _load_task(task_id)
-        if context.status in _TERMINAL:
-            raise ValueError(f"task {task_id} is {context.status.value}, cannot pause")
-        service.control.request_pause(task_id)
-        if context.status is not TaskStatus.PAUSED:
-            context.update_status(TaskStatus.PAUSED)
-            service.tasks.save(context)
-        return _progress_payload(context)
+        with get_service().task_lock:
+            service, context = _load_task(task_id)
+            if context.status in _TERMINAL:
+                raise ValueError(f"task {task_id} is {context.status.value}, cannot pause")
+            service.control.request_pause(task_id)
+            if context.status is not TaskStatus.PAUSED:
+                context.update_status(TaskStatus.PAUSED)
+                service.tasks.save(context)
+            return _progress_payload(context)
 
     def cancel_task(arguments: dict) -> dict:
         task_id = _require_task_id(arguments)
-        service, context = _load_task(task_id)
-        if context.status in _TERMINAL:
-            raise ValueError(f"task {task_id} is {context.status.value}, cannot cancel")
-        service.control.request_cancel(task_id)
-        context.update_status(TaskStatus.CANCELLED)
-        service.tasks.save(context)
-        return _progress_payload(context)
+        with get_service().task_lock:
+            service, context = _load_task(task_id)
+            if context.status in _TERMINAL:
+                raise ValueError(f"task {task_id} is {context.status.value}, cannot cancel")
+            service.control.request_cancel(task_id)
+            context.update_status(TaskStatus.CANCELLED)
+            service.tasks.save(context)
+            return _progress_payload(context)
 
     def get_task_progress(arguments: dict) -> dict:
         task_id = _require_task_id(arguments)
         _, context = _load_task(task_id)
         return _progress_payload(context)
+
+    def list_tasks(_: dict) -> dict:
+        service = get_service()
+        if service.tasks is None:
+            raise RuntimeError("task repository is not configured")
+        return {"tasks": [_progress_payload(context) for context in service.tasks.list_all()]}
 
     def _adapter(platform: str) -> BaseShoppingAdapter:
         service = get_service()
@@ -196,7 +217,59 @@ def tool_specs(
         return {"skus": [sku.model_dump(mode="json") for sku in skus]}
 
     def verify_price(arguments: dict) -> dict:
-        adapter = _adapter(str(arguments.get("platform", "")))
+        platform = str(arguments.get("platform", ""))
+        if "productUrl" in arguments:
+            url = arguments["productUrl"]
+            if not isinstance(url, str) or "productRef" in arguments:
+                raise ValueError("标准商品链接和列表商品引用只能选其一")
+            request = PurchaseRequirements.model_validate(arguments.get("purchase"))
+            if platform == "douyin":
+                resolved = resolve_douyin_product_url(url)
+                if resolved is None:
+                    raise ValueError("请提供可解析为商品详情的抖音分享短链")
+                launch_url, item_id = resolved
+            else:
+                item_id = product_id_from_url(platform, url)
+                if not item_id or not item_id.isascii() or not item_id.isdigit():
+                    raise ValueError("请提供受支持平台的标准商品链接")
+                launch_url = {
+                    "jd": f"https://item.jd.com/{item_id}.html",
+                    "taobao": f"https://item.taobao.com/item.htm?id={item_id}",
+                    "pdd": f"https://mobile.yangkeduo.com/goods.html?goods_id={item_id}",
+                }[platform]
+            adapter = _adapter(platform)
+            service = get_service()
+            package = adapter.profile.package_name
+            if service.allowed_packages and package not in service.allowed_packages:
+                raise ValueError("商品所属 App 不在白名单")
+            if adapter.device.is_screen_on() is False:
+                raise ValueError("请解锁手机后继续核价")
+            if not adapter.device.view_uri(package, launch_url):
+                raise ValueError("商品链接未能在目标 App 打开")
+            adapter._sleep(1.2)
+            adapter._assert_foreground()
+            wait_for_route = getattr(adapter, "wait_for_purchase_route", None)
+            if wait_for_route:
+                wait_for_route()
+            read_target = getattr(adapter, "read_targeted_purchase_offer", None)
+            if request.sku_option_prefix and read_target:
+                detail, skus = read_target(request.sku_option_prefix)
+            else:
+                detail, skus = adapter.read_purchase_offer()
+            product = Product(
+                platform=platform, product_id=item_id, product_url=launch_url, title=detail.title,
+            )
+            collect_purchase_evidence(product, detail, skus, request)
+            excluded = []
+            verified, report = classify_purchase([product], request, excluded)
+            return {
+                "products": [item.model_dump(mode="json") for item in verified],
+                "purchase": report.model_dump(mode="json"),
+                "excluded": [item.model_dump(mode="json") for item in excluded],
+            }
+        if "purchase" in arguments:
+            raise ValueError("使用采购条件核价时请提供标准商品链接")
+        adapter = _adapter(platform)
         adapter.open_product(arguments.get("productRef"))
         detail = adapter.get_product_detail()
         skus = adapter.get_skus()
@@ -229,6 +302,7 @@ def tool_specs(
                     "platforms": {"type": "array", "items": {"type": "string"}},
                     "keyword": {"type": "string"},
                     "filters": {"type": "object"},
+                    "purchase": PurchaseRequirements.model_json_schema(),
                     "limit": {"type": "integer"},
                     "verify_sku": {"type": "boolean"},
                     "verify_limit": {"type": "integer"},
@@ -291,6 +365,12 @@ def tool_specs(
             "handler": cancel_task,
         },
         {
+            "name": "listTasks",
+            "description": "列出最近 50 个任务及其任务 ID，包括尚在运行的任务",
+            "inputSchema": {"type": "object", "properties": {}},
+            "handler": list_tasks,
+        },
+        {
             "name": "getTaskProgress",
             "description": "查询任务状态、当前页码、已采集数量与最近错误",
             "inputSchema": {
@@ -330,14 +410,22 @@ def tool_specs(
         },
         {
             "name": "verifyPrice",
-            "description": "按指定 SKU 验证实际到手价",
+            "description": "通过商品引用核价，或用受支持的商品链接和采购条件复核",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "platform": {"type": "string"},
                     "productRef": {"type": "string"},
+                    "productUrl": {"type": "string"},
+                    "purchase": PurchaseRequirements.model_json_schema(),
                 },
-                "required": ["platform", "productRef"],
+                "required": ["platform"],
+                "oneOf": [
+                    {"required": ["productRef"], "not": {"anyOf": [
+                        {"required": ["productUrl"]}, {"required": ["purchase"]},
+                    ]}},
+                    {"required": ["productUrl", "purchase"], "not": {"required": ["productRef"]}},
+                ],
             },
             "handler": verify_price,
         },
