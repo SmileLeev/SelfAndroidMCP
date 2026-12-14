@@ -3964,3 +3964,26 @@ def test_purchase_graphics_spec_is_not_treated_as_an_approximate_amount() -> Non
     reason = quantity_gap_reason(sku, PurchaseRequirements(unit="g"), None)
     assert reason is not None
     assert "未标注单件容量" in reason
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "1件6瓶"}, "瓶", "6"),
+        ({"规格": "1件6瓶"}, "件", "1"),
+        ({"数量": "2包500张"}, "张", "1000"),
+        ({"包装": "3支装500ml"}, "毫升", "1500"),
+        ({"规格": "500张100抽"}, "张", "1"),
+    ],
+)
+def test_purchase_count_and_amount_without_a_separator(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="flat", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)

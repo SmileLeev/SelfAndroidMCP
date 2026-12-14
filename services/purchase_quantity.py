@@ -24,6 +24,9 @@ _COMBO_LABEL = re.compile(
 )
 _COUNT_FIRST_LABEL = re.compile(rf"\s*({_NUMBER})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*")
 _COUNT_LAST_LABEL = re.compile(rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*")
+_OUTER_INNER_LABEL = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*({_NUMBER})\s*({_UNIT})\s*"
+)
 _LABEL_KEYS = ("数量", "包装量", "净含量")
 _EXTRA_AMOUNT_KEYS = (
     "规格", "商品规格", "长度", "尺寸", "线长", "重量", "包装", "装箱",
@@ -162,6 +165,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if count is None:
             return None
         return _ParsedLabel(text, Fraction(match[1]), match[2], count)
+    if match := _OUTER_INNER_LABEL.fullmatch(normalized):
+        # 「1件6瓶」「2包500张」把外层件数写在前面、单件数量写在后面。
+        outer_unit = match[2].removesuffix("装")
+        count = _positive_integer(match[1], minimum=1)
+        if outer_unit in _MULTIPLIER_UNITS and _physical_unit(match[4]) and count:
+            return _ParsedLabel(text, Fraction(match[3]), match[4], count, outer_unit)
     return None
 
 
