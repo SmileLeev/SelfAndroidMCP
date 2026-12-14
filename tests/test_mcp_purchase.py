@@ -1100,6 +1100,31 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 )
             ]
 
+    class ApproximateAdapter(PurchaseAdapter):
+        """按克采购内层件数带约数的杂粮面板时回放真实 stdio 结果。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="杂粮 500g 约20小包",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="approximate",
+                    attributes={"规格": "500g 约20小包"},
+                    selected=True,
+                    available=True,
+                    price=10,
+                    price_verified=True,
+                )
+            ]
+
     def run(request: dict, adapter_type: type[FakeAdapter] = PurchaseAdapter) -> Run:
         adapter = adapter_type(load_fixture("taobao_list.xml"))
         service, _, _ = _service(adapter)
@@ -1149,6 +1174,15 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
         },
         MiddleBoxAdapter,
     )
+    approximate_request = {"platforms": ["taobao"], "keyword": "杂粮"}
+    approximate_baseline = run(approximate_request, ApproximateAdapter)
+    approximate_candidate = run(
+        {
+            **approximate_request,
+            "purchase": {"region": "测试地区", "unit": "g", "quantity": 1000},
+        },
+        ApproximateAdapter,
+    )
     comparison = Comparison(
         budget=Budget(
             platforms={"taobao"},
@@ -1177,16 +1211,22 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 baseline=box_baseline,
                 candidate=box_candidate,
             ),
+            # 内层件数带约数时按克采购，首条建议就是 1000 克的可下单报价。
+            "带约数件数的杂粮按克采购": Sample(
+                offers={"verified": OfferLabel(status="purchasable", total=Decimal("22"))},
+                baseline=approximate_baseline,
+                candidate=approximate_candidate,
+            ),
         },
     )
     old, new = score(comparison, "baseline"), score(comparison, "candidate")
     assert old["unverified_recommendations"]["numerator"] == 1
     assert new["unverified_recommendations"]["numerator"] == 0
     assert old["top3_purchasable_hits"] == new["top3_purchasable_hits"]
-    # 首条建议在三条任务上都是可购买报价。
-    assert new["top1_purchasable_hits"] == {"numerator": 3, "denominator": 3, "rate": 1.0}
-    # 按袋、按盒采购的成交总价与人工标注一致，简化检索的原价不算命中最低价。
-    assert new["confirmed_price_accuracy"]["numerator"] == 3
+    # 首条建议在四条任务上都是可购买报价。
+    assert new["top1_purchasable_hits"] == {"numerator": 4, "denominator": 4, "rate": 1.0}
+    # 按袋、按盒、按克采购的成交总价与人工标注一致，简化检索的原价不算命中最低价。
+    assert new["confirmed_price_accuracy"]["numerator"] == 4
     assert old["confirmed_price_accuracy"]["numerator"] == 1
-    assert new["lowest_verified_price_hits"]["numerator"] == 3
+    assert new["lowest_verified_price_hits"]["numerator"] == 4
     assert old["lowest_verified_price_hits"]["numerator"] == 1
