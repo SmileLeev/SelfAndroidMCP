@@ -48,6 +48,10 @@ _CN_DIGITS = {
     "六": 6, "七": 7, "八": 8, "九": 9,
 }
 _CN_LEADING = re.compile(rf"^([一二两三四五六七八九十]+)(?={_UNIT})")
+_JIN_LIANG = re.compile(
+    rf"^(?P<jin>{_NUMBER}|[一二两三四五六七八九十]+)\s*斤\s*"
+    rf"(?P<liang>{_NUMBER}|[一二三四五六七八九十两]+)\s*两\s*(?:装)?$"
+)
 _LABEL_KEYS = ("数量", "包装量", "净含量")
 _EXTRA_AMOUNT_KEYS = (
     "规格", "商品规格", "长度", "尺寸", "线长", "重量", "净重", "容量", "包装", "装箱",
@@ -206,6 +210,20 @@ def _parse_mixed_slash(text: str, match: re.Match[str]) -> _ParsedLabel | None:
     return None
 
 
+def _small_count(text: str) -> int | None:
+    """读取「一」「两」「12」这类个位数量，用于斤两组合标注。"""
+    value = text.strip()
+    if value == "十":
+        return 10
+    if value in _CN_DIGITS:
+        return _CN_DIGITS[value]
+    if re.fullmatch(_NUMBER, value):
+        amount = Fraction(value)
+        if amount.denominator == 1:
+            return int(amount)
+    return None
+
+
 def _digitize_chinese(text: str) -> str | None:
     """「两袋装」「半斤」「一斤半」这类汉语数字换成阿拉伯数字后，再按通用规则解析。"""
     if text.startswith("半") and len(text) > 1:
@@ -329,6 +347,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             and count is not None
         ):
             normalized = f"{base}×{count}{total['unit']}"
+    if (jin_liang := _JIN_LIANG.fullmatch(normalized)) is not None:
+        # 「一斤二两」「两斤八两」按 1 斤 10 两换算成斤，支持克、斤、两核价。
+        jin = _small_count(jin_liang["jin"])
+        liang = _small_count(jin_liang["liang"])
+        if jin is not None and liang is not None and 1 <= liang < 10:
+            return _ParsedLabel(text, Fraction(jin * 10 + liang, 10), "斤")
     if (digitized := _digitize_chinese(normalized)) is not None:
         inner = _parse_label(digitized)
         if inner is not None and _physical_unit(inner.unit):

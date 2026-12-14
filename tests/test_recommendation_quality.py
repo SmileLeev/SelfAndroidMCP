@@ -4685,6 +4685,30 @@ def test_low_stock_labels_need_stock_wording(label: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("一斤二两", "g", "600"),
+        ("1斤2两", "斤", "6/5"),
+        ("两斤八两", "g", "1400"),
+        ("两斤八两", "两", "28"),
+        ("一斤二两装", "两", "12"),
+        ("一斤十二两", "g", None),
+    ],
+)
+def test_purchase_jin_liang_labels_are_read(
+    label: str, target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="jin-liang", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (Fraction(expected) if expected is not None else None)
+
+
+@pytest.mark.parametrize(
     ("attributes", "target_unit", "expected"),
     [
         ({"净含量(ml)": "500"}, "ml", "500"),
