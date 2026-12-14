@@ -187,6 +187,17 @@ def _informative_title(title: str) -> bool:
 _LOW_STOCK = re.compile(r"(?:最后|仅剩|只剩|库存仅剩?)\s*(\d{1,6})\s*件")
 
 
+def _region_covers(requested: str, observed: object) -> bool:
+    """详情页地址比请求更具体时，可用该页面地址的运费作为请求地区的证据。"""
+    if not isinstance(observed, str):
+        return False
+    if observed == requested:
+        return True
+    asked = re.sub(r"[\s\u3000]+", "", unicodedata.normalize("NFKC", requested))
+    shown = re.sub(r"[\s\u3000]+", "", unicodedata.normalize("NFKC", observed))
+    return bool(asked) and len(shown) > len(asked) and shown.startswith(asked)
+
+
 def _low_stock_label(prices: object) -> tuple[str, int] | None:
     """识别“最后 3 件”这类低库存提示，用于核对一次购买的数量。"""
     if not isinstance(prices, dict):
@@ -305,7 +316,10 @@ def collect_purchase_evidence(
         evidence.pop("delivery", None)
     else:
         observed_region = detail.specifications.get("delivery_region")
-        if observed_region != request.region:
+        matched_region = (
+            observed_region if _region_covers(request.region, observed_region) else None
+        )
+        if matched_region is None:
             evidence.pop("delivery", None)
             if isinstance(observed_region, str) and observed_region:
                 evidence["delivery"] = PurchaseEvidence(
@@ -313,7 +327,8 @@ def collect_purchase_evidence(
                     checked_at=detail.collected_at,
                     reason=(
                         f"详情页配送地区为「{observed_region}」，"
-                        f"与请求的「{request.region}」不一致"
+                        f"与请求的「{request.region}」不一致；"
+                        f"可将 purchase.region 设为「{observed_region}」重新核价"
                     ),
                 )
         elif (
@@ -321,7 +336,7 @@ def collect_purchase_evidence(
             and delivery.status == "confirmed"
             and _fresh(delivery, datetime.now(UTC), request.evidence_max_age_seconds)
         ):
-            product.specifications["verified_delivery_region"] = request.region
+            product.specifications["verified_delivery_region"] = matched_region
             product.shipping = detail.shipping
     if request.condition:
         condition_evidence = evidence.get("condition")

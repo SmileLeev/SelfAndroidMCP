@@ -2526,9 +2526,57 @@ def test_delivery_region_mismatch_names_both_regions() -> None:
     (pending,) = result.pending
     assert pending.missing == ["delivery", "total"]
     assert pending.checks["delivery"] == (
-        "详情页配送地区为「杭州市」，与请求的「上海市浦东新区」不一致"
+        "详情页配送地区为「杭州市」，与请求的「上海市浦东新区」不一致；"
+        "可将 purchase.region 设为「杭州市」重新核价"
     )
     assert pending.product.shipping is None and pending.product.actual_price is None
+
+
+def _region_probe(observed_region: str, requested_region: str):
+    from models.product import ProductDetail
+    from models.sku import SKU
+
+    request = PurchaseRequirements(sku={"规格": "A4"}, region=requested_region)
+    detail = ProductDetail(
+        platform="taobao", title="测试商品", product_id="1", shipping=0,
+        product_url="https://item.taobao.com/item.htm?id=1",
+        specifications={"delivery_region": observed_region},
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("delivery", "link")
+        },
+    )
+    sku = SKU(
+        sku_id="1", attributes={"规格": "A4"}, selected=True, available=True,
+        price=10, price_verified=True,
+    )
+    return Product(platform="taobao", title="测试商品", product_id="1"), detail, sku, request
+
+
+def test_a_more_specific_delivery_region_supports_the_requested_region() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _region_probe("上海市浦东新区", "上海")
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert choice.delivery_region == "上海市浦东新区"
+    assert (choice.shipping, choice.total) == (0, 10)
+
+
+def test_a_vaguer_delivery_region_stays_pending_with_the_observed_one() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _region_probe("上海", "上海市浦东新区")
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (pending,) = result.pending
+    assert "上海市浦东新区" in pending.checks["delivery"]
+    assert "purchase.region 设为「上海」" in pending.checks["delivery"]
 
 
 def test_purchase_terms_distinguish_conflicting_services_and_expired_links() -> None:
