@@ -286,7 +286,7 @@ _CN_NUMBER_CHARS = "".join(_CN_DIGITS) + _CN_ZERO + "".join(_CN_MAGNITUDES)
 _CN_LEADING = re.compile(rf"^([{_CN_NUMBER_CHARS}]+)(?={_UNIT})")
 # 「500g 两袋」「500ml 六瓶」用汉语数字写件数。
 _CN_COUNT_AFTER_AMOUNT = re.compile(
-    rf"^(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
+    rf"^(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})\s*"
     rf"(?P<count>[{_CN_NUMBER_CHARS}]+)\s*(?P<cunit>{_UNIT})(?:装)?$"
 )
 # 「2盒 每盒10片」「两盒 每盒10片」把件数写在每件内容量前面。
@@ -297,6 +297,11 @@ _COUNT_BEFORE_EACH = re.compile(
 )
 # 「42码 2双装」开头的鞋码只说明尺码。
 _SIZE_PREFIX = re.compile(rf"^{_NUMBER}\s*码\s+(?P<rest>.+)$")
+# 「100抽三层」「100抽3层」把层数紧接在件数后面写，同样只是纸张说明。
+_GLUED_LAYER = re.compile(
+    rf"(?<=[\u4e00-\u9fff0-9a-zA-Z])\s*(?:{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*"
+    rf"层(?:加厚|压花)?(?=\s|$)"
+)
 _JIN_LIANG = re.compile(
     rf"^(?P<jin>{_NUMBER}|[一二两三四五六七八九十]+)\s*斤\s*"
     rf"(?P<liang>{_NUMBER}|[一二三四五六七八九十两]+)\s*两\s*(?:装)?$"
@@ -1517,6 +1522,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     if "层" in normalized:
         stripped = _LAYER_SPEC.sub("", normalized)
         if "层" in stripped:
+            # 「100抽三层」「100抽3层」层数紧接在件数后面时同样只是纸张说明。
+            stripped = _GLUED_LAYER.sub(" ", stripped)
+        if "层" in stripped:
             # 「20包/箱 3层 100抽」「100抽×24包 3层」里单独写的层数同样只是纸张说明。
             stripped = _STANDALONE_LAYER.sub(" ", stripped)
         stripped = re.sub(r"\s{2,}", " ", stripped).strip()
@@ -1864,8 +1872,13 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             )
     if (cn_count := _CN_COUNT_AFTER_AMOUNT.fullmatch(normalized)) is not None:
         count = _chinese_number(cn_count["count"])
-        if count is not None and count >= 1:
-            # 「500g 两袋」「500g 三袋装」用汉语数字写件数时按容量乘件数读取。
+        if (
+            count is not None
+            and count >= 1
+            and _physical_unit(cn_count["unit"])
+            and _bare_unit(cn_count["cunit"]) in _COUNT_UNITS
+        ):
+            # 「500g 两袋」「500g两袋」用汉语数字写件数时按容量乘件数读取。
             normalized = (
                 f"{cn_count['amount']}{cn_count['unit']} "
                 f"{count}{cn_count['cunit']}"
