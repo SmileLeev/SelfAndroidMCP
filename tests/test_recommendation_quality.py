@@ -837,6 +837,15 @@ def test_blank_list_title_is_not_treated_as_a_title_mismatch() -> None:
     ) == ["12GB"]
 
 
+def test_page_label_list_title_is_not_treated_as_a_title_mismatch() -> None:
+    from services.recommendation import missing_title_terms
+
+    request = PurchaseRequirements(required_title_terms=["12GB"])
+
+    for label in ("商品详情", "淘宝", "纸"):
+        assert missing_title_terms(Product(platform="taobao", title=label), request) == []
+
+
 @pytest.mark.parametrize(("term", "title", "missing"), [
     ("RTX 3060", "RTX3060Ti 8G 显卡", True),
     ("RTX 3060", "RTX3060 Super 12G 显卡", True),

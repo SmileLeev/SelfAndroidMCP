@@ -183,6 +183,53 @@ def test_verify_price_url_enforces_required_title_terms(monkeypatch):
     assert "purchase.required_title_terms" in result["purchase"]["next_action"]
 
 
+def test_verify_price_url_reports_a_page_label_title_instead_of_excluding(monkeypatch):
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+    detail = ProductDetail(
+        platform="taobao",
+        title="商品详情",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={"delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    skus = [
+        SKU(
+            sku_id="black",
+            attributes={"颜色": "黑色"},
+            selected=True,
+            available=True,
+            price=10,
+            price_verified=True,
+        )
+    ]
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (detail, skus))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {"required_title_terms": ["12GB"], "region": "测试地区"},
+    })
+
+    assert not result["products"]
+    assert not result["excluded"]
+    assert result["purchase"]["status"] == "pending"
+    (pending,) = result["purchase"]["pending"]
+    assert pending["missing"] == ["sku", "stock", "total"]
+    assert "「商品详情」不是商品标题" in pending["checks"]["sku"]
+    assert "12GB" in pending["checks"]["sku"]
+
+
 def test_verify_price_url_keeps_the_offer_when_the_selected_sku_proves_the_terms(monkeypatch):
     from adapters.taobao import TaobaoAdapter
     from core.device import DeviceController

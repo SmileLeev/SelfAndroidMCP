@@ -135,10 +135,10 @@ def offer_is_fresh(
 
 
 def missing_title_terms(product: Product, request: PurchaseRequirements) -> list[str]:
-    """标题未读到时不据此排除，缺少的证据留给详情核价确认。"""
-    title = _canonical_attribute(product.title)
-    if not title:
+    """标题未读到或只是页签文案时不据此排除，缺少的证据留给详情核价确认。"""
+    if not _informative_title(product.title):
         return []
+    title = _canonical_attribute(product.title)
     return [
         value for value in request.required_title_terms
         if (term := _canonical_attribute(value)) and not _contains_title_term(title, term)
