@@ -3798,6 +3798,22 @@ def _conflicting_bracket_note(sku: SKU) -> str | None:
     return None
 
 
+def _conflicting_layered_repeat_note(sku: SKU) -> str | None:
+    """箱内件数与容量乘数各写一遍却不一致时，详情数量不能任选一侧。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        repeat = _LAYERED_REPEAT.fullmatch(unicodedata.normalize("NFKC", raw))
+        if repeat is None or Fraction(repeat["count"]) == Fraction(repeat["again"]):
+            continue
+        return (
+            f"规格面板同时写了箱内件数「{repeat['count']}{repeat['unit']}/{repeat['box']}」与"
+            f"容量乘数「{repeat['amount']}{repeat['measure']}×{repeat['again']}」，"
+            "两处箱内件数对不上，读不出一份规格的件数与容量；需在规格面板确认"
+        )
+    return None
+
+
 def _conflicting_total_note(sku: SKU) -> str | None:
     """总量与「每件容量×件数」对不上时列出两个数字，避免只说读不出件数。"""
     for raw in sku.attributes.values():
@@ -4193,6 +4209,8 @@ def _package_amount(
             return None, conflict
         if layer_conflict := _same_layer_conflict_note(sku):
             return None, layer_conflict
+        if repeat_conflict := _conflicting_layered_repeat_note(sku):
+            return None, repeat_conflict
         if total_conflict := _conflicting_total_note(sku):
             return None, total_conflict
     whole_box_only = label is not None and _whole_box_without_layers(sku, labels)
