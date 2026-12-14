@@ -7450,6 +7450,30 @@ def test_purchase_each_layer_followed_by_the_same_container_count(
 @pytest.mark.parametrize(
     ("label", "target_unit", "expected"),
     [
+        ("50只装 3包", "只", "150"),
+        ("50只装 3包", "包", "3"),
+        ("12支装 2盒", "支", "24"),
+        ("6罐装 2提", "罐", "12"),
+        ("10双装×3包", "双", "30"),
+        ("10双装×3包", "只", "60"),
+    ],
+)
+def test_purchase_packaged_count_keeps_the_pieces_per_pack(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="packaged-count", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
         ("8袋/盒 3盒 共24袋", "袋", "24"),
         ("8袋/盒 3盒 共24袋", "盒", "3"),
         ("5卷/提 3提 共15卷", "卷", "15"),

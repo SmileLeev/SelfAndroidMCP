@@ -192,8 +192,13 @@ _DOUBLE_CONTAINER = re.compile(
 )
 # 「12片装×4盒」里紧跟乘号的「装」只是包装说明，件数在前、盒数在后。
 _PACKAGING_SUFFIX_BEFORE_TIMES = re.compile(
-    rf"({_NUMBER}\s*(?:{_CONTAINER_SUFFIX_UNITS}|片|抽|只|张|块|颗|粒|枚|件|个))"
+    rf"({_NUMBER}\s*(?:{_CONTAINER_SUFFIX_UNITS}|片|抽|只|张|块|颗|粒|枚|件|个|双|对|副))"
     rf"装(?=\s*[×xX*＊])"
+)
+# 「50只装 3包」「12支装 2盒」先写每包件数、再写包数，按每包件数乘包数读取。
+_PACKAGED_COUNT = re.compile(
+    rf"^(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})\s*装\s+"
+    rf"(?P<packs>{_NUMBER})\s*(?P<outer>{_UNIT})$"
 )
 # 「买2送1」「第二件半价」这类捆绑促销把件数与送赠混在一起，读不出一份规格的实发件数。
 _BUNDLE_NUMBER = rf"(?:{_NUMBER}|[一二两三四五六七八九十百]+)"
@@ -1766,6 +1771,20 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if count is None:
             return None
         return _ParsedLabel(text, Fraction(match[1]), match[2], count)
+    if (packaged := _PACKAGED_COUNT.fullmatch(normalized)) is not None:
+        pieces = _positive_integer(packaged["count"], minimum=1)
+        packs = _positive_integer(packaged["packs"], minimum=1)
+        if (
+            pieces is not None
+            and packs is not None
+            and _bare_unit(packaged["cunit"]) in _COUNT_UNITS
+            and packaged["outer"] in _MULTIPLIER_UNITS | _CARTON_UNITS
+            and not _same_pack_unit(packaged["cunit"], packaged["outer"])
+        ):
+            # 「50只装 3包」按每包 50 只、共 3 包读取，不能把包数当成单件数量。
+            return _ParsedLabel(
+                text, Fraction(pieces), packaged["cunit"], packs, packaged["outer"],
+            )
     if match := _OUTER_INNER_LABEL.fullmatch(normalized):
         first_unit = match[2].removesuffix("装")
         second_unit = match[4]
