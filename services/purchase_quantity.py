@@ -1016,6 +1016,11 @@ _LEADING_DIMENSION = re.compile(
     rf"^{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|m)?\s*[×xX*＊]\s*{_NUMBER}\s*"
     rf"(?:毫米|厘米|公分|mm|cm|m)(?![a-zA-Z])\s*"
 )
+# 「30cm×100m 3卷」是保鲜膜、胶带一类按宽×长标注的卷材，100m 是每卷长度。
+_ROLL_DIMENSION = re.compile(
+    rf"^(?P<width>{_NUMBER})\s*(?P<wunit>毫米|厘米|公分|mm|cm|m)\s*"
+    rf"[×xX*＊]\s*(?P<length>{_NUMBER})\s*(?P<lunit>m|米)(?![a-zA-Z])\s*"
+)
 # 「一双装 260mm」「拖鞋 42码」「雨刷 24寸+16寸」末尾的尺码只说明规格大小，不是件数。
 _SUFFIX_SIZE = re.compile(
     rf"\s*{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|寸|码|号)"
@@ -1127,6 +1132,27 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
     return None
 
 
+def _roll_length_label(text: str, normalized: str) -> _ParsedLabel | None:
+    """「30cm×100m 3卷」里的 100m 是每卷长度，按「3卷×100m」读取。"""
+    match = _ROLL_DIMENSION.match(normalized)
+    if match is None or match["wunit"].casefold() in {"m", "米"}:
+        # 「1.5m×2m 2条」是两个边长，不能把 2m 当成每件长度。
+        return None
+    tail = normalized[match.end():].strip()
+    base = _parse_label(tail) if tail else None
+    if (
+        base is None
+        or base.amount.denominator != 1
+        or base.amount < 1
+        or _bare_unit(base.unit) not in {"卷", "筒"}
+    ):
+        return None
+    return _ParsedLabel(
+        text, Fraction(match["length"]), match["lunit"], int(base.amount),
+        base.unit, base.pack_unit, base.outer_count,
+    )
+
+
 def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
@@ -1197,6 +1223,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         (leading := _LEADING_DIMENSION.match(normalized)) is not None
         and normalized[leading.end():].strip()
     ):
+        if (rolled := _roll_length_label(text, normalized)) is not None:
+            # 「30cm×100m 3卷」的 100m 是每卷长度，去掉尺寸会丢掉可按米采购的量。
+            return rolled
         normalized = normalized[leading.end():].strip()
     # 「600×600 4片/箱」省略单位的瓷砖尺寸同样只是规格大小。
     if (bare := _LEADING_BARE_DIMENSION.match(normalized)) is not None:
