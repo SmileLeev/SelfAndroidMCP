@@ -225,6 +225,7 @@ def test_verify_price_returns_one_shot_offer_for_prefixed_and_chinese_labels(
         ({"规格": "500g*2袋 送1袋"}, "袋", 10, 2, 5),
         ({"规格": "500ml×6瓶【赠2瓶】"}, "瓶", 30, 6, 5),
         ({"规格": "500ml×6瓶【2箱】"}, "瓶", 30, 12, 2.5),
+        ({"规格": "500ml（2024新款）"}, "ml", 10, 500, 0.02),
     ],
 )
 def test_verify_price_returns_one_shot_offer_for_drug_and_layered_panels(

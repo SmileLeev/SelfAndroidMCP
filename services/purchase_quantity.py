@@ -286,6 +286,10 @@ _PREFIXED_BRACKET = re.compile(
 _PREFIXED_ROUND_BRACKET = re.compile(
     r"^(?P<prefix>[^()（）\d]+)[(（](?P<inner>[^()（）]*)[)）]$"
 )
+_QUANTITY_ROUND_BRACKET = re.compile(
+    r"^(?P<prefix>[^()（）]*\d[^()（）]*)[(（](?=[^()（）]*\d)"
+    r"(?P<inner>[^()（）]*)[)）]$"
+)
 # 「12片装×4盒」里紧跟乘号的「装」只是包装说明，件数在前、盒数在后。
 _PACKAGING_SUFFIX_BEFORE_TIMES = re.compile(
     rf"({_NUMBER}\s*(?:{_CONTAINER_SUFFIX_UNITS}|片|抽|只|张|块|颗|粒|枚|件|个|双|对|副))"
@@ -565,6 +569,11 @@ def _expand_tail_parens(text: str) -> str | None:
     amount = _QUANTITY_LABEL.fullmatch(outer)
     if not outer or not inner:
         return None
+    if re.fullmatch(
+        r"(?:19|20)\d{2}\s*年?\s*(?:新款|新版|新包装|升级款|升级版|版)", inner
+    ):
+        # 「500ml（2024新款）」括号称述款式年份，不是另一份数量。
+        return outer
     if inner == "整箱":
         outer_label = _parse_label(outer)
         if outer_label is not None and outer_label.outer_unit is not None:
@@ -2885,20 +2894,21 @@ def _quantity_like(label: str) -> bool:
     """额外规格字段整段就是在描述数量时，读不出包装量不能按一份一件猜测。"""
     text = unicodedata.normalize("NFKC", label).strip()
     text = re.sub(r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]\s*", "", text)
+    # 主规格与括号都有数量却无法合并时，不能按整份一件兜底。
+    for pattern in (_PREFIXED_BRACKET, _QUANTITY_ROUND_BRACKET):
+        bracket = pattern.fullmatch(text)
+        if (
+            bracket is not None
+            and _parse_label(text) is None
+            and _parse_label(bracket["prefix"]) is not None
+            and _parse_label(bracket["inner"]) is not None
+        ):
+            return True
     # 「500g×2袋（赠品）」「500g×2袋+赠品200g」里的说明或赠品不改变已标出的数量结构。
     if (tail := _DESCRIPTIVE_TAIL.search(text)) is not None:
         description = tail[1].strip().removesuffix("装")
         if not _physical_unit(description):
             text = text[: tail.start()].strip()
-    bracket = _PREFIXED_BRACKET.fullmatch(text)
-    if (
-        bracket is not None
-        and _parse_label(text) is None
-        and _parse_label(bracket["prefix"]) is not None
-        and _parse_label(bracket["inner"]) is not None
-    ):
-        # 主规格与括号都有数量却无法合并时，不能按整份一件兜底。
-        return True
     text = re.sub(r"\s*[+＋].*$", "", text)
     changed = True
     # 「约500张装」末尾的「装」只是包装说明，去掉后再判断整段是否在写数量。
@@ -3642,12 +3652,15 @@ def _has_unreadable_count_structure(sku: SKU) -> bool:
             continue
         _, key_unit = _split_label_key(key)
         text = _label_text(raw, key_unit)
+        normalized_text = unicodedata.normalize("NFKC", text)
         if (
-            _COUNT_STRUCTURE.search(unicodedata.normalize("NFKC", text))
+            _COUNT_STRUCTURE.search(normalized_text)
             or _added_quantity_structure(text)
             or (
-                _PREFIXED_BRACKET.fullmatch(unicodedata.normalize("NFKC", text))
-                is not None
+                any(
+                    pattern.fullmatch(normalized_text) is not None
+                    for pattern in (_PREFIXED_BRACKET, _QUANTITY_ROUND_BRACKET)
+                )
                 and _quantity_like(text)
             )
         ) and _parse_label(text) is None:

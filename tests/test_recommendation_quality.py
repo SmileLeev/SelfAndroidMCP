@@ -7348,6 +7348,8 @@ def test_purchase_square_brackets_preserve_gifts_and_explicit_addition(
         ("500ml×6瓶【12瓶】", "件"),
         ("500ml【250ml】", "ml"),
         ("500ml【250ml】", "件"),
+        ("500ml（250ml）", "ml"),
+        ("500ml（250ml）", "件"),
         ("500ml×6瓶【4L】", "ml"),
         ("500ml×6瓶【4L】", "瓶"),
         ("500ml×6瓶【4L】", "件"),
@@ -7362,6 +7364,20 @@ def test_purchase_conflicting_bracket_quantities_stay_pending(
 
     sku = SKU(sku_id="bracket-conflict", attributes={"规格": label})
     assert package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None) is None
+
+
+@pytest.mark.parametrize(("target_unit", "expected"), [("ml", 500), ("件", 1)])
+def test_purchase_numeric_year_descriptor_keeps_amount(
+    target_unit: str, expected: int
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="year-descriptor", attributes={"规格": "500ml（2024新款）"})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
 
 
 @pytest.mark.parametrize(
