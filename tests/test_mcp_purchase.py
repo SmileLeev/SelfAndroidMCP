@@ -987,6 +987,8 @@ def test_stdio_purchase_returns_one_shot_offer_for_a_two_layer_spec() -> None:
         ({"规格": "12盒/箱（每盒500g）"}, "g", 2000, 20, 1, 6000),
         # 整箱件数与包装件数一致时可按箱一次下单。
         ({"规格": "500ml×6瓶", "包装": "整箱装6瓶"}, "瓶", 10, 30, 2, 12),
+        # 箱内件数与容量乘数各写一遍且一致时可按箱一次下单。
+        ({"规格": "6瓶/箱 500ml×6"}, "箱", 2, 20, 2, 2),
     ],
 )
 def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(
@@ -1104,6 +1106,61 @@ def test_stdio_purchase_explains_an_approximate_piece_count_of_the_requested_uni
     assert "12个左右" in pending["checks"]["quantity"]
     assert "约数" in pending["checks"]["quantity"]
     assert "确认" in pending["checks"]["quantity"]
+
+
+def test_stdio_purchase_explains_a_mismatched_per_container_note() -> None:
+    class MismatchedContainerAdapter(PurchaseAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="矿泉水 整箱装",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="each-mismatch",
+                    attributes={"规格": "500ml×12瓶/箱（每瓶250ml）"},
+                    selected=True,
+                    available=True,
+                    price=30,
+                    price_verified=True,
+                )
+            ]
+
+    adapter = MismatchedContainerAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    server = McpServer(tool_specs(lambda: service, lambda: adapter.device))
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "searchProducts",
+            "arguments": {
+                "platforms": ["taobao"],
+                "keyword": "矿泉水",
+                "purchase": {"region": "测试地区", "unit": "ml", "quantity": 6000},
+            },
+        },
+    }
+    stdout = io.StringIO()
+    server.serve(io.StringIO(json.dumps(message) + "\n"), stdout)
+    response = json.loads(stdout.getvalue())["result"]
+    assert not response["isError"]
+    purchase = json.loads(response["content"][0]["text"])["purchase"]
+
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert "quantity" in pending["missing"]
+    # 每瓶容量与标注对不上时保留待确认并引用原标注。
+    assert "500ml×12瓶/箱（每瓶250ml）" in pending["checks"]["quantity"]
+    assert "读不出单件数量" in pending["checks"]["quantity"]
 
 
 def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
