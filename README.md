@@ -508,6 +508,8 @@ interface ShoppingTools {
 }
 ```
 
+`filters.price_min` / `filters.price_max` 在核价后按已核实的实际价判断，`verify_sku` 关闭时按展示价判断。`filters.weight` 与 `filters.quantity_min` 从规格和标题解析，无法解析时分别返回 `weight_unverified` / `quantity_unverified`，冲突返回 `weight_mismatch` / `quantity_below_min`。`filters.brand` 只接受商品字段或规格中的品牌证据，未知返回 `brand_unverified`，冲突返回 `brand_mismatch`。品牌与 `exclude_keywords` 匹配统一执行 NFKC、大小写折叠和去空白。`options.scan_limit` 单独限制每平台扫描候选数，默认等于 `limit`；采集后先筛选和排序，再按 `limit` 截断返回。
+
 Codex 负责生成检索参数，MCP Server 负责执行完整的检索任务。
 
 ## **10. 任务执行流程**
@@ -904,7 +906,7 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 
 ### **16.1 当前开发进度**
 
-> 更新时间：2026-12-11
+> 更新时间：2026-12-14
 
 | 阶段 | 交付内容 | 状态 | 说明 |
 | --- | --- | --- | --- |
@@ -917,7 +919,7 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 156 passed（含 OpenCV 模板测试）
+python3 -m pytest      # 240 passed（含 OpenCV 模板测试）
 python3 -m ruff check .  # All checks passed
 ```
 
@@ -940,7 +942,7 @@ python3 -m ruff check .  # All checks passed
 
 目标是在给定采集和核价预算内，提高前 3 项结果中至少有一件符合需求、可购买、可复核且价格有竞争力的概率。首轮以淘宝已验证的链路建立基线，再用相同标准扩展至京东、拼多多等平台。下表为待开发事项。
 
-当前采集先达到 `limit` 再过滤，本地筛选容易耗尽候选；核价按列表顺序使用 `verify_limit`，详情默认规格可能与用户需求不符。比较器按选定价格字段排序，而现有核价结果在运费未知时仍可标记已核价。这些情况会让低价候选被提前漏掉，或者让价格尚未核实完整的商品排在前面。
+本轮已完成以下离线可靠性修复：本地筛选实现 `filters.weight`、`filters.quantity_min` 与品牌证据校验，价格上下限在核价后按实际价判断；非采购路径新增 `scan_limit`，过滤后继续补采候选并在排序后按 `limit` 截断；比较器对价格类排序优先已核实价格，并以平台、商品标识和归一化标题作为稳定排序键；`purchase.choices` 补充平台、商品链接与最早核验时间，过期证据在 `checks` 中提示重新核验。真机验收项仍按 §16.2 执行。
 
 | 优先级 | 任务 | 验收条件 |
 | --- | --- | --- |
