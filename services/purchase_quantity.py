@@ -161,6 +161,9 @@ _OUTER_UNITS = {"箱", "盒", "提", "桶", "件"}
 # 一箱装多件商品时，只有这些量词代表外层整箱，用于排列多个件数字段的上下层。
 _CARTON_UNITS = {"箱", "件", "提", "桶"}
 
+# 写在标注末尾、可以代表一份整份规格的外层容器；中包常见于药品与抽纸。
+_OUTERMOST_UNITS = _CARTON_UNITS | {"中包"}
+
 # 「装箱」字段里只有「箱」「件」写的是购买箱数，桶、提仍可能是箱内件数。
 _WHOLE_CARTON_UNIT_COUNTS = {"箱", "件"}
 
@@ -1256,7 +1259,7 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
     if not layers or any(not _is_multiplier(label.unit) for label in layers):
         return None
     outermost = layers[-1].pack_unit or layers[-1].unit
-    if layers[-1].pack_unit is not None and outermost not in _CARTON_UNITS:
+    if layers[-1].pack_unit is not None and outermost not in _OUTERMOST_UNITS:
         # 「500g/袋，2袋/盒」把盒写成分母时无法确定是否为一整箱，保持待确认。
         return None
     units = [_bare_unit(label.unit) for label in layers]
