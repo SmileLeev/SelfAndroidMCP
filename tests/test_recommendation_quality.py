@@ -2937,6 +2937,20 @@ def test_purchase_size_converts_only_compatible_units(
         ({"规格": "16开 40页 10本"}, "本", "10"),
         ({"规格": "4B 30块/盒"}, "块", "30"),
         ({"规格": "1/2寸 20个/包"}, "个", "20"),
+        # 型号写在标注末尾时同样不是件数，前面的包装量照常读取。
+        ({"规格": "500张/包 5包/箱 A4纸"}, "张", "2500"),
+        ({"规格": "500张/包 5包/箱 A4纸"}, "包", "5"),
+        ({"规格": "500张/包 5包/箱 A4纸"}, "箱", "1"),
+        ({"规格": "500张 1包 A4"}, "张", "500"),
+        ({"规格": "500张/包 5包/箱 16K纸"}, "张", "2500"),
+        # 「单瓶」写在容量后面时，一份规格就是一件容器。
+        ({"规格": "1L 单瓶"}, "瓶", "1"),
+        ({"规格": "1L 单瓶"}, "L", "1"),
+        ({"规格": "1L 单瓶 变速箱油"}, "瓶", "1"),
+        # 纸张末尾的克重是规格说明，不是整包重量，不能当成单件容量乘件数。
+        ({"规格": "500张 1包 70g"}, "张", "500"),
+        ({"规格": "500张/包 5包/箱 70g"}, "张", "2500"),
+        ({"规格": "500张/包 5包/箱 70g"}, "g", None),
         # 「90g 3杯」按每杯 90g 的三杯读取。
         ({"规格": "90g 3杯"}, "杯", "3"),
         ({"规格": "90g 3杯"}, "g", "270"),
@@ -5924,6 +5938,48 @@ def test_purchase_container_suffix_adds_one_container(
     from services.purchase_quantity import package_in_request_units
 
     sku = SKU(sku_id="container-suffix", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        # 容量与「罐装」「瓶装」写在同一格时，容器就是一份规格的一件。
+        ({"规格": "900g 罐装"}, "罐", "1"),
+        ({"规格": "900g 罐装"}, "g", "900"),
+        ({"规格": "750ml 单瓶装"}, "瓶", "1"),
+        ({"规格": "750ml 单瓶装"}, "ml", "750"),
+        ({"规格": "2.5L 坛装"}, "坛", "1"),
+        ({"规格": "2.5L 坛装"}, "L", "2.5"),
+        ({"规格": "500g 袋装"}, "袋", "1"),
+        ({"规格": "500g 袋装"}, "g", "500"),
+        ({"规格": "250ml 杯装"}, "杯", "1"),
+        # 容器与件数写在同一格时，单件容量与件数都要保留。
+        ({"规格": "750ml 瓶装 6瓶"}, "瓶", "6"),
+        ({"规格": "750ml 瓶装 6瓶"}, "ml", "4500"),
+        ({"规格": "900g 罐装 3罐"}, "罐", "3"),
+        ({"规格": "900g 罐装 3罐"}, "g", "2700"),
+        ({"规格": "2.5L 坛装 1坛"}, "坛", "1"),
+        ({"规格": "2.5L 坛装 1坛"}, "L", "2.5"),
+        # 「双袋装」「双瓶装」是两件装，不能少算成一件。
+        ({"规格": "500g 双袋装"}, "袋", "2"),
+        ({"规格": "500g 双袋装"}, "g", "1000"),
+        ({"规格": "双瓶装 500ml"}, "瓶", "2"),
+        ({"规格": "双瓶装 500ml"}, "ml", "1000"),
+        # 「一双装」是单独的一双，仍按一件计数。
+        ({"规格": "一双装"}, "双", "1"),
+    ],
+)
+def test_purchase_inline_container_suffix_keeps_capacity_and_count(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="inline-container", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
 

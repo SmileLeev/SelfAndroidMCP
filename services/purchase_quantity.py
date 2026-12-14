@@ -144,8 +144,18 @@ _PACK_CARTON_CONFLICT = re.compile(
 )
 # 「900g 罐装」「750ml 瓶装」里的容器说明就是一份规格的一件容器；
 # 「套装」「组」这类写法可能含多件，不在此列。
+_CONTAINER_SUFFIX_UNITS = "瓶|罐|袋|桶|盒|包|听|坛|提|支|卷|板|排|筒|杯"
 _CONTAINER_PACKAGING = re.compile(
-    r"(?:单)?(?P<unit>瓶|罐|袋|桶|盒|包|听|坛|提|支|卷|板|排|筒)装"
+    rf"(?:单)?(?P<unit>{_CONTAINER_SUFFIX_UNITS})装"
+)
+# 「750ml 瓶装 6瓶」「2.5L 坛装 1坛」把单件容量、容器与件数写在同一格。
+_INLINE_CONTAINER_COUNT = re.compile(
+    rf"^(?P<base>.+?)\s*(?P<unit>{_CONTAINER_SUFFIX_UNITS})装\s*"
+    rf"(?P<count>{_NUMBER})\s*(?P=unit)$"
+)
+# 「双袋装」「双瓶装」是两件装，按「2袋装」「2瓶装」读取。
+_DOUBLE_CONTAINER = re.compile(
+    rf"(?<![一两二三四五六七八九十百千0-9])双(?=(?:{_CONTAINER_SUFFIX_UNITS})装)"
 )
 # 「买2送1」「第二件半价」这类捆绑促销把件数与送赠混在一起，读不出一份规格的实发件数。
 _BUNDLE_NUMBER = rf"(?:{_NUMBER}|[一二两三四五六七八九十百]+)"
@@ -1031,6 +1041,22 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
+    # 「500g 双袋装」「双瓶装 500ml」是两件装，按「2袋装」读取。
+    normalized = _DOUBLE_CONTAINER.sub("2", normalized)
+    if (spec := _TRAILING_SPEC_AMOUNT.search(normalized)) is not None:
+        if (
+            _physical_unit(spec["unit"])
+            and _unit(spec["unit"])[0] in {"mass", "volume"}
+        ):
+            inner = _parse_label(normalized[: spec.start()])
+            if (
+                inner is not None
+                and _bare_unit(inner.unit) in _CONTENT_UNITS
+                and (inner.pack_unit is not None or inner.outer_unit is not None)
+            ):
+                # 「500张/包 5包/箱 70g」「500张 1包 70g」末尾的克重是纸张规格，
+                # 不能当成整包重量乘件数，也不能据此静默放大成吨级的量。
+                return _ParsedLabel(text, *inner[1:])
     # 「2条装 90×200cm」末尾的尺寸只说明规格大小，去掉后按前面的包装量读取。
     if (
         (dimensionless := _SUFFIX_DIMENSION.sub("", normalized).strip())
@@ -1419,17 +1445,53 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 text, inner.amount, inner.unit, inner.count, inner.pack_unit,
                 inner.outer_unit, inner.outer_count,
             )
+    if (inline := _INLINE_CONTAINER_COUNT.fullmatch(normalized)) is not None:
+        # 「750ml 瓶装 6瓶」「2.5L 坛装 1坛」把单件容量、容器与件数写在同一格。
+        inner = _parse_label(inline["base"].strip())
+        count = _positive_integer(inline["count"], minimum=1)
+        if (
+            inner is not None
+            and count is not None
+            and inner.count == 1
+            and inner.pack_unit is None
+            and inner.outer_unit is None
+            and _unit(inner.unit)[0] in {"mass", "volume", "length"}
+        ):
+            return _ParsedLabel(text, inner.amount, inner.unit, count, inline["unit"])
     if normalized.endswith("装") and not normalized.endswith(("整箱装", "箱装")):
         # 「10片装」「3件装」「500张*3包装」这类以「装」结尾的规格按去掉该字后的数量读取。
         inner = _parse_label(normalized[: -1])
         if inner is not None and (
             _physical_unit(inner.unit) or _bare_unit(inner.unit) in _CONTENT_UNITS
         ):
+            if (
+                inner.count == 1
+                and inner.pack_unit is None
+                and inner.outer_unit is None
+                and _unit(inner.unit)[0] in {"mass", "volume", "length"}
+                and (container := _CONTAINER_PACKAGING.search(normalized)) is not None
+                and container.end() == len(normalized)
+            ):
+                # 「900g 罐装」「750ml 单瓶装」里的容器说明是一份规格的一件容器。
+                return _ParsedLabel(
+                    text, inner.amount, inner.unit, 1, container["unit"]
+                )
             return inner
     if (container := _CONTAINER_PACKAGING.fullmatch(normalized)) is not None:
         # 「900g 罐装」「750ml 瓶装」里的容器说明是一份规格的一件容器，
         # 单件容量另在别的字段标注时按「容量×1件」合并。
         return _ParsedLabel(text, 1, container["unit"])
+    if (single := _SINGLE_CONTAINER_TAIL.fullmatch(normalized)) is not None:
+        # 「1L 单瓶」「5kg 单袋」里的「单X」说明一份规格就是一件容器。
+        inner = _parse_label(single["base"])
+        if (
+            inner is not None
+            and inner.count == 1
+            and inner.pack_unit is None
+            and inner.outer_unit is None
+            and _unit(inner.unit)[0] in {"mass", "volume", "length"}
+        ):
+            return _ParsedLabel(text, inner.amount, inner.unit, 1, single["unit"])
     if normalized.startswith(("整箱", "箱装")) or normalized.endswith(("整箱", "箱装")):
         # 「整箱12瓶」「12瓶整箱」「500ml×12瓶 箱装」表示一份规格就是一整箱，
         # 箱内数量按标注读取。
@@ -1607,6 +1669,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if inner is not None and _physical_unit(inner.unit):
             # 「500g×2袋 真空装」末尾的包装说明不带数量，去掉后照常换算。
             return _ParsedLabel(text, *inner[1:])
+    if (model := _TRAILING_MODEL.search(normalized)) is not None:
+        inner = _parse_label(normalized[: model.start()])
+        if inner is not None and _physical_unit(inner.unit):
+            # 「500张/包 5包/箱 A4纸」末尾的纸张型号不是件数，包装量照常读取。
+            return _ParsedLabel(text, *inner[1:])
     if prefixed := _parse_prefixed_label(text, normalized):
         # 「75%酒精500ml×24瓶」「维达120抽×6包」这类前置商品名不影响后面的包装量。
         return prefixed
@@ -1617,6 +1684,17 @@ _JOINED_SEPARATOR = re.compile(r"\s*[；;，,]\s*")
 _CHAIN_SEPARATOR = re.compile(r"\s*[×xX*＊]\s*")
 _SPACE_SEPARATOR = re.compile(r"\s+")
 _TRAILING_NOTE = re.compile(r"\s+[^\d\s]+$")
+# 「500张/包 5包/箱 A4纸」「500张 1包 16K纸」末尾的型号只说明规格型号。
+_TRAILING_MODEL = re.compile(
+    r"\s+(?:[A-Za-z]{1,6}\d{1,4}(?:\.\d+)*|\d{1,3}\s*[Kk](?![A-Za-z]))"
+    r"[^\d\s]{0,4}$"
+)
+# 「1L 单瓶」「5kg 单袋」里的「单X」说明一份规格就是一件容器。
+_SINGLE_CONTAINER_TAIL = re.compile(
+    rf"^(?P<base>.+?)\s*单(?P<unit>{_CONTAINER_SUFFIX_UNITS})$"
+)
+# 「500张/包 5包/箱 70g」末尾的克重是纸张规格，不是整包重量。
+_TRAILING_SPEC_AMOUNT = re.compile(rf"\s+(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})$")
 
 
 def _parse_folded_chain(text: str, normalized: str) -> _ParsedLabel | None:
