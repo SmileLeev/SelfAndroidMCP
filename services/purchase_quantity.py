@@ -1337,6 +1337,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         )
     # 「50ml正装」「30ml简装」紧跟计量单位的形态说明不改变容量。
     normalized = _AMOUNT_DESCRIPTOR.sub(r"\1", normalized)
+    # 「2副手套」「1副眼镜」末尾的商品名不改变按「副」标注的件数；
+    # 按单只采购时仍由「副」的歧义规则保持待确认。
+    normalized = re.sub(
+        rf"^({_NUMBER}\s*副)\s*(?:手套|眼镜)$", r"\1", normalized
+    )
     if _EACH_CN_COUNT.search(normalized) is not None:
         # 「每箱十二瓶 每瓶500ml」里每层容器前的汉语件数按阿拉伯数字读取。
         normalized = _EACH_CN_COUNT.sub(
@@ -3519,13 +3524,24 @@ def _ambiguous_total_piece_note(sku: SKU, request_unit: str) -> str | None:
         if not isinstance(raw, str):
             continue
         text = unicodedata.normalize("NFKC", raw).strip()
-        match = _TWO_AMOUNTS.fullmatch(text)
-        if match is None or _parse_label(text) is not None:
+        match = _TWO_AMOUNTS.search(text)
+        if match is None or match.end() != len(text):
+            # 只判断完整的「总量 + 件数」关系，不能截到「70g 500张/包」或公差的一段。
             continue
+        before = text[: match.start()].rstrip()
+        if re.search(rf"(?:每|单)\s*{re.escape(target)}\s*$", before):
+            # 「每片1.2g 100片」已明确每片含量，不是总量歧义。
+            continue
+        first_is_total = _unit(match[2])[0] in {"mass", "volume"}
+        second_is_total = _unit(match[4])[0] in {"mass", "volume"}
+        if first_is_total == second_is_total:
+            continue
+        piece_amount, piece_unit = (
+            (match[3], match[4]) if first_is_total else (match[1], match[2])
+        )
         if (
-            _unit(match[2])[0] in {"mass", "volume"}
-            and _bare_unit(match[4]) == target
-            and _positive_integer(match[3], minimum=1) is not None
+            _bare_unit(piece_unit) == target
+            and _positive_integer(piece_amount, minimum=1) is not None
         ):
             return (
                 f"规格面板同时写了「{match[1]}{match[2]}」与「{match[3]}{match[4]}」，"
@@ -3641,6 +3657,9 @@ def _package_amount(
     if (bundle := _bundle_promotion_note(sku)) is not None:
         # 促销把件数与赠品写在一起时，页面已标的容量也不能确定一份规格的实发件数。
         return None, bundle
+    if ambiguous_pieces := _ambiguous_total_piece_note(sku, request.unit):
+        # 即使商品名前缀让另一侧数量被解析出来，总重与片/枚数并列仍不能按单侧下单。
+        return None, ambiguous_pieces
     target_unit, _ = _unit(request.unit)
     exact_pieces, approximate_pieces = _piece_counts_by_unit(sku)
     if (
@@ -3741,8 +3760,6 @@ def _package_amount(
         return None, layer_conflict
     elif (total_conflict := _conflicting_total_note(sku)):
         return None, total_conflict
-    elif (ambiguous_pieces := _ambiguous_total_piece_note(sku, request.unit)):
-        return None, ambiguous_pieces
     elif unreadable := _unreadable_labels(sku):
         return None, (
             f"规格面板包装量「{unreadable[0]}」读不出单件数量，需在规格面板确认"

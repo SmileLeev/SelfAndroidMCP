@@ -1082,6 +1082,8 @@ def test_stdio_purchase_returns_one_shot_offer_for_whole_packages_without_a_unit
         # 每张长度与重复标注的每袋含量同样一次给出包数、数量和总价。
         ({"规格": "2.4m 3张"}, "米", 29, 30, 5, 36),
         ({"规格": "500g×2袋 500g/袋"}, "g", 1500, 30, 2, 2000),
+        # 商品名紧跟「副」时仍按标出的副数给出一次下单建议。
+        ({"规格": "2副手套"}, "副", 3, 20, 2, 4),
     ],
 )
 def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(
@@ -1143,6 +1145,62 @@ def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(
     )
     # 夹具配送费为 2 元，一次下单的总价按份数累计。
     assert choice["total"] == price * packages + 2
+
+
+def test_stdio_purchase_does_not_guess_a_prefixed_total_and_piece_count() -> None:
+    class AmbiguousPieceAdapter(PurchaseAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="冻干宠物零食",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="ambiguous-pieces",
+                    attributes={"规格": "冻干 500g 3片"},
+                    selected=True,
+                    available=True,
+                    price=30,
+                    price_verified=True,
+                )
+            ]
+
+    adapter = AmbiguousPieceAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    server = McpServer(tool_specs(lambda: service, lambda: adapter.device))
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "searchProducts",
+            "arguments": {
+                "platforms": ["taobao"],
+                "keyword": "冻干",
+                "purchase": {"region": "测试地区", "unit": "片", "quantity": 3},
+            },
+        },
+    }
+    stdout = io.StringIO()
+    server.serve(io.StringIO(json.dumps(message) + "\n"), stdout)
+    response = json.loads(stdout.getvalue())["result"]
+    assert not response["isError"]
+    purchase = json.loads(response["content"][0]["text"])["purchase"]
+
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert "quantity" in pending["missing"]
+    assert "500g" in pending["checks"]["quantity"]
+    assert "3片" in pending["checks"]["quantity"]
+    assert "合计计量" in pending["checks"]["quantity"]
+    assert "确认" in pending["checks"]["quantity"]
 
 
 def test_stdio_purchase_explains_an_approximate_piece_count_of_the_requested_unit() -> None:

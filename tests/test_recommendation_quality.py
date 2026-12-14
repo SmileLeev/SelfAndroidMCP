@@ -2967,6 +2967,8 @@ def test_purchase_size_converts_only_compatible_units(
         ({"规格": "4寸 1把 刷子"}, "把", "1"),
         ({"规格": "2把 刷子"}, "把", "2"),
         ({"规格": "1副 手套"}, "副", "1"),
+        ({"规格": "2副手套"}, "副", "2"),
+        ({"规格": "1副眼镜"}, "副", "1"),
         ({"规格": "3棵 绿植"}, "棵", "3"),
         ({"规格": "1束 鲜花"}, "束", "1"),
         ({"规格": "2串 手串"}, "串", "2"),
@@ -3080,7 +3082,8 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         ({"规格": "1.5L 6瓶/箱"}, "瓶", "6"),
         ({"规格": "净含量 180g 12包/箱"}, "包", "12"),
         ({"规格": "85g×12杯"}, "杯", "12"),
-        ({"规格": "500g 20枚"}, "枚", "20"),
+        # 总重与枚数并列时读不出是每枚含量还是合计净重，不能按枚数直接下单。
+        ({"规格": "500g 20枚"}, "枚", None),
         # 粮油调味与罐头。
         ({"规格": "5L 4桶/箱"}, "桶", "4"),
         ({"规格": "900ml 12瓶/箱"}, "瓶", "12"),
@@ -6899,7 +6902,7 @@ def test_purchase_pairs_without_a_readable_layer_stay_pending(
     assert "读不出单件数量" in reason
 
 
-@pytest.mark.parametrize("label", ["6副 2副装", "1副 手套", "副装 3包"])
+@pytest.mark.parametrize("label", ["6副 2副装", "1副 手套", "2副手套", "副装 3包"])
 def test_purchase_pair_variant_unit_does_not_collapse_to_one_piece(label: str) -> None:
     from models.sku import SKU
     from services.purchase_quantity import quantity_gap_reason
@@ -7116,6 +7119,23 @@ def test_purchase_conflicting_per_unit_or_ambiguous_piece_count_stays_pending(
     unit = "片" if label == "500g 3片" else "g"
     amount = package_in_request_units(sku, PurchaseRequirements(unit=unit), None)
     assert amount is None
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["鸡蛋 30枚 1.5kg", "鸡蛋 1.5kg 30枚", "冻干 3片 500g", "冻干 500g 3片"],
+)
+def test_purchase_prefixed_total_and_piece_count_stay_pending(label: str) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    unit = "枚" if "枚" in label else "片"
+    sku = SKU(sku_id="prefixed-total-pieces", attributes={"规格": label})
+    request = PurchaseRequirements(unit=unit)
+    assert package_in_request_units(sku, request, None) is None
+    reason = quantity_gap_reason(sku, request, None)
+    assert reason is not None
+    assert "合计计量" in reason and "确认" in reason
 
 
 @pytest.mark.parametrize("label", ["2件75折", "买2件8折", "3件8.5折", "三件八折"])
