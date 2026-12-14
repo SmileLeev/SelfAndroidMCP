@@ -3413,6 +3413,39 @@ def test_purchase_double_bag_panel_becomes_a_one_shot_orderable_offer() -> None:
     assert (choice.unit_price, choice.total) == (12.5, 50)
 
 
+def test_purchase_tile_panel_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=8, unit="片", region="测试地区")
+    product = Product(
+        platform="taobao", title="瓷砖 600×600mm", product_id="682",
+        product_url="https://item.taobao.com/item.htm?id=682",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="瓷砖 600×600mm 哑光", product_id="682",
+        product_url="https://item.taobao.com/item.htm?id=682", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="tile-box", attributes={"规格": "4片 1.44㎡/箱"}, selected=True,
+        available=True, price=30, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    # 一箱 4 片，8 片正好两箱；每箱 1.44㎡，可用于按面积核对覆盖量。
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 8, "片")
+    assert (choice.unit_price, choice.total) == (7.5, 60)
+
+
 def test_purchase_length_in_meters_keeps_a_one_shot_orderable_offer() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
