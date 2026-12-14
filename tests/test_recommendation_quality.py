@@ -811,6 +811,44 @@ def test_limited_purchase_result_reports_omitted_pending_items() -> None:
     assert result.purchase.pending_omitted == 1
 
 
+@pytest.mark.parametrize(("key", "requested", "observed"), [
+    ("显存", "12GB", "12G"),
+    ("显存", "12gb", "12GB"),
+    ("型号", "RTX 3060", "RTX3060"),
+    ("型号", "ＲＴＸ　３０６０", "rtx3060"),
+])
+def test_sku_matching_normalizes_width_space_and_memory_suffix(
+    key, requested, observed
+) -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import collect_purchase_evidence
+
+    product = Product(platform="taobao", title="测试显卡")
+    detail = ProductDetail(platform="taobao", title="测试显卡")
+    sku = SKU(sku_id="target", attributes={key: observed}, selected=True, price=10)
+    request = PurchaseRequirements(sku={key: requested})
+
+    collect_purchase_evidence(product, detail, [sku], request)
+
+    assert product.purchase_evidence["sku"].status == "confirmed"
+
+
+def test_sku_matching_still_rejects_a_different_capacity() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import collect_purchase_evidence
+
+    product = Product(platform="taobao", title="测试显卡")
+    detail = ProductDetail(platform="taobao", title="测试显卡")
+    sku = SKU(sku_id="target", attributes={"显存": "8GB"}, selected=True, price=10)
+    request = PurchaseRequirements(sku={"显存": "12GB"})
+
+    collect_purchase_evidence(product, detail, [sku], request)
+
+    assert product.purchase_evidence["sku"].status != "confirmed"
+
+
 def test_verified_offer_and_wrong_product_use_detail_evidence() -> None:
     from models.product import ProductDetail
     from models.sku import SKU

@@ -98,6 +98,24 @@ def missing_title_terms(product: Product, request: PurchaseRequirements) -> list
     ]
 
 
+def _canonical_attribute(value: str) -> str:
+    """统一全半角、大小写、空白与容量后缀，避免同义规格被当作不符。"""
+    text = re.sub(r"[\s\-‐‑_]+", "", unicodedata.normalize("NFKC", value).casefold())
+    text = re.sub(r"(?<=\d)(gb|g)(?![a-z0-9])", "g", text)
+    return re.sub(r"(?<=\d)(tb|t)(?![a-z0-9])", "t", text)
+
+
+def _same_attributes(requested: dict[str, str], observed: dict[str, str]) -> bool:
+    normalized = {
+        _canonical_attribute(key): _canonical_attribute(value)
+        for key, value in observed.items()
+    }
+    return all(
+        normalized.get(_canonical_attribute(key)) == _canonical_attribute(value)
+        for key, value in requested.items()
+    )
+
+
 def verification_priority(
     product: Product, request: PurchaseRequirements
 ) -> tuple[int, int, bool, float]:
@@ -110,7 +128,9 @@ def verification_priority(
         if not normalized:
             continue
         observed = product.specifications.get(key)
-        if isinstance(observed, str) and observed.strip().casefold() == normalized:
+        if isinstance(observed, str) and _canonical_attribute(observed) == _canonical_attribute(
+            value
+        ):
             exact += 1
         else:
             pattern = re.escape(normalized)
@@ -259,7 +279,7 @@ def collect_purchase_evidence(
         product.purchase_evidence = evidence
         return
 
-    matches = [sku for sku in skus if request.sku.items() <= sku.attributes.items()]
+    matches = [sku for sku in skus if _same_attributes(request.sku, sku.attributes)]
     selected = [
         sku for sku in matches if sku.selected is True and (
             request.sku_option_prefix is None
