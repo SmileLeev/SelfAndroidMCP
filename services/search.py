@@ -567,8 +567,10 @@ class SearchService:
                     self._safe_back(adapter)
                     recheck = getattr(adapter, "recheck_purchase_identity", None)
                     evidence = product.purchase_evidence
+                    observed_identity = evidence.get("identity")
                     if (
-                        recheck and detail.product_id and "identity" not in evidence
+                        recheck and detail.product_id
+                        and (observed_identity is None or observed_identity.status == "unknown")
                         and all(key in evidence and evidence[key].status == "confirmed"
                                 for key in ("link", "sku", "stock", "delivery", "total"))
                     ):

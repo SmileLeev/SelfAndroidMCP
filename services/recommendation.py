@@ -56,7 +56,10 @@ def _rejection_text(key: str, evidence: dict[str, PurchaseEvidence]) -> str:
     if observed is not None and observed.reason:
         return observed.reason
     if key.startswith("service:"):
-        return f"详情页未确认支持「{key.removeprefix('service:')}」"
+        tag = key.removeprefix("service:")
+        if observed is not None and observed.status == "rejected":
+            return f"详情页显示不支持「{tag}」"
+        return f"详情页未确认支持「{tag}」"
     return _REJECTION_DEFAULTS.get(key, "该证据不满足采购条件")
 
 
@@ -179,7 +182,14 @@ def collect_purchase_evidence(
         observed = detail.specifications.get("condition")
         if condition_evidence and condition_evidence.status == "confirmed":
             if observed in ("new", "used") and observed != request.condition:
-                evidence["condition"] = condition_evidence.model_copy(update={"status": "rejected"})
+                labels = {"new": "全新", "used": "二手"}
+                evidence["condition"] = condition_evidence.model_copy(update={
+                    "status": "rejected",
+                    "reason": (
+                        f"详情页标注商品为{labels[observed]}，"
+                        f"与采购条件「{labels[request.condition]}」不符"
+                    ),
+                })
             elif observed != request.condition:
                 evidence.pop("condition", None)
 
@@ -226,6 +236,24 @@ def collect_purchase_evidence(
             status="confirmed", source="accessibility", checked_at=detail.collected_at,
             reason="唯一定位的京东列表卡片与回验商品详情的完整标题一致",
         )
+    elif "identity" not in evidence:
+        if not detail.product_id:
+            reason = (
+                "详情页未读到商品编号，无法核对列表与详情的商品身份；"
+                "可用 verifyPrice 打开商品链接复核"
+            )
+        elif not listed_id:
+            reason = (
+                "列表卡片未带商品编号，无法与详情编号比对；"
+                "可用 verifyPrice 打开商品链接复核"
+            )
+        else:
+            reason = ""
+        if reason:
+            evidence["identity"] = PurchaseEvidence(
+                status="unknown", source=detail.data_source,
+                checked_at=detail.collected_at, reason=reason,
+            )
     if any(evidence.get(key, PurchaseEvidence()).status == "rejected"
            for key in ("identity", "sku")):
         product.purchase_evidence = evidence

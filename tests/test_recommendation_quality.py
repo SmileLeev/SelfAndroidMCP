@@ -690,7 +690,9 @@ def test_jd_identity_requires_relocated_card_and_same_complete_title(relocated, 
     collect_purchase_evidence(
         product, detail, [], PurchaseRequirements(), card_relocated=relocated,
     )
-    assert ("identity" in product.purchase_evidence) is confirmed
+    identity = product.purchase_evidence.get("identity")
+    assert identity is not None
+    assert identity.status == ("confirmed" if confirmed else "unknown")
 
 
 def test_required_title_terms_filter_before_verification() -> None:
@@ -1352,6 +1354,80 @@ def test_stale_evidence_check_explains_revalidation() -> None:
     assert candidate.stale == ["link", "total"]
     assert candidate.checks["link"] == "证据已过期，需重新核验"
     assert candidate.checks["total"] == "证据已过期，需重新核验"
+
+
+@pytest.mark.parametrize(("detail_id", "needle"), [
+    ("123", "列表卡片未带商品编号"),
+    (None, "详情页未读到商品编号"),
+])
+def test_unverifiable_identity_points_to_link_verification(detail_id, needle) -> None:
+    from models.product import ProductDetail
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product = Product(platform="douyin", title="索泰 RTX3060 12G 显卡")
+    detail = ProductDetail(
+        platform="douyin",
+        title=product.title,
+        product_id=detail_id,
+        product_url="https://v.douyin.com/SpecTest/",
+        purchase_evidence={"link": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    request = PurchaseRequirements()
+
+    collect_purchase_evidence(product, detail, [], request)
+    _, result = classify_purchase([product], request, [])
+
+    (candidate,) = result.pending
+    assert "identity" in candidate.missing
+    assert needle in candidate.checks["identity"]
+    assert "verifyPrice" in candidate.checks["identity"]
+
+
+def test_explicitly_rejected_service_tag_says_unsupported() -> None:
+    from models.product import ProductDetail
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product = Product(platform="jd", title="梅捷 RTX3060 12G")
+    detail = ProductDetail(
+        platform="jd",
+        title=product.title,
+        purchase_evidence={
+            "service:三年质保": PurchaseEvidence(status="rejected", checked_at=now_cn()),
+        },
+    )
+    request = PurchaseRequirements(service_tags=["三年质保"])
+
+    collect_purchase_evidence(product, detail, [], request)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+
+    assert not verified and not result.pending
+    (item,) = excluded
+    assert item.reason == "purchase:service:三年质保"
+    assert item.evidence_reasons["service:三年质保"] == "详情页显示不支持「三年质保」"
+
+
+def test_condition_mismatch_names_the_observed_state() -> None:
+    from models.product import ProductDetail
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product = Product(platform="taobao", title="RTX 3060 12GB")
+    detail = ProductDetail(
+        platform="taobao",
+        title=product.title,
+        specifications={"condition": "used"},
+        purchase_evidence={"condition": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    request = PurchaseRequirements(condition="new")
+
+    collect_purchase_evidence(product, detail, [], request)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+
+    assert not verified and not result.pending
+    (item,) = excluded
+    assert item.reason == "purchase:condition"
+    assert item.evidence_reasons["condition"] == "详情页标注商品为二手，与采购条件「全新」不符"
 
 
 def test_purchase_promotions_respect_eligibility_threshold_and_no_implicit_stacking() -> None:
@@ -2114,7 +2190,7 @@ def test_ocr_listing_without_id_requires_matching_title_and_verified_link() -> N
                            product_id="123")
     request = PurchaseRequirements()
     collect_purchase_evidence(product, detail, [], request)
-    assert "identity" not in product.purchase_evidence
+    assert product.purchase_evidence["identity"].status == "unknown"
 
     detail.purchase_evidence["link"] = PurchaseEvidence(status="confirmed", checked_at=now_cn())
     collect_purchase_evidence(product, detail, [], request)
@@ -2122,4 +2198,4 @@ def test_ocr_listing_without_id_requires_matching_title_and_verified_link() -> N
 
     detail.title = "晨光A4复印打印纸80g500张办公用纸"
     collect_purchase_evidence(product, detail, [], request)
-    assert "identity" not in product.purchase_evidence
+    assert product.purchase_evidence["identity"].status == "unknown"
