@@ -233,7 +233,7 @@ def _expand_tail_parens(text: str) -> str | None:
     match = _PAREN_TAIL_LABEL.fullmatch(text)
     if match is None:
         return None
-    outer = _TOTAL_PREFIX.sub("", match["outer"].strip()).strip()
+    outer = _TOTAL_PREFIX.sub("", match["outer"].strip()).strip().removesuffix("装").strip()
     inner = _TOTAL_PREFIX.sub("", match["inner"].strip()).removesuffix("装")
     amount = _QUANTITY_LABEL.fullmatch(outer)
     if not outer or not inner:
@@ -632,7 +632,7 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
     normalized = re.sub(
-        r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]?\s*(?=\d)", "", normalized
+        r"^(?:净含量|含量|规格|重量|净重|毛重|包装|容量|数量)\s*[:：]?\s*(?=\d)", "", normalized
     )
     normalized = _GIFT_TAIL.sub("", normalized)
     if per_box := re.fullmatch(rf"每箱\s*装?\s*(?P<inner>{_NUMBER}.*)", normalized):
@@ -646,6 +646,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         normalized = re.sub(r"[(（]\s*$", "", normalized).strip()
     normalized = re.sub(r"[×xX*＊]\s*(?=[(（])", "", normalized)
     normalized = re.sub(r"(?<=[(（])[×xX*＊]\s*", "", normalized)
+    # 「500ml 1×24瓶」「1×24瓶 500ml」里的「1×」只声明一件，件数按后面的标注读取。
+    normalized = re.sub(r"(?<=\S)\s+1\s*[×xX*＊]\s*(?=\d)", "×", normalized)
+    normalized = re.sub(r"^1\s*[×xX*＊]\s*(?=\d)", "", normalized)
     # 「/整箱」本身就是在说整箱，按「/箱」读取，避免外层量词写成「整箱」而核价失败。
     normalized = re.sub(r"[/／]\s*整箱装?", "/箱", normalized)
     # 「2袋×整箱」末尾直接写整箱时，按整箱容器读取。
@@ -716,8 +719,16 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         normalized = expanded
     elif (tail := _DESCRIPTIVE_TAIL.search(normalized)) is not None:
         description = tail[1].strip().removesuffix("装")
-        if description and not re.search(r"\d", description) and not _physical_unit(description):
-            # 「（赠品）」「（新包装）」这类说明不影响包装量，去掉后继续读数量。
+        if (
+            description
+            and not _physical_unit(description)
+            and (
+                not re.search(r"\d", description)
+                or description.startswith(("约", "大约", "大概"))
+            )
+        ):
+            # 「（赠品）」「（新包装）」「（约5-6个）」这类说明不影响包装量，
+            # 去掉后继续读数量。
             normalized = normalized[: tail.start()].strip()
     if (total := _TOTAL_COUNT_TAIL.fullmatch(normalized)) is not None:
         # 「500g/袋 共3袋」这类在末尾补总件数的写法，按每袋容量乘总袋数读取。
