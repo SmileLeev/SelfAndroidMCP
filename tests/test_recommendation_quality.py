@@ -709,6 +709,8 @@ def test_required_title_terms_filter_before_verification() -> None:
     assert result.purchase is not None
     assert result.purchase.coverage["taobao"].verify_attempts == 1
     assert [item.reason for item in result.excluded] == ["purchase:missing_title_terms"]
+    (excluded,) = result.excluded
+    assert excluded.evidence_reasons == {"title": "标题未包含必要条件：RTX-3060"}
     (candidate,) = result.purchase.pending
     assert candidate.product.title == "万丽ＲＴＸ３０６０ 12GB 显卡"
 

@@ -62,14 +62,15 @@ def _fresh(evidence: PurchaseEvidence, now: datetime, max_age: int) -> bool:
     )
 
 
-def missing_title_terms(product: Product, request: PurchaseRequirements) -> bool:
+def missing_title_terms(product: Product, request: PurchaseRequirements) -> list[str]:
     def canonical(text: str) -> str:
         return re.sub(r"[\s\-‐‑]+", "", unicodedata.normalize("NFKC", text).casefold())
 
     title = canonical(product.title)
-    return any(
-        term not in title for value in request.required_title_terms if (term := canonical(value))
-    )
+    return [
+        value for value in request.required_title_terms
+        if (term := canonical(value)) and term not in title
+    ]
 
 
 def verification_priority(

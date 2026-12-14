@@ -227,10 +227,21 @@ class SearchService:
         purchase_products: list[Product] = []
         prior_purchase_products: list[Product] = []
 
-        def purchase_filter_reason(product: Product) -> str | None:
-            if params.purchase is not None and missing_title_terms(product, params.purchase):
-                return "purchase:missing_title_terms"
-            return self._local_filter_reason(product, params.filters)
+        def purchase_filtered(product: Product) -> ExcludedItem | None:
+            if params.purchase is not None:
+                missing = missing_title_terms(product, params.purchase)
+                if missing:
+                    return ExcludedItem(
+                        title=product.title,
+                        reason="purchase:missing_title_terms",
+                        evidence_reasons={
+                            "title": "标题未包含必要条件：" + "、".join(missing),
+                        },
+                    )
+            reason = self._local_filter_reason(product, params.filters)
+            if reason:
+                return ExcludedItem(title=product.title, reason=reason)
+            return None
 
         if coverage is not None:
             coverage.verify_attempts = context.purchase_verify_attempts
@@ -238,9 +249,8 @@ class SearchService:
             for product in prior_products:
                 if record_id(product) not in persisted_ids or not product.purchase_evidence:
                     self._clear_purchase_evidence(product)
-                reason = purchase_filter_reason(product)
-                if reason:
-                    excluded.append(ExcludedItem(title=product.title, reason=reason))
+                if excluded_item := purchase_filtered(product):
+                    excluded.append(excluded_item)
                 else:
                     prior_purchase_products.append(product)
 
@@ -292,9 +302,8 @@ class SearchService:
                 coverage.scanned += len(page_products)
                 candidates = []
                 for product in page_products:
-                    reason = purchase_filter_reason(product)
-                    if reason:
-                        excluded.append(ExcludedItem(title=product.title, reason=reason))
+                    if excluded_item := purchase_filtered(product):
+                        excluded.append(excluded_item)
                     else:
                         candidates.append(product)
                 purchase_products.extend(candidates)
