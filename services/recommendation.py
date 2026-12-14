@@ -777,12 +777,15 @@ def result_next_action(
             continue
         for key in item.reason.removeprefix("purchase:").split(","):
             counts[key] += 1
+    blocked = _coverage_action(coverage)
     for key, _ in counts.most_common():
         if key.startswith("service:"):
-            return "候选均不满足售后条件，可放宽 purchase.services 后重试"
-        if hint := _EMPTY_HINTS.get(key):
-            return f"没有可下单候选：{hint}"
-    if blocked := _coverage_action(coverage):
+            hint = "候选均不满足售后条件，可放宽 purchase.services 后重试"
+        else:
+            hint = _EMPTY_HINTS.get(key)
+        if hint:
+            return f"没有可下单候选：{hint}" + (f"；另有 {blocked}" if blocked else "")
+    if blocked:
         return f"没有可下单候选：{blocked}"
     if counts:
         return "没有可下单候选：候选均在核价阶段未通过，可调整采购条件后重试"

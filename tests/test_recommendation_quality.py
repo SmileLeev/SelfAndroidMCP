@@ -2252,7 +2252,7 @@ def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> N
 
 
 def test_result_next_action_names_blocked_platform_coverage() -> None:
-    from models.result import PurchaseCoverage
+    from models.result import ExcludedItem, PurchaseCoverage
     from services.recommendation import result_next_action
 
     assert "timeout_seconds" in result_next_action(
@@ -2270,6 +2270,13 @@ def test_result_next_action_names_blocked_platform_coverage() -> None:
     assert "scan_limit" in result_next_action(
         "empty", [], [], coverage={"taobao": PurchaseCoverage(stop_reason="limit")}
     )
+    combined = result_next_action(
+        "empty",
+        [],
+        [ExcludedItem(reason="purchase:budget")],
+        coverage={"jd": PurchaseCoverage(stop_reason="time_budget")},
+    )
+    assert "purchase.max_total" in combined and "timeout_seconds" in combined
 
 
 def test_affordable_conditional_price_names_the_promotion_to_confirm() -> None:
