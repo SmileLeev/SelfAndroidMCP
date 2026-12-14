@@ -78,9 +78,12 @@ _INNER_BOX_FIRST_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
 )
 # 「4片 1.44㎡/箱」：先写箱内片数，再写每箱覆盖面积，两者都按一箱读取。
+# 「4片/箱 1.44㎡」把整箱写在前、面积写在后，同样按一箱读取。
 _AREA_BOX_PIECES = re.compile(
-    rf"^(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})\s+"
-    rf"(?P<amount>{_NUMBER})\s*(?P<area>{_UNIT})\s*[/／]\s*(?P<box>{_UNIT})$"
+    rf"^(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})"
+    rf"(?:\s*[/／]\s*(?P<box1>{_UNIT}))?\s+"
+    rf"(?P<amount>{_NUMBER})\s*(?P<area>{_UNIT})"
+    rf"(?:\s*[/／]\s*(?P<box2>{_UNIT}))?$"
 )
 # 「2.5㎡/卷」里的「㎡」「m²」经 NFKC 归一化后是「m2」，按平方米读取。
 _AREA_MARK = re.compile(
@@ -1625,16 +1628,18 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     if (area := _AREA_BOX_PIECES.fullmatch(normalized)) is not None:
         count = _positive_integer(area["count"], minimum=1)
         area_unit = _unit(area["area"])
+        boxes = {box for box in (area["box1"], area["box2"]) if box}
         if (
             count is not None
             and area["cunit"] in _COUNT_UNITS
             and area_unit[0] == "area"
-            and area["box"] in _OUTERMOST_UNITS
+            and len(boxes) <= 1
+            and all(box in _OUTERMOST_UNITS for box in boxes)
         ):
             # 「4片 1.44㎡/箱」先写箱内片数、再写每箱覆盖面积，单件面积按一箱平摊。
             return _ParsedLabel(
                 text, Fraction(area["amount"]) / count, area["area"], count,
-                area["cunit"], area["box"], 1,
+                area["cunit"], boxes.pop() if boxes else None, 1,
             )
     if match := _QUANTITY_LABEL.fullmatch(normalized):
         return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
@@ -2159,11 +2164,24 @@ _BOX_CHECK_TAIL = re.compile(
 def _total_lead_label(text: str, match: re.Match[str]) -> _ParsedLabel | None:
     """「共5斤 500g/袋」按总量除以每件容量折算出件数。"""
     spec_label = _parse_label(match["spec"].strip())
-    if (
-        spec_label is None
-        or spec_label.pack_unit is None
-        or spec_label.outer_unit is not None
-    ):
+    if spec_label is None:
+        return None
+    if spec_label.pack_unit is None and spec_label.outer_unit is None:
+        # 「共500g 20小包」先写总量、再写件数时，按总量平摊到每件。
+        pieces = spec_label.total
+        if (
+            _bare_unit(spec_label.unit) in _COUNT_UNITS
+            and spec_label.count == 1
+            and pieces.denominator == 1
+            and pieces >= 2
+            and _unit(match["unit"])[0] in {"mass", "volume", "length", "area"}
+        ):
+            return _ParsedLabel(
+                text, Fraction(match["amount"]) / pieces, match["unit"],
+                int(pieces), spec_label.unit,
+            )
+        return None
+    if spec_label.outer_unit is not None:
         return None
     kind, scale = _unit(match["unit"])
     spec_kind, spec_scale = _unit(spec_label.unit)

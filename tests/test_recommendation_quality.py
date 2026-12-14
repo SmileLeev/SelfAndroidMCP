@@ -7398,6 +7398,11 @@ def test_purchase_total_count_matches_the_stated_layers(
         ("4册/套 2套", "本", "8"),
         ("500ml×12瓶+开瓶器", "瓶", "12"),
         ("500ml×12瓶+开瓶器", "ml", "6000"),
+        ("4片/箱 1.44㎡", "片", "4"),
+        ("4片/箱 1.44㎡/箱", "片", "4"),
+        ("4片/箱 1.44㎡", "平方米", "1.44"),
+        ("共500g 20小包", "包", "20"),
+        ("共500g 20小包", "克", "500"),
     ],
 )
 def test_purchase_packaging_suffix_before_a_multiplier_is_read(
