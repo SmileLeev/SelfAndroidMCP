@@ -40,7 +40,7 @@ _LAYERED_REPEAT = re.compile(
 )
 _LAYER_SPEC = re.compile(
     rf"^\s*{_NUMBER}\s*层\s*[×xX*＊]?\s*[^\d\s]{{0,4}}\s*(?={_NUMBER})"
-    rf"|\s*[×xX*＊]\s*{_NUMBER}\s*层(?=\s*[×xX*＊]|$)"
+    rf"|\s*[×xX*＊]\s*{_NUMBER}\s*层(?=\s*[×xX*＊]|\s+\d|$)"
 )
 _STANDALONE_LAYER = re.compile(
     rf"(?:^|\s){_NUMBER}\s*层(?:加厚|压花)?(?=\s|\d|$)"
