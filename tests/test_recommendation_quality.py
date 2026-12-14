@@ -1114,6 +1114,72 @@ def test_purchase_choice_includes_platform_link_and_checked_at() -> None:
     assert choice.checked_at == now - timedelta(seconds=50)
 
 
+def test_purchase_choice_describes_an_orderable_offer() -> None:
+    from models.recommendation import PurchasePriceBreakdown
+    from services.recommendation import classify_purchase
+
+    now = now_cn()
+    required = ("identity", "sku", "stock", "delivery", "link", "quantity", "total")
+    product = Product(
+        platform="taobao",
+        title="A4打印纸 500张",
+        shop_name="示例旗舰店",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        actual_price=20,
+        shipping=0,
+        unit_price=0.02,
+        specifications={"verified_sku_attributes": {"规格": "A4", "数量": "500张"}},
+        purchase_price=PurchasePriceBreakdown(
+            packages=2,
+            quantity=1000,
+            unit="张",
+            subtotal=20,
+            shipping=0,
+            base_total=20,
+            unit_price=0.02,
+        ),
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now) for key in required
+        },
+    )
+
+    verified, result = classify_purchase([product], PurchaseRequirements(unit="张"), [])
+
+    assert verified == [product]
+    (choice,) = result.choices
+    assert choice.title == "A4打印纸 500张"
+    assert choice.shop_name == "示例旗舰店"
+    assert choice.sku == {"规格": "A4", "数量": "500张"}
+    assert choice.packages == 2
+    assert choice.quantity == 1000
+    assert choice.unit == "张"
+    assert choice.unit_price == 0.02
+    assert choice.shipping == 0
+    assert choice.base_total == 20
+
+
+@pytest.mark.parametrize(("stage", "needle"), [
+    ("verify_budget", "verify_limit"),
+    ("missing_card_reference", "verifyPrice"),
+    ("card_not_relocated", "商品链接"),
+    ("verification_error", "重试"),
+])
+def test_unverified_candidates_explain_the_blocking_stage(stage: str, needle: str) -> None:
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="测试商品",
+        specifications={"verification_stage": stage},
+    )
+    _, result = classify_purchase([product], PurchaseRequirements(), [])
+
+    (candidate,) = result.pending
+    assert candidate.verification_stage == stage
+    assert needle in (candidate.next_action or "")
+
+
 def test_stale_evidence_check_explains_revalidation() -> None:
     from datetime import timedelta
 

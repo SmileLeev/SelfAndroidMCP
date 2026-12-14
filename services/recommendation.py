@@ -28,6 +28,15 @@ _CHECKS = {
 }
 
 
+_STAGE_ACTIONS = {
+    "verify_budget": "本轮核价次数已用完，可提高 verify_limit 或续采后重试",
+    "missing_card_reference": "列表卡片缺少可定位引用，可用 verifyPrice 打开商品链接核价",
+    "card_not_relocated": "未能重新定位列表卡片，请重试或改用商品链接核价",
+    "not_attempted": "本轮未进入核价，可重试或提高核价预算",
+    "verification_error": "核价读取失败，可重试该商品或改用商品链接核价",
+}
+
+
 def _check_text(
     key: str, stale: list[str], evidence: dict[str, PurchaseEvidence]
 ) -> str:
@@ -417,12 +426,17 @@ def classify_purchase(
                 )
             )
         elif missing:
+            stage = product.specifications.get("verification_stage")
+            if product.specifications.get("verification_error"):
+                stage = "verification_error"
             pending.append(
                 PurchaseCandidate(
                     product=product,
                     missing=missing,
                     stale=stale,
                     checks={key: _check_text(key, stale, evidence) for key in missing},
+                    verification_stage=stage,
+                    next_action=_STAGE_ACTIONS.get(stage),
                 )
             )
         else:
@@ -446,6 +460,24 @@ def classify_purchase(
         ]
         return min(observed) if observed else None
 
+    def order_details(product: Product) -> dict:
+        breakdown = product.purchase_price
+        return {
+            "title": product.title,
+            "shop_name": product.shop_name,
+            "sku": dict(product.specifications.get("verified_sku_attributes") or {}),
+            "packages": breakdown.packages if breakdown else None,
+            "quantity": breakdown.quantity if breakdown else None,
+            "unit": breakdown.unit if breakdown else None,
+            "unit_price": (
+                breakdown.unit_price
+                if breakdown and breakdown.unit_price is not None
+                else product.unit_price
+            ),
+            "shipping": breakdown.shipping if breakdown else product.shipping,
+            "base_total": breakdown.base_total if breakdown else None,
+        }
+
     choices = [
         PurchaseChoice(
             rank=rank,
@@ -456,6 +488,7 @@ def classify_purchase(
             product_url=product.product_url,
             checked_at=checked_at(product),
             matching_preferences=preferred(product),
+            **order_details(product),
         )
         for rank, product in enumerate(verified, 1)
     ]

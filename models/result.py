@@ -94,6 +94,16 @@ class PurchaseCandidate(BaseModel):
     missing: list[str] = Field(default_factory=list)
     stale: list[str] = Field(default_factory=list)
     checks: dict[str, str] = Field(default_factory=dict)
+    verification_stage: str | None = None
+    next_action: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_actions(self, handler):
+        data = handler(self)
+        for key in ("verification_stage", "next_action"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class PurchaseCoverage(BaseModel):
@@ -109,6 +119,15 @@ class PurchaseChoice(BaseModel):
     platform: str | None = None
     product_id: str | None = None
     product_url: str | None = None
+    title: str | None = None
+    shop_name: str | None = None
+    sku: dict[str, str] = Field(default_factory=dict)
+    packages: int | None = None
+    quantity: float | None = None
+    unit: str | None = None
+    unit_price: float | None = None
+    shipping: float | None = None
+    base_total: float | None = None
     checked_at: datetime | None = None
     matching_preferences: list[str] = Field(default_factory=list)
 
