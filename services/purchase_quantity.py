@@ -134,13 +134,13 @@ _UNITS: dict[str, tuple[str, int]] = {
 _COUNT_UNITS = {
     "件", "个", "台", "套", "只", "张", "块", "条", "根", "支", "颗", "枚",
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷", "箱", "提", "桶", "捆",
-    "组", "筒", "板", "排", "听", "坛", "抽",
+    "组", "筒", "板", "排", "听", "坛", "抽", "中包",
 }
 
 # 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
 _MULTIPLIER_UNITS = {
     "件", "个", "套", "只", "包", "袋", "盒", "箱", "罐", "瓶", "桶", "提",
-    "条", "支", "卷", "组", "捆", "筒", "板", "排", "听", "坛",
+    "条", "支", "卷", "组", "捆", "筒", "板", "排", "听", "坛", "中包",
 }
 
 # 「件」「个」这类按商品件数计数的单位，一份规格本身就是一件，
@@ -176,7 +176,7 @@ _CARTON_KEY = "装箱"
 _CONTAINER_RANK = {
     "包": 1, "袋": 1, "瓶": 1, "罐": 1, "听": 1, "坛": 1, "卷": 1,
     "支": 1, "条": 1, "筒": 1, "个": 1, "只": 1, "套": 1,
-    "板": 2, "排": 2, "组": 2, "捆": 2,
+    "板": 2, "排": 2, "组": 2, "捆": 2, "中包": 2,
     "盒": 3,
     "提": 4, "桶": 4,
     "箱": 5, "件": 5,
@@ -1533,14 +1533,31 @@ def _combine_pack_count(
     if _unit(base.unit)[0] == _unit(extra.unit)[0]:
         # 「500张」与「500张/包」是同一量词的重复或冲突标注，不能相乘。
         return None
-    pack_unit, outer_unit, outer_count = extra.unit, extra.outer_unit, extra.outer_count
-    if extra.outer_unit is None and extra.pack_unit is not None:
-        # 「整箱12瓶」与净含量合并后仍要保留整箱单位，避免按箱核价时丢失。
-        outer_unit, outer_count = extra.pack_unit, 1
-    return _ParsedLabel(
-        f"{base.text}×{extra.text}", base.amount, base.unit,
-        int(extra.amount), pack_unit, outer_unit, outer_count,
-    )
+    count = int(extra.amount) * extra.count * extra.outer_count
+    text = f"{base.text}×{extra.text}"
+    if extra.outer_unit is not None:
+        # 「10袋/盒×4盒/箱」把中间层与整箱写在同一字段里，逐层件数都要保留。
+        layers = extra.layers or (
+            (extra.unit, count),
+            (extra.pack_unit, extra.count * extra.outer_count),
+            (extra.outer_unit, extra.outer_count),
+        )
+        return _ParsedLabel(
+            text, base.amount, base.unit, count, extra.unit, extra.outer_unit,
+            extra.outer_count, tuple(layers),
+        )
+    if extra.pack_unit is not None:
+        outer_count = extra.count
+        inner_count = int(extra.amount)
+        layers = extra.layers or (
+            (extra.unit, inner_count * outer_count), (extra.pack_unit, outer_count),
+        )
+        # 「6瓶/箱×2箱」的「2箱」是一份规格含两箱，保留在整箱数里而不是丢掉。
+        return _ParsedLabel(
+            text, base.amount, base.unit, inner_count, extra.unit, extra.pack_unit,
+            outer_count, tuple(layers),
+        )
+    return _ParsedLabel(text, base.amount, base.unit, count, extra.unit)
 
 
 # 写在包装层上的内容量词（「100只/卷」「500张/包」「10卷/提」），这类标注给出的是每层内容量。
