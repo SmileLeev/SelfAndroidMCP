@@ -910,8 +910,33 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
         score,
     )
 
-    def run(request: dict) -> Run:
-        adapter = PurchaseAdapter(load_fixture("taobao_list.xml"))
+    class LayeredAdapter(PurchaseAdapter):
+        """按袋采购整箱抽纸时回放真实 stdio 结果。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="抽纸整箱装",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="layered",
+                    attributes={"规格": "12盒×2袋×500g/箱"},
+                    selected=True,
+                    available=True,
+                    price=10,
+                    price_verified=True,
+                )
+            ]
+
+    def run(request: dict, adapter_type: type[FakeAdapter] = PurchaseAdapter) -> Run:
+        adapter = adapter_type(load_fixture("taobao_list.xml"))
         service, _, _ = _service(adapter)
         server = McpServer(tool_specs(lambda: service, lambda: adapter.device))
         message = {
@@ -941,6 +966,15 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
             "purchase": {"sku": {"规格": "A4"}, "region": "测试地区", "scan_limit": 2},
         }
     )
+    layered_request = {"platforms": ["taobao"], "keyword": "抽纸"}
+    layered_baseline = run(layered_request, LayeredAdapter)
+    layered_candidate = run(
+        {
+            **layered_request,
+            "purchase": {"region": "测试地区", "unit": "袋", "quantity": 48},
+        },
+        LayeredAdapter,
+    )
     comparison = Comparison(
         budget=Budget(
             platforms={"taobao"},
@@ -957,11 +991,22 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 baseline=baseline,
                 candidate=candidate,
             ),
+            # 按袋采购两层规格时，首条建议就是 48 袋的可下单报价。
+            "整箱抽纸按袋采购": Sample(
+                offers={"verified": OfferLabel(status="purchasable", total=Decimal("22"))},
+                baseline=layered_baseline,
+                candidate=layered_candidate,
+            ),
         },
     )
     old, new = score(comparison, "baseline"), score(comparison, "candidate")
     assert old["unverified_recommendations"]["numerator"] == 1
     assert new["unverified_recommendations"]["numerator"] == 0
     assert old["top3_purchasable_hits"] == new["top3_purchasable_hits"]
-    assert old["lowest_verified_price_hits"] == new["lowest_verified_price_hits"]
-    assert new["lowest_verified_price_hits"]["numerator"] == 1
+    # 首条建议在两条任务上都是可购买报价。
+    assert new["top1_purchasable_hits"] == {"numerator": 2, "denominator": 2, "rate": 1.0}
+    # 按袋采购的成交总价与人工标注一致，简化检索的原价不算命中最低价。
+    assert new["confirmed_price_accuracy"]["numerator"] == 2
+    assert old["confirmed_price_accuracy"]["numerator"] == 1
+    assert new["lowest_verified_price_hits"]["numerator"] == 2
+    assert old["lowest_verified_price_hits"]["numerator"] == 1
