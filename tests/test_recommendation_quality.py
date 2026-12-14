@@ -7428,6 +7428,28 @@ def test_purchase_tile_size_and_area_writing_orders(
 @pytest.mark.parametrize(
     ("label", "target_unit", "expected"),
     [
+        ("每箱6瓶 2箱", "瓶", "12"),
+        ("每箱6瓶 2箱", "箱", "2"),
+        ("每片1.2g 100片", "克", "120"),
+        ("每片1.2g 100片", "片", "100"),
+    ],
+)
+def test_purchase_each_layer_followed_by_the_same_container_count(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="each-count", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
         ("8袋/盒 3盒 共24袋", "袋", "24"),
         ("8袋/盒 3盒 共24袋", "盒", "3"),
         ("5卷/提 3提 共15卷", "卷", "15"),

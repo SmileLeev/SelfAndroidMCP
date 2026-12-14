@@ -121,6 +121,11 @@ _EACH_THEN_TOTAL = re.compile(
     rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
     rf"\s*[，,;；]?\s*(?:共\s*)?(?P<total>{_NUMBER})\s*(?P=per_unit)$"
 )
+# 「每箱6瓶 2箱」「每片1.2g 100片」先写每件含量、再写同一量词的件数。
+_EACH_THEN_COUNT = re.compile(
+    rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
+    rf"\s*(?P<count>{_NUMBER})\s*(?P=per_unit)$"
+)
 # 「每袋20g 每盒10袋」「每袋20g 每盒10袋 每箱6盒」逐层说明每层内容量。
 _EACH_CHAIN = re.compile(
     rf"^\s*每\s*(?P<unit1>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})"
@@ -1234,7 +1239,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     # 「净含量：500ml 整箱：12瓶」把整箱字段用空格接在净含量后面时按两段标注读取。
     normalized = re.sub(r"(?<=\S)\s+整箱\s*[:：]\s*(?=\d)", "；整箱", normalized)
     per_box = re.fullmatch(rf"每箱\s*装?\s*(?P<inner>{_NUMBER}.*)", normalized)
-    if per_box is not None and not re.search("[每单]", per_box["inner"]):
+    if (
+        per_box is not None
+        and re.fullmatch(rf"{_NUMBER}\s*{_UNIT}", per_box["inner"].strip())
+        and not re.search("[每单]", per_box["inner"])
+    ):
         # 「每箱24瓶」说明每箱件数，按「24瓶/箱」读取；
         # 「每箱12瓶 每瓶500ml」还有第二段每件容量，交给逐层解析。
         normalized = f"{per_box['inner'].strip()}/箱"
@@ -1795,6 +1804,24 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         # 「每提10卷 共6提」先写每层内容量、再写一份规格含几层。
         if counted := _parse_each_then_total(text, each):
             return counted
+    if (each_count := _EACH_THEN_COUNT.fullmatch(normalized)) is not None:
+        per_unit = each_count["per_unit"]
+        count = _positive_integer(each_count["count"], minimum=1)
+        amount = Fraction(each_count["amount"])
+        if (
+            count is not None
+            and amount > 0
+            and (per_unit in _COUNT_UNITS or per_unit in _MULTIPLIER_UNITS)
+            and (
+                _physical_unit(each_count["unit"])
+                or each_count["unit"] in _COUNT_UNITS
+            )
+            and not _same_pack_unit(per_unit, each_count["unit"])
+        ):
+            # 「每箱6瓶 2箱」按每箱件数乘箱数；「每片1.2g 100片」按每片剂量乘片数。
+            return _ParsedLabel(
+                text, amount, each_count["unit"], count, per_unit,
+            )
     if each := _TOTAL_THEN_EACH.fullmatch(normalized):
         # 「共12包 每包500张」把总件数写在前面时同样按层数换算。
         if counted := _parse_each_then_total(text, each):
