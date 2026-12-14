@@ -37,6 +37,9 @@ _LAYER_SPEC = re.compile(
     rf"^\s*{_NUMBER}\s*层\s*[×xX*＊]?\s*[^\d\s]{{0,4}}\s*(?={_NUMBER})"
     rf"|\s*[×xX*＊]\s*{_NUMBER}\s*层(?=\s*[×xX*＊]|$)"
 )
+_STANDALONE_LAYER = re.compile(
+    rf"(?:^|\s){_NUMBER}\s*层(?:加厚|压花)?(?=\s|\d|$)"
+)
 _COMBO_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
 )
@@ -812,7 +815,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     # 「1件装12瓶500ml」里的「装」只是包装说明，件数与单件容量仍按后面标注读取。
     normalized = re.sub(r"(?<=[件个套只台])(装)(?=\d)", "", normalized)
     if "层" in normalized:
-        stripped = _LAYER_SPEC.sub("", normalized).strip()
+        stripped = _LAYER_SPEC.sub("", normalized)
+        if "层" in stripped:
+            # 「20包/箱 3层 100抽」「100抽×24包 3层」里单独写的层数同样只是纸张说明。
+            stripped = _STANDALONE_LAYER.sub(" ", stripped)
+        stripped = re.sub(r"\s{2,}", " ", stripped).strip()
         if stripped != normalized and stripped:
             # 「3层×100抽×6包」「3层100抽×24包」里的层数只是纸张说明，
             # 件数仍按其余标注换算，不能少算成一份一件。
@@ -1019,6 +1026,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         count = _positive_integer(match[1], minimum=1)
         if count is None:
             return None
+        if match[4] in _CARTON_UNITS:
+            # 「24×500ml/箱」的「/箱」写的是整份规格就是一整箱，不是箱内件数。
+            return _ParsedLabel(
+                text, Fraction(match[2]), match[3], count, None, match[4], 1,
+            )
         return _ParsedLabel(text, Fraction(match[2]), match[3], count, match[4])
     if match := _COMBO_LABEL.fullmatch(normalized):
         first = (Fraction(match[1]), match[2])
