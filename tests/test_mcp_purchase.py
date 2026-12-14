@@ -129,6 +129,7 @@ def test_verify_price_returns_one_shot_verified_offer(monkeypatch):
     }
     (choice,) = result["purchase"]["choices"]
     assert choice["shop_name"] == "示例旗舰店"
+    assert choice["delivery_region"] == "测试地区"
     assert choice["sku"] == {"规格": "A4", "数量": "500张"}
     assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 500, "张")
     assert (choice["unit_price"], choice["total"]) == (0.02, 10)

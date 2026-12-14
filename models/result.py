@@ -123,6 +123,7 @@ class PurchaseChoice(BaseModel):
     title: str | None = None
     shop_name: str | None = None
     condition: Literal["new", "used"] | None = None
+    delivery_region: str | None = None
     sku: dict[str, str] = Field(default_factory=dict)
     packages: int | None = None
     quantity: float | None = None

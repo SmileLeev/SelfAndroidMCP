@@ -713,6 +713,7 @@ def classify_purchase(
             "title": product.title,
             "shop_name": product.shop_name,
             "condition": product.specifications.get("verified_condition"),
+            "delivery_region": product.specifications.get("verified_delivery_region"),
             "sku": dict(product.specifications.get("verified_sku_attributes") or {}),
             "packages": breakdown.packages if breakdown else None,
             "quantity": breakdown.quantity if breakdown else None,
