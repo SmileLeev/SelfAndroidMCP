@@ -224,9 +224,29 @@ def orderable_title(title: str) -> str:
     return title if _informative_title(title) else ""
 
 
-_LOW_STOCK = re.compile(
-    r"(?:最后|仅剩|只剩|还剩|剩余|库存仅剩|库存剩余|库存还剩)\s*(\d{1,6})\s*件"
-)
+_LOW_STOCK_MODIFIERS = ("库存", "仅剩", "只剩", "还剩", "剩余", "最后")
+_LOW_STOCK_TAIL = re.compile(r"(\d{1,6})\s*[件个套台份包箱盒瓶条张枚]")
+
+
+def _low_stock_label(prices: object) -> tuple[str, int] | None:
+    """识别“最后 3 件”“仅剩最后2件”这类低库存提示，用于核对一次购买的数量。"""
+    if not isinstance(prices, dict):
+        return None
+    label = prices.get("stock_label")
+    if not isinstance(label, str):
+        return None
+    text = label.strip()
+    stripped = False
+    while True:
+        for modifier in _LOW_STOCK_MODIFIERS:
+            if text.startswith(modifier):
+                text = text[len(modifier):].lstrip()
+                stripped = True
+                break
+        else:
+            break
+    match = _LOW_STOCK_TAIL.fullmatch(text) if stripped else None
+    return (label.strip(), int(match[1])) if match else None
 
 
 def _region_covers(requested: str, observed: object) -> bool:
@@ -240,17 +260,6 @@ def _region_covers(requested: str, observed: object) -> bool:
     )
 
 
-def _low_stock_label(prices: object) -> tuple[str, int] | None:
-    """识别“最后 3 件”这类低库存提示，用于核对一次购买的数量。"""
-    if not isinstance(prices, dict):
-        return None
-    label = prices.get("stock_label")
-    if not isinstance(label, str):
-        return None
-    match = _LOW_STOCK.fullmatch(label.strip())
-    return (label.strip(), int(match[1])) if match else None
-
-
 _STOCK_WARNINGS = ("即将售罄", "仅剩少量", "库存紧张")
 
 
@@ -261,7 +270,10 @@ def _stock_hint(prices: object) -> str | None:
     if not isinstance(prices, dict):
         return None
     label = prices.get("stock_label")
-    return label.strip() if isinstance(label, str) and label.strip() in _STOCK_WARNINGS else None
+    if not isinstance(label, str) or not label.strip():
+        return None
+    text = label.strip()
+    return text if any(warning in text for warning in _STOCK_WARNINGS) else None
 
 
 def _canonical_attribute(value: str) -> str:
