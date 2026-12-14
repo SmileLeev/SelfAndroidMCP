@@ -34,7 +34,7 @@ _BOX_FIRST_AMOUNT_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s+({_NUMBER})\s*({_UNIT})\s*"
 )
 _LAYER_SPEC = re.compile(
-    rf"^\s*{_NUMBER}\s*层\s*[×xX*＊]?\s*(?={_NUMBER})"
+    rf"^\s*{_NUMBER}\s*层\s*[×xX*＊]?\s*[^\d\s]{{0,4}}\s*(?={_NUMBER})"
     rf"|\s*[×xX*＊]\s*{_NUMBER}\s*层(?=\s*[×xX*＊]|$)"
 )
 _COMBO_LABEL = re.compile(
@@ -90,7 +90,10 @@ _CN_DIGITS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9,
 }
-_CN_LEADING = re.compile(rf"^([一二两三四五六七八九十]+)(?={_UNIT})")
+_CN_ZERO = "零"
+_CN_MAGNITUDES = {"十": 10, "百": 100, "千": 1000, "万": 10000}
+_CN_NUMBER_CHARS = "".join(_CN_DIGITS) + _CN_ZERO + "".join(_CN_MAGNITUDES)
+_CN_LEADING = re.compile(rf"^([{_CN_NUMBER_CHARS}]+)(?={_UNIT})")
 _JIN_LIANG = re.compile(
     rf"^(?P<jin>{_NUMBER}|[一二两三四五六七八九十]+)\s*斤\s*"
     rf"(?P<liang>{_NUMBER}|[一二三四五六七八九十两]+)\s*两\s*(?:装)?$"
@@ -421,12 +424,11 @@ def _parse_box_first_amount(text: str, match: re.Match[str]) -> _ParsedLabel | N
 
 
 def _small_count(text: str) -> int | None:
-    """读取「一」「两」「12」这类个位数量，用于斤两组合标注。"""
+    """读取「一」「两」「十二」这类小数量，用于斤两组合标注。"""
     value = text.strip()
-    if value == "十":
-        return 10
-    if value in _CN_DIGITS:
-        return _CN_DIGITS[value]
+    chinese = _chinese_number(value)
+    if chinese is not None:
+        return chinese
     if re.fullmatch(_NUMBER, value):
         amount = Fraction(value)
         if amount.denominator == 1:
@@ -434,26 +436,50 @@ def _small_count(text: str) -> int | None:
     return None
 
 
+def _chinese_number(text: str) -> int | None:
+    """把「一百二十」「两千零一十」这类汉语整数读成阿拉伯数字。"""
+    value = text.strip()
+    if not value:
+        return None
+    total = 0
+    section = 0
+    current: int | None = None
+    for char in value:
+        if char == _CN_ZERO:
+            current = 0
+            continue
+        if char in _CN_DIGITS:
+            if current:
+                # 「一二」这类连写的个位数不是标准整数写法，保持待确认。
+                return None
+            current = _CN_DIGITS[char]
+            continue
+        magnitude = _CN_MAGNITUDES.get(char)
+        if magnitude is None:
+            return None
+        if magnitude == 10000:
+            section += current or 0
+            if section == 0:
+                return None
+            total += section * magnitude
+            section = 0
+        else:
+            section += (current if current is not None else 1) * magnitude
+        current = None
+    return total + section + (current or 0)
+
+
 def _digitize_chinese(text: str) -> str | None:
-    """「两袋装」「半斤」「一斤半」这类汉语数字换成阿拉伯数字后，再按通用规则解析。"""
+    """「两袋装」「半斤」「一百二十抽」这类汉语数字换成阿拉伯数字后，再按通用规则解析。"""
     if text.startswith("半") and len(text) > 1:
         return f"0.5{text[1:]}"
     match = _CN_LEADING.match(text)
     if match is None:
         return None
-    digits = match[1]
-    if "十" in digits:
-        head, _, tail = digits.partition("十")
-        if (head and head not in _CN_DIGITS) or (tail and tail not in _CN_DIGITS):
-            return None
-        value = (_CN_DIGITS[head] if head else 1) * 10 + (
-            _CN_DIGITS[tail] if tail else 0
-        )
-    elif len(digits) == 1:
-        value = _CN_DIGITS[digits]
-    else:
+    value = _chinese_number(match[1])
+    if value is None or value < 1:
         return None
-    rest = text[len(digits):]
+    rest = text[len(match[1]):]
     if (half := re.match(r"^(.{1,3})半(.*)$", rest)) is not None and half[1] in _UNITS:
         # 「一斤半」「两斤半」表示整数部分之后再带半斤。
         return f"{value + 0.5}{half[1]}{half[2]}"
@@ -677,6 +703,30 @@ def _parse_bare_tail_count(text: str, normalized: str) -> _ParsedLabel | None:
     )
 
 
+_PREFIX_PERCENT = re.compile(rf"{_NUMBER}\s*%")
+_PREFIX_AMOUNT_START = re.compile(rf"{_NUMBER}\s*{_UNIT}")
+
+
+def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
+    """「75%酒精500ml×24瓶」这类把商品名写在规格前的标注，去掉前缀后按标注读取。"""
+    for match in _PREFIX_AMOUNT_START.finditer(normalized):
+        if match.start() == 0:
+            continue
+        prefix = normalized[: match.start()].strip()
+        if (
+            not prefix
+            or re.search(r"\d", _PREFIX_PERCENT.sub("", prefix))
+            or any(word in prefix for word in _APPROX_WORDS)
+        ):
+            # 前缀里除浓度百分比外还夹着数字，或带「约」「每包」这类约数说明时，
+            # 前后数量关系读不出，保持待确认。
+            continue
+        inner = _parse_label(normalized[match.start():].strip())
+        if inner is not None and _physical_unit(inner.unit):
+            return _ParsedLabel(text, *inner[1:])
+    return None
+
+
 def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
@@ -834,7 +884,7 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         # 「一斤二两」「两斤八两」按 1 斤 10 两换算成斤，支持克、斤、两核价。
         jin = _small_count(jin_liang["jin"])
         liang = _small_count(jin_liang["liang"])
-        if jin is not None and liang is not None and 1 <= liang < 10:
+        if jin is not None and liang is not None and jin >= 1 and 1 <= liang < 10:
             return _ParsedLabel(text, Fraction(jin * 10 + liang, 10), "斤")
     if (digitized := _digitize_chinese(normalized)) is not None:
         inner = _parse_label(digitized)
@@ -997,6 +1047,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if inner is not None and _physical_unit(inner.unit):
             # 「500g×2袋 真空装」末尾的包装说明不带数量，去掉后照常换算。
             return _ParsedLabel(text, *inner[1:])
+    if prefixed := _parse_prefixed_label(text, normalized):
+        # 「75%酒精500ml×24瓶」「维达120抽×6包」这类前置商品名不影响后面的包装量。
+        return prefixed
     return None
 
 

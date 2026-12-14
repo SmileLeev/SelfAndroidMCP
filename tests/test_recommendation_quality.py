@@ -5378,6 +5378,10 @@ def test_purchase_dangling_multiplier_is_not_read_as_one_item() -> None:
         ({"规格": "两袋500g"}, "g", "1000"),
         ({"规格": "十片装"}, "片", "10"),
         ({"规格": "十件套"}, "套", "1"),
+        ({"规格": "一百二十抽"}, "抽", "120"),
+        ({"规格": "一百二十抽×6包"}, "抽", "720"),
+        ({"规格": "两百抽×6包"}, "抽", "1200"),
+        ({"规格": "一千零二十张×2包"}, "张", "2040"),
     ],
 )
 def test_purchase_chinese_count_labels_are_read(
@@ -5391,6 +5395,48 @@ def test_purchase_chinese_count_labels_are_read(
     sku = SKU(sku_id="chinese-count", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "75%酒精500ml*24瓶"}, "ml", "12000"),
+        ({"规格": "75%酒精500ml*24瓶"}, "瓶", "24"),
+        ({"包装量": "浓缩洗衣液2kg×3袋"}, "g", "6000"),
+        ({"规格": "维达120抽×6包"}, "抽", "720"),
+        ({"规格": "3层加厚120抽×6包"}, "抽", "720"),
+    ],
+)
+def test_purchase_descriptor_prefix_labels_are_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="prefixed", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "reason_text"), [
+        ("第2代500ml×12瓶", "读不出单件数量"),
+        # 前缀里的件数会让后面的数量关系读不出，不按任一侧静默换算。
+        ("2支装500ml×12瓶", "读不出单件数量"),
+    ]
+)
+def test_purchase_prefixed_label_without_a_readable_pack_stays_pending(
+    label: str, reason_text: str
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="prefixed-pending", attributes={"规格": label})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="ml"), None)
+    assert reason is not None
+    assert reason_text in reason
 
 
 @pytest.mark.parametrize(

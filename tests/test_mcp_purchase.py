@@ -135,6 +135,59 @@ def test_verify_price_returns_one_shot_verified_offer(monkeypatch):
     assert (choice["unit_price"], choice["total"]) == (0.02, 10)
 
 
+@pytest.mark.parametrize(
+    ("label", "unit", "price", "quantity", "unit_price"), [
+        ("75%酒精500ml*24瓶", "ml", 30, 12000, 0.0025),
+        ("一百二十抽×6包", "抽", 72, 720, 0.1),
+    ]
+)
+def test_verify_price_returns_one_shot_offer_for_prefixed_and_chinese_labels(
+    monkeypatch, label: str, unit: str, price: int, quantity: int, unit_price: float
+) -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+    detail = ProductDetail(
+        platform="taobao",
+        title="消毒湿巾 抽纸 清洁用品",
+        shop_name="示例旗舰店",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={"delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    skus = [
+        SKU(
+            sku_id="pack",
+            attributes={"规格": label},
+            selected=True,
+            available=True,
+            price=price,
+            price_verified=True,
+        )
+    ]
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (detail, skus))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {"region": "测试地区", "unit": unit},
+    })
+
+    assert not result["purchase"]["pending"]
+    (choice,) = result["purchase"]["choices"]
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, quantity, unit)
+    assert (choice["unit_price"], choice["total"]) == (unit_price, price)
+
+
 def test_verify_price_url_enforces_required_title_terms(monkeypatch):
     from adapters.taobao import TaobaoAdapter
     from core.device import DeviceController
