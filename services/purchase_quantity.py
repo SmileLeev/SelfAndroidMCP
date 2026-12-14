@@ -1109,6 +1109,23 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             # 「500g 约20小包」「1kg 10袋左右」里的件数带约数时不按该件数换算，
             # 但前面的精确包装量仍能回答按重量、按容量采购的数量。
             normalized = base
+    if (each := _EACH_CONTAINER_TAIL.search(normalized)) is not None:
+        base = normalized[: each.start()].strip()
+        base_label = _parse_label(base) if base else None
+        if (
+            base_label is not None
+            and base_label.pack_unit is not None
+            and _same_pack_unit(base_label.pack_unit, each["unit"])
+        ):
+            kind, scale = _unit(each["measure"])
+            base_kind, base_scale = _unit(base_label.unit)
+            if (
+                kind == base_kind
+                and Fraction(each["amount"]) * scale == base_label.amount * base_scale
+            ):
+                # 「500ml×6瓶 每瓶500ml」与前面的标注一致，按已标件数读取。
+                return _ParsedLabel(text, *base_label[1:])
+            return None
     if (plus := _PLUS_AMOUNTS.fullmatch(normalized)) is not None:
         left_number, left_unit, right_number, right_unit = plus.groups()
         kind, scale = _unit(left_unit)
@@ -1643,6 +1660,14 @@ def _carton_count_label(label: _ParsedLabel) -> _ParsedLabel | None:
 _WHOLE_BOX_TEXT = {"整箱", "整箱装", "箱装"}
 
 
+# 「500ml×6瓶 每瓶500ml」末尾用「每瓶」复核每件内容量，与前面标注一致时照常读取。
+_EACH_CONTAINER_TAIL = re.compile(
+    rf"\s*每\s*(?P<unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s*$"
+)
+# 「500g/袋 整箱装」把整箱说明写在同一条标注末尾。
+_WHOLE_BOX_SUFFIX = re.compile(r"整箱(?:装)?\s*[)）]?\s*$")
+
+
 def _is_whole_box_text(text: str) -> bool:
     """「整箱」「整箱装」这类字段值只说明这份规格按整箱出售。"""
     return unicodedata.normalize("NFKC", text).strip() in _WHOLE_BOX_TEXT
@@ -1656,7 +1681,17 @@ def _is_whole_box_key(base: str) -> bool:
 def _whole_box_without_layers(sku: SKU, labels: list[_ParsedLabel]) -> bool:
     """页面只写「整箱装」、没写任何包装层时，箱内件数仍然未知。"""
     if any(label.outer_unit is not None or label.count > 1 for label in labels):
-        return False
+        # 「500g/袋 整箱装」只写出一份装一袋、按整箱出售，箱内袋数仍然未知。
+        single_wrap = (
+            len(labels) == 1
+            and labels[0].count == 1
+            and labels[0].outer_unit is not None
+            and labels[0].outer_count == 1
+            and _bare_unit(labels[0].outer_unit) in _CARTON_UNITS
+            and _bare_unit(labels[0].pack_unit or "") not in _CARTON_UNITS
+        )
+        if not single_wrap:
+            return False
     if any(
         label.pack_unit is not None
         and _bare_unit(label.pack_unit) in _CARTON_UNITS
@@ -1665,7 +1700,11 @@ def _whole_box_without_layers(sku: SKU, labels: list[_ParsedLabel]) -> bool:
         # 「12瓶/箱」这类斜杠写法已经说明整箱件数。
         return False
     return any(
-        isinstance(raw, str) and _is_whole_box_text(raw)
+        isinstance(raw, str)
+        and (
+            _is_whole_box_text(raw)
+            or _WHOLE_BOX_SUFFIX.search(unicodedata.normalize("NFKC", raw))
+        )
         for raw in sku.attributes.values()
     )
 
@@ -2233,7 +2272,14 @@ def _package_amount(
         whole_box_only
         and label is not None
         and label.count == 1
-        and label.outer_unit is None
+        and (
+            label.outer_unit is None
+            or (
+                label.outer_count == 1
+                and _bare_unit(label.outer_unit) in _CARTON_UNITS
+                and _bare_unit(label.pack_unit or "") not in _CARTON_UNITS
+            )
+        )
         and not _is_multiplier(label.unit)
         and _unit(request.unit)[0] not in _WHOLE_CARTON_UNIT_COUNTS
     ):
