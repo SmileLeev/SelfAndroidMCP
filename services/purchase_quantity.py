@@ -102,8 +102,18 @@ _TOTAL_THEN_EACH = re.compile(
     rf"^(?:共|总|合计|总共)\s*(?P<total>{_NUMBER})\s*(?P<per_unit>{_UNIT})"
     rf"\s*每\s*(?P=per_unit)\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
+# 「500g+500g」「1kg+500g」这类把两份数量相加写在同一个字段里。
+_PLUS_AMOUNTS = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[+＋]\s*({_NUMBER})\s*({_UNIT})\s*"
+)
 _GIFT_TAIL = re.compile(
     r"\s*(?:[+＋]\s*)?(?:送赠品?|赠送|赠品?|附赠|加赠|送)\s*$"
+)
+# 「500g×2袋 送1袋」「500ml×6瓶 赠同款1瓶」里的赠品件数不计入成交件数；
+# 赠品换成别的计量单位时仍按待确认处理，避免把赠品含量算进商品量。
+_GIFT_AMOUNT_TAIL = re.compile(
+    rf"\s*(?:[+＋]\s*)?(?:送赠品?|赠送|赠品?|附赠|加赠|送)\s*"
+    rf"(?:同款\s*)?{_NUMBER}\s*(?P<unit>{_UNIT})\s*$"
 )
 _DESCRIPTIVE_TAIL = re.compile(r"\s*[(（]([^()（）]*)[)）]\s*$")
 # 「500g 约20小包」「1kg 10袋左右」里的件数带约数，读不出准确件数，
@@ -968,6 +978,15 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             normalized,
         ).lstrip("；").strip()
     normalized = _GIFT_TAIL.sub("", normalized)
+    if (gift := _GIFT_AMOUNT_TAIL.search(normalized)) is not None:
+        base = normalized[: gift.start()].strip()
+        base_label = _parse_label(base) if base else None
+        base_unit = (
+            base_label.pack_unit or base_label.unit if base_label is not None else None
+        )
+        if base_unit is not None and _same_pack_unit(base_unit, gift["unit"]):
+            # 赠品与成交件用同一量词时只是额外赠送，不改变一份规格的件数。
+            normalized = base
     # 「12瓶/箱 单瓶500ml」里的「单瓶」只是逐瓶说明，数量仍按后面的标注读取。
     normalized = re.sub(
         rf"(?<=\s)单(?:{'|'.join(sorted(_COUNT_UNITS, key=len, reverse=True))})(?={_NUMBER})",
@@ -1090,6 +1109,19 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             # 「500g 约20小包」「1kg 10袋左右」里的件数带约数时不按该件数换算，
             # 但前面的精确包装量仍能回答按重量、按容量采购的数量。
             normalized = base
+    if (plus := _PLUS_AMOUNTS.fullmatch(normalized)) is not None:
+        left_number, left_unit, right_number, right_unit = plus.groups()
+        kind, scale = _unit(left_unit)
+        right_kind, right_scale = _unit(right_unit)
+        if kind != right_kind:
+            # 「500g+500ml」把重量与容量相加，读不出单件数量。
+            return None
+        left_amount = Fraction(left_number) * scale
+        right_amount = Fraction(right_number) * right_scale
+        if left_amount == right_amount:
+            # 「500g+500g」写的是两份同量商品，一份规格含两件。
+            return _ParsedLabel(text, Fraction(left_number), left_unit, 2)
+        return _ParsedLabel(text, (left_amount + right_amount) / scale, left_unit)
     if (repeat := _LAYERED_REPEAT.fullmatch(normalized)) is not None:
         # 「6瓶/箱 500ml×6」箱内件数与容量乘数一致时按整箱读取。
         if Fraction(repeat["count"]) == Fraction(repeat["again"]):
