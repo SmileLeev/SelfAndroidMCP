@@ -1800,9 +1800,25 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                     f"/{each_chain['unit4']}"
                 )
             normalized = rewritten
+            if (
+                each_chain["unit3"] is not None
+                and each_chain["unit4"] is None
+                and _bare_unit(each_chain["unit3"]) not in _OUTERMOST_UNITS
+            ):
+                # 三层明确写到盒时，一份规格就是这一盒；普通斜杠链仍保留原有限制。
+                normalized += f"×1{each_chain['unit3']}"
         else:
-            # 「每袋20g 每瓶10ml」两层量词对不上，读不出每层件数。
-            return None
+            if _unit(each_chain["measure"])[0] in {"mass", "volume", "length", "area"}:
+                # 「每袋20g 每瓶10ml」两层量词对不上，读不出每层件数。
+                return None
+            segments = re.split(
+                r"(?:\s*[，,;；]\s*|\s+)(?=每\s*)", normalized.strip()
+            )
+            reversed_label = _parse_label(" ".join(reversed(segments)))
+            if reversed_label is None:
+                return None
+            # 「每箱4盒 每盒5板 每板12片 每片0.25g」只是完整链的倒序。
+            return _ParsedLabel(text, *reversed_label[1:])
     if (total_combo := _TOTAL_THEN_COMBO.fullmatch(normalized)) is not None:
         total_label = _parse_label(
             f"{total_combo['total']}{total_combo['tunit']}"
