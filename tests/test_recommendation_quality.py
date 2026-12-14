@@ -1360,6 +1360,22 @@ def test_unverified_candidates_explain_the_blocking_stage(stage: str, needle: st
     assert needle in (candidate.next_action or "")
 
 
+@pytest.mark.parametrize("stage", ["verify_budget", "time_budget"])
+def test_budget_stage_actions_do_not_assume_a_resumable_task(stage: str) -> None:
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="测试商品",
+        specifications={"verification_stage": stage},
+    )
+    _, result = classify_purchase([product], PurchaseRequirements(), [])
+
+    action = result.pending[0].next_action or ""
+    assert "重新检索" in action
+    assert "任务已暂停时可续采" in action
+
+
 def test_missing_region_makes_the_delivery_check_actionable() -> None:
     from services.recommendation import classify_purchase
 

@@ -29,8 +29,8 @@ _CHECKS = {
 
 
 _STAGE_ACTIONS = {
-    "verify_budget": "本轮核价次数已用完，可提高 verify_limit 或续采后重试",
-    "time_budget": "本次时间预算已用完，可提高 timeout_seconds 或续采后重试",
+    "verify_budget": "本轮核价次数已用完，可提高 verify_limit 重新检索；任务已暂停时可续采",
+    "time_budget": "本次时间预算已用完，可提高 timeout_seconds 重新检索；任务已暂停时可续采",
     "verification_disabled": "本次请求未启用核价，设置 verify_sku=true 后可继续",
     "missing_card_reference": "列表卡片缺少可定位引用，可用 verifyPrice 打开商品链接核价",
     "card_not_relocated": "未能重新定位列表卡片，请重试或改用商品链接核价",
