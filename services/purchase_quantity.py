@@ -930,6 +930,12 @@ _SUFFIX_SIZE = re.compile(
 _PREFIX_SIZE = re.compile(rf"(?<!\d){_NUMBER}\s*号")
 # 「1段 400g」「2段 900g」里的段数是奶粉的适用阶段，不是件数。
 _PREFIX_STAGE = re.compile(rf"(?<!\d){_NUMBER}\s*段")
+# 「4.8级 200个/盒」里的强度等级不是件数。
+_PREFIX_GRADE = re.compile(rf"(?<!\d){_NUMBER}\s*级")
+# 「304不锈钢 M6×30 50个/盒」里的材质牌号不是件数。
+_PREFIX_MATERIAL = re.compile(
+    rf"(?<!\d){_NUMBER}\s*(?:不锈钢|碳钢|黄铜|锰钢|合金钢|钛钢)"
+)
 _PREFIX_AMOUNT_START = re.compile(rf"{_NUMBER}\s*{_UNIT}")
 # 「5米/卷 12V」「220V 8W」里的电压、功率只是电气参数，不是包装量。
 _ELECTRIC_SPEC = re.compile(
@@ -959,6 +965,8 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         remainder = _ELECTRIC_SPEC.sub("", remainder)
         remainder = _PREFIX_SIZE.sub("", remainder)
         remainder = _PREFIX_STAGE.sub("", remainder)
+        remainder = _PREFIX_GRADE.sub("", remainder)
+        remainder = _PREFIX_MATERIAL.sub("", remainder)
         if (
             not prefix
             or re.search(r"\d", remainder)
