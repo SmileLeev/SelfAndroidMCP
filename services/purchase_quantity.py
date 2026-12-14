@@ -33,6 +33,11 @@ _OUTER_INNER_BOX_LABEL = re.compile(
 _BOX_FIRST_AMOUNT_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s+({_NUMBER})\s*({_UNIT})\s*"
 )
+# 「6瓶/箱 500ml×6」「12瓶/箱 500ml×12」把箱内件数与容量乘数各写了一遍。
+_LAYERED_REPEAT = re.compile(
+    rf"\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})\s*[/／]\s*(?P<box>{_UNIT})\s+"
+    rf"(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s*[×xX*＊]\s*(?P<again>{_NUMBER})\s*"
+)
 _LAYER_SPEC = re.compile(
     rf"^\s*{_NUMBER}\s*层\s*[×xX*＊]?\s*[^\d\s]{{0,4}}\s*(?={_NUMBER})"
     rf"|\s*[×xX*＊]\s*{_NUMBER}\s*层(?=\s*[×xX*＊]|$)"
@@ -1056,6 +1061,15 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             # 「500g 约20小包」「1kg 10袋左右」里的件数带约数时不按该件数换算，
             # 但前面的精确包装量仍能回答按重量、按容量采购的数量。
             normalized = base
+    if (repeat := _LAYERED_REPEAT.fullmatch(normalized)) is not None:
+        # 「6瓶/箱 500ml×6」箱内件数与容量乘数一致时按整箱读取。
+        if Fraction(repeat["count"]) == Fraction(repeat["again"]):
+            merged = _parse_label(
+                f"{repeat['amount']}{repeat['measure']}×{repeat['count']}"
+                f"{repeat['unit']}/{repeat['box']}"
+            )
+            if merged is not None and _physical_unit(merged.unit):
+                return merged
     if (total := _TOTAL_COUNT_TAIL.fullmatch(normalized)) is not None:
         # 「500g/袋 共3袋」这类在末尾补总件数的写法，按每袋容量乘总袋数读取。
         base = total["base"].strip()

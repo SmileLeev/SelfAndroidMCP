@@ -5490,6 +5490,10 @@ def test_purchase_container_suffix_adds_one_container(
         # 括号里复核每瓶容量且与标注一致时按已标注读取。
         ({"规格": "500ml×12瓶/箱（每瓶500ml）"}, "瓶", "12"),
         ({"规格": "500ml×12瓶/箱（每瓶500ml）"}, "ml", "6000"),
+        # 箱内件数与容量乘数各写一遍且一致时按整箱读取。
+        ({"规格": "6瓶/箱 500ml×6"}, "瓶", "6"),
+        ({"规格": "6瓶/箱 500ml×6"}, "ml", "3000"),
+        ({"规格": "6瓶/箱 500ml×6"}, "箱", "1"),
     ],
 )
 def test_purchase_reads_per_container_content_and_matching_carton_count(
@@ -5520,6 +5524,15 @@ def test_purchase_mismatched_per_container_content_keeps_the_offer_pending() -> 
 
     sku = SKU(sku_id="each-mismatch", attributes={"规格": "500ml×12瓶/箱（每瓶250ml）"})
     reason = quantity_gap_reason(sku, PurchaseRequirements(unit="ml"), None)
+    assert reason is not None and "确认" in reason
+
+
+def test_purchase_mismatched_layered_repeat_keeps_the_offer_pending() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="repeat-mismatch", attributes={"规格": "6瓶/箱 500ml×12"})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="瓶"), None)
     assert reason is not None and "确认" in reason
 
 
