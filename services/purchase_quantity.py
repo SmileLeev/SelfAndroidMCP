@@ -210,7 +210,7 @@ _COUNT_UNITS = {
     "件", "个", "台", "套", "只", "张", "块", "条", "根", "支", "颗", "枚",
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷", "箱", "提", "桶", "捆",
     "组", "筒", "板", "排", "听", "坛", "抽", "中包", "双", "对", "粒", "杯",
-    "顶", "把", "副", "棵", "株", "束", "串", "床", "辆", "部", "架", "扇",
+    "顶", "把", "副", "棵", "株", "束", "串", "床", "辆", "部", "架", "扇", "节",
 }
 
 # 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
@@ -964,6 +964,10 @@ _PREFIX_GRADE = re.compile(rf"(?<!\d){_NUMBER}\s*级")
 _PREFIX_CAPACITY = re.compile(rf"(?<!\d){_NUMBER}\s*人")
 # 「2.5平方 100米 电线」里的截面积只是型号，长度按后面的标注读取。
 _PREFIX_AREA = re.compile(rf"(?<!\d){_NUMBER}\s*平方(?:毫米|厘米|米)?")
+# 「205/55R16 4条」里的轮胎规格只是型号，条数按后面的标注读取。
+_PREFIX_TIRE = re.compile(
+    rf"(?<![\d/]){_NUMBER}\s*[/／]\s*{_NUMBER}\s*[Zz]?[Rr]\s*{_NUMBER}"
+)
 # 「304不锈钢 M6×30 50个/盒」里的材质牌号不是件数。
 _PREFIX_MATERIAL = re.compile(
     rf"(?<!\d){_NUMBER}\s*(?:不锈钢|碳钢|黄铜|锰钢|合金钢|钛钢)"
@@ -1006,6 +1010,7 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         remainder = _PREFIX_GRADE.sub("", remainder)
         remainder = _PREFIX_CAPACITY.sub("", remainder)
         remainder = _PREFIX_AREA.sub("", remainder)
+        remainder = _PREFIX_TIRE.sub("", remainder)
         remainder = _PREFIX_MATERIAL.sub("", remainder)
         # 「120目」「4寸」「16K 40页」「12色」只是规格参数，件数仍按后面的标注读取。
         remainder = _PREFIX_MESH.sub("", remainder)
@@ -1159,10 +1164,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         # 「每箱12瓶 每瓶500ml」还有第二段每件容量，交给逐层解析。
         normalized = f"{per_box['inner'].strip()}/箱"
     if "±" in normalized:
-        # 「500g±5g」「500g±5%」里的公差只是误差说明，按标称量读取。
+        # 「500g±5g」「500g±5%」「500g（±5g）」里的公差只是误差说明，按标称量读取。
         normalized = re.sub(
-            rf"\s*[±]\s*{_NUMBER}\s*(?:%|{_UNIT})?\s*[)）]?\s*$", "", normalized
-        )
+            rf"\s*[±]\s*{_NUMBER}\s*(?:%|{_UNIT})?", "", normalized
+        ).strip()
+        normalized = re.sub(r"[(（]\s*[)）]", "", normalized).strip()
         normalized = re.sub(r"[(（]\s*$", "", normalized).strip()
     # 「500g 固形物≥60%」「500g（固形物≥60%）」里的占比只是成分说明，净含量按前面的标注读取。
     normalized = re.sub(
