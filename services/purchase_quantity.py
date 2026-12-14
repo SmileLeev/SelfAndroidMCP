@@ -435,16 +435,43 @@ def _canonical_total(label: _ParsedLabel) -> tuple[Fraction, str]:
     return label.total * scale, kind
 
 
+_KEY_UNIT = re.compile(r"^(?P<base>[^()（）]+?)\s*[(（](?P<unit>[^()（）]+)[)）]\s*$")
+
+
+def _split_label_key(key: str) -> tuple[str, str | None]:
+    """「净含量(ml)：500」这类把单位写进字段名的规格，按 500ml 读取。"""
+    match = _KEY_UNIT.fullmatch(key)
+    if match is None:
+        return key, None
+    base, unit = match["base"].strip(), match["unit"].strip()
+    if base not in _LABEL_KEYS and base not in _EXTRA_AMOUNT_KEYS:
+        return key, None
+    if not _physical_unit(unit):
+        return key, None
+    return base, unit
+
+
+def _label_text(raw: str, key_unit: str | None) -> str:
+    """字段名已带单位时，纯数字的字段值补上该单位再按包装量解析。"""
+    text = raw.strip()
+    if key_unit is not None and re.fullmatch(
+        _NUMBER, unicodedata.normalize("NFKC", text)
+    ):
+        return f"{text}{key_unit}"
+    return text
+
+
 def _labels(sku: SKU) -> list[_ParsedLabel]:
     parsed: list[_ParsedLabel] = []
     for key, raw in sku.attributes.items():
         if not isinstance(raw, str) or not raw.strip():
             continue
-        label = _parse_label(raw)
+        base, key_unit = _split_label_key(key)
+        label = _parse_label(_label_text(raw, key_unit))
         if label is None:
             continue
-        if key in _LABEL_KEYS or (
-            key in _EXTRA_AMOUNT_KEYS
+        if base in _LABEL_KEYS or (
+            base in _EXTRA_AMOUNT_KEYS
             and (_physical_unit(label.unit) or _physical_unit(label.pack_unit))
         ):
             parsed.append(label)
@@ -476,34 +503,40 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
     ]
 
 
-def _combined_with_pack_count(sku: SKU, base: _ParsedLabel) -> list[_ParsedLabel]:
+def _combined_with_pack_count(sku: SKU, base_label: _ParsedLabel) -> list[_ParsedLabel]:
     """规格面板把容量和包装件数拆成两个字段时，按「容量×件数」合并。"""
-    combined = [
-        merged
-        for key, raw in sku.attributes.items()
-        if key not in _LABEL_KEYS and key not in _EXTRA_AMOUNT_KEYS
-        and isinstance(raw, str)
-        and (label := _parse_label(raw)) is not None
-        and _pack_count(label)
-        and (merged := _combine_pack_count(base, label))
-    ]
-    return combined or [base]
+    combined: list[_ParsedLabel] = []
+    for key, raw in sku.attributes.items():
+        if not isinstance(raw, str):
+            continue
+        base, key_unit = _split_label_key(key)
+        if base in _LABEL_KEYS or base in _EXTRA_AMOUNT_KEYS:
+            continue
+        label = _parse_label(_label_text(raw, key_unit))
+        if label is None or not _pack_count(label):
+            continue
+        merged = _combine_pack_count(base_label, label)
+        if merged is not None:
+            combined.append(merged)
+    return combined or [base_label]
 
 
 def _unreadable_labels(sku: SKU) -> list[str]:
     """有包装量字段但读不出单件数量时不能按一份一件猜测。"""
     labels: list[str] = []
     for key, raw in sku.attributes.items():
-        if not isinstance(raw, str) or not (label := raw.strip()):
+        if not isinstance(raw, str) or not raw.strip():
             continue
-        parsed = _parse_label(label)
-        if key in _LABEL_KEYS:
+        base, key_unit = _split_label_key(key)
+        text = _label_text(raw, key_unit)
+        parsed = _parse_label(text)
+        if base in _LABEL_KEYS:
             if parsed is None:
-                labels.append(label)
-        elif key in _EXTRA_AMOUNT_KEYS and _quantity_like(label):
+                labels.append(text)
+        elif base in _EXTRA_AMOUNT_KEYS and _quantity_like(text):
             # 「约500张」「500张左右」会被解析成带修饰语的非计量单位，同样不可换算。
             if parsed is None or not _physical_unit(parsed.unit):
-                labels.append(label)
+                labels.append(text)
     return sorted(labels)
 
 

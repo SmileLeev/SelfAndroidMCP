@@ -4614,3 +4614,28 @@ def test_low_stock_labels_need_stock_wording(label: str) -> None:
     from services.recommendation import _low_stock_label
 
     assert _low_stock_label({"stock_label": label}) is None
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"净含量(ml)": "500"}, "ml", "500"),
+        ({"净含量（ml）": "500"}, "ml", "500"),
+        ({"重量(kg)": "0.5"}, "g", "500"),
+        ({"净重(kg)": "0.5"}, "g", "500"),
+        ({"容量(升)": "1.5"}, "ml", "1500"),
+        ({"规格(克)": "500"}, "g", "500"),
+        ({"净含量(ml)": "500毫升"}, "ml", "500"),
+    ],
+)
+def test_purchase_unit_in_spec_field_name_is_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="key-unit", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
