@@ -1162,6 +1162,37 @@ def _parse_folded_chain(text: str, normalized: str) -> _ParsedLabel | None:
     return _folded_chain_label(text, list(reversed(segments)))
 
 
+def _ordered_by_slash_chain(labels: list[_ParsedLabel]) -> list[_ParsedLabel] | None:
+    """按斜杠写明的层间关系排序：「100只/包×6包/提×4提/箱」由内到外还原。"""
+    remaining = list(labels)
+    starts = [
+        label
+        for label in remaining
+        if not any(
+            other is not label
+            and other.pack_unit is not None
+            and _same_pack_unit(other.pack_unit, label.unit)
+            for other in remaining
+        )
+    ]
+    if len(starts) != 1:
+        return None
+    ordered = [starts[0]]
+    remaining.remove(starts[0])
+    while remaining:
+        current = ordered[-1]
+        if current.pack_unit is None:
+            return None
+        matched = [
+            label for label in remaining if _same_pack_unit(current.pack_unit, label.unit)
+        ]
+        if len(matched) != 1:
+            return None
+        ordered.append(matched[0])
+        remaining.remove(matched[0])
+    return ordered
+
+
 def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
     labels: list[_ParsedLabel] = []
     for segment in segments:
@@ -1176,11 +1207,14 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
         base = labels[physical[0]]
         layers = [label for index, label in enumerate(labels) if index != physical[0]]
     elif not physical:
-        # 「6提/箱×12卷/提」全部按件计数时，最小容器就是单件量，其余按容器大小由内到外。
-        ranks = [_CONTAINER_RANK.get(_bare_unit(label.unit)) for label in labels]
-        if any(rank is None for rank in ranks) or len(set(ranks)) != len(ranks):
-            return None
-        ordered = [label for _, label in sorted(zip(ranks, labels, strict=True))]
+        # 每层都写斜杠时按斜杠关系还原上下层；否则按容器大小由内到外。
+        ordered = _ordered_by_slash_chain(labels)
+        if ordered is None:
+            # 「6提/箱×12卷/提」全部按件计数时，最小容器就是单件量，其余按容器大小由内到外。
+            ranks = [_CONTAINER_RANK.get(_bare_unit(label.unit)) for label in labels]
+            if any(rank is None for rank in ranks) or len(set(ranks)) != len(ranks):
+                return None
+            ordered = [label for _, label in sorted(zip(ranks, labels, strict=True))]
         base, layers = ordered[0], ordered[1:]
     else:
         return None
