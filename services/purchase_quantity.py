@@ -2302,6 +2302,16 @@ def _attach_pack_count(
     base: _ParsedLabel, extra: _ParsedLabel
 ) -> _ParsedLabel | None:
     """把一个件数字段并到容量标注上：先并内层包装，再并外层整箱。"""
+    if (
+        _unit(base.unit)[0] == "area"
+        and base.outer_unit is None
+        and extra.pack_unit is None
+        and extra.outer_unit is None
+        and _bare_unit(extra.unit) in _COUNT_UNITS
+        and _bare_unit(extra.unit) not in _CARTON_UNITS
+    ):
+        # 「包装：1.44㎡/箱」与「规格：4片」拆成两个字段时，片数按同一箱读取。
+        return _combine_pack_count(base, extra)
     if base.outer_unit is not None:
         if (
             extra.outer_unit is None
@@ -2390,6 +2400,24 @@ def _combine_pack_count(
     base: _ParsedLabel, extra: _ParsedLabel
 ) -> _ParsedLabel | None:
     if (
+        _unit(base.unit)[0] == "area"
+        and base.outer_unit is None
+        and extra.pack_unit is None
+        and extra.outer_unit is None
+        and extra.count == 1
+        and extra.amount.denominator == 1
+        and extra.amount >= 1
+        and _bare_unit(extra.unit) in _COUNT_UNITS
+        and (base.pack_unit is None or base.pack_unit in _CARTON_UNITS)
+    ):
+        # 「净含量：1.44㎡」「规格：4片」分两个字段时，面积按片数平摊到每片；
+        # 「包装：1.44㎡/箱」已写整箱时，片数按同一箱读取。
+        pieces = int(extra.amount)
+        return _ParsedLabel(
+            f"{base.text}×{extra.text}", base.amount / pieces, base.unit,
+            pieces, extra.unit, base.pack_unit, base.outer_count,
+        )
+    if (
         base.pack_unit is None
         and base.count == 1
         and base.amount.denominator == 1
@@ -2448,7 +2476,7 @@ _CONTENT_UNITS = {
 def _base_rank(label: _ParsedLabel) -> tuple[int, int, int, Fraction]:
     """选择基准标注：物理计量优先，其次是内容件数，最后才是纯包装层数。"""
     kind, _ = _unit(label.unit)
-    if kind in {"mass", "volume", "length"}:
+    if kind in {"mass", "volume", "length", "area"}:
         group = 0
     elif _bare_unit(label.unit) in _CONTENT_UNITS:
         group = 1

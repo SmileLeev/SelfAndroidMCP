@@ -7378,6 +7378,30 @@ def test_purchase_split_tile_fields_keep_the_area(
 
 
 @pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "4片 1.44㎡/箱", "数量": "2箱"}, "片", "8"),
+        ({"规格": "4片 1.44㎡/箱", "数量": "2箱"}, "箱", "2"),
+        ({"规格": "4片 1.44㎡/箱", "数量": "2箱"}, "平方米", "2.88"),
+        ({"净含量": "1.44㎡", "规格": "4片", "装箱": "2箱"}, "片", "8"),
+        ({"净含量": "1.44㎡", "规格": "4片", "装箱": "2箱"}, "箱", "2"),
+        ({"净含量": "1.44㎡", "规格": "4片", "装箱": "2箱"}, "平方米", "2.88"),
+    ],
+)
+def test_purchase_tile_area_fields_merge_with_the_box_count(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="tile-fields", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
     ("label", "target_unit", "expected"),
     [
         ("8袋/盒 3盒 共24袋", "袋", "24"),
