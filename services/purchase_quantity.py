@@ -174,6 +174,33 @@ _PER_COUNT_TOTAL = re.compile(
     rf"^(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s+(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})"
     rf"\s+(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})$"
 )
+# 总量、每件量与件数换序书写时，只要三项事实一致，读取结果就不应受语序影响。
+_PER_SLASH_COUNT_TOTAL = re.compile(
+    rf"^(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s*[/／]\s*(?P<cunit>{_UNIT})"
+    rf"\s+(?P<count>{_NUMBER})\s*(?P=cunit)\s+(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})$"
+)
+_COUNT_PER_SLASH_TOTAL = re.compile(
+    rf"^(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})\s+"
+    rf"(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s*[/／]\s*(?P=cunit)"
+    rf"\s+(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})$"
+)
+_COUNT_TOTAL_PER_SLASH = re.compile(
+    rf"^(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})\s+(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})"
+    rf"\s+(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s*[/／]\s*(?P=cunit)$"
+)
+_PER_SLASH_TOTAL_COUNT = re.compile(
+    rf"^(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s*[/／]\s*(?P<cunit>{_UNIT})"
+    rf"\s+(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})\s+(?P<count>{_NUMBER})\s*(?P=cunit)$"
+)
+_TOTAL_PER_COUNT_PATTERNS = (
+    _TOTAL_COUNT_PER,
+    _TOTAL_PER_COUNT,
+    _PER_COUNT_TOTAL,
+    _PER_SLASH_COUNT_TOTAL,
+    _COUNT_PER_SLASH_TOTAL,
+    _COUNT_TOTAL_PER_SLASH,
+    _PER_SLASH_TOTAL_COUNT,
+)
 # 「500g×2袋 1kg」把袋装组合与总量写在同一格，总量一致时按组合件数换算。
 _COMBO_WRITTEN_TOTAL = re.compile(
     rf"^(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s*[×xX*＊]\s*"
@@ -2459,41 +2486,24 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         # 「共12包 每包500张」把总件数写在前面时同样按层数换算。
         if counted := _parse_each_then_total(text, each):
             return counted
-    total_count = (
-        _TOTAL_COUNT_PER.fullmatch(normalized)
-        or _TOTAL_PER_COUNT.fullmatch(normalized)
-    )
-    if total_count is not None:
+    for pattern in _TOTAL_PER_COUNT_PATTERNS:
+        total_count = pattern.fullmatch(normalized)
+        if total_count is None:
+            continue
         total_kind, total_scale = _unit(total_count["tunit"])
         per_kind, per_scale = _unit(total_count["punit"])
         count = _positive_integer(total_count["count"], minimum=1)
         if (
             total_kind == per_kind
-            and per_kind in {"mass", "volume", "length"}
+            and _known_amount_unit(total_count["punit"])
             and count is not None
             and Fraction(total_count["total"]) * total_scale
             == Fraction(total_count["per"]) * per_scale * count
         ):
-            # 「10kg 2袋 5kg/袋」总量与每袋容量乘袋数一致时按两袋读取。
+            # 三项事实换序不影响结果；总量与每件量乘件数一致时才按该件数读取。
             return _ParsedLabel(
                 text, Fraction(total_count["per"]), total_count["punit"],
                 count, total_count["cunit"],
-            )
-    if per_total := _PER_COUNT_TOTAL.fullmatch(normalized):
-        per_kind, per_scale = _unit(per_total["punit"])
-        total_kind, total_scale = _unit(per_total["tunit"])
-        count = _positive_integer(per_total["count"], minimum=1)
-        if (
-            per_kind == total_kind
-            and _known_amount_unit(per_total["punit"])
-            and count is not None
-            and Fraction(per_total["per"]) * per_scale * count
-            == Fraction(per_total["total"]) * total_scale
-        ):
-            # 「500g 2袋 1kg」每件容量乘件数与末尾总量一致时按两袋读取。
-            return _ParsedLabel(
-                text, Fraction(per_total["per"]), per_total["punit"],
-                count, per_total["cunit"],
             )
     if combo_total := _COMBO_WRITTEN_TOTAL.fullmatch(normalized):
         per_kind, per_scale = _unit(combo_total["punit"])
@@ -3659,9 +3669,7 @@ def _conflicting_total_note(sku: SKU) -> str | None:
             " ",
             unicodedata.normalize("NFKC", raw),
         ).strip()
-        for pattern in (
-            _TOTAL_COUNT_PER, _TOTAL_PER_COUNT, _PER_COUNT_TOTAL, _COMBO_WRITTEN_TOTAL,
-        ):
+        for pattern in (*_TOTAL_PER_COUNT_PATTERNS, _COMBO_WRITTEN_TOTAL):
             match = pattern.search(text)
             if match is None:
                 continue

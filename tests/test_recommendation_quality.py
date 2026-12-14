@@ -7175,6 +7175,15 @@ def test_purchase_count_written_in_chinese_or_before_the_content_is_read(
         # 总量、每件量与件数的顺序调换后，核对一致仍按两件读取。
         ({"规格": "1kg 500g/袋 2袋"}, "g", "1000"),
         ({"规格": "1kg 500g/袋 2袋"}, "袋", "2"),
+        # 同样三项事实换序书写，只要总量与每件量×件数一致就可换算。
+        ({"规格": "500g/袋 2袋 1kg"}, "g", "1000"),
+        ({"规格": "500g/袋 2袋 1kg"}, "袋", "2"),
+        ({"规格": "2袋 500g/袋 1kg"}, "g", "1000"),
+        ({"规格": "2袋 500g/袋 1kg"}, "袋", "2"),
+        ({"规格": "2袋 1kg 500g/袋"}, "g", "1000"),
+        ({"规格": "2袋 1kg 500g/袋"}, "袋", "2"),
+        ({"规格": "500g/袋 1kg 2袋"}, "g", "1000"),
+        ({"规格": "500g/袋 1kg 2袋"}, "袋", "2"),
     ],
 )
 def test_purchase_piece_length_and_repeated_per_unit_amount_are_read(
@@ -7190,11 +7199,21 @@ def test_purchase_piece_length_and_repeated_per_unit_amount_are_read(
     assert amount == Fraction(expected)
 
 
-def test_purchase_total_per_count_conflict_explains_mismatch() -> None:
+@pytest.mark.parametrize(
+    "label",
+    [
+        "1kg 400g/袋 2袋",
+        "400g/袋 2袋 1kg",
+        "2袋 400g/袋 1kg",
+        "2袋 1kg 400g/袋",
+        "400g/袋 1kg 2袋",
+    ],
+)
+def test_purchase_total_per_count_conflict_explains_mismatch(label: str) -> None:
     from models.sku import SKU
     from services.purchase_quantity import package_in_request_units, quantity_gap_reason
 
-    sku = SKU(sku_id="total-per-count-conflict", attributes={"规格": "1kg 400g/袋 2袋"})
+    sku = SKU(sku_id="total-per-count-conflict", attributes={"规格": label})
     request = PurchaseRequirements(unit="g")
     assert package_in_request_units(sku, request, None) is None
     reason = quantity_gap_reason(sku, request, None)
