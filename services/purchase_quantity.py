@@ -225,6 +225,7 @@ _CARTON_KEY = "装箱"
 
 # 包装容器由小到大的顺序，用于在多个件数字段同时出现时还原上下层。
 _CONTAINER_RANK = {
+    "片": 0, "颗": 0, "粒": 0, "丸": 0, "枚": 0, "抽": 0,
     "包": 1, "袋": 1, "瓶": 1, "罐": 1, "听": 1, "坛": 1, "卷": 1,
     "支": 1, "条": 1, "筒": 1, "个": 1, "只": 1, "套": 1,
     "板": 2, "排": 2, "组": 2, "捆": 2, "中包": 2,
@@ -631,17 +632,28 @@ def _parse_chain(text: str, match: re.Match[str]) -> _ParsedLabel | None:
         for index, (_, unit) in enumerate(parts)
         if not _is_multiplier(unit) and _physical_unit(unit)
     ]
+    if len(physical) > 1:
+        # 「1.2g×100片×3瓶」里片数是每瓶内容件数，真正的计量单位只有克。
+        measures = [index for index in physical if _bare_unit(parts[index][1]) in _UNITS]
+        if len(measures) == 1:
+            physical = measures
     if len(physical) != 1:
         return None
     inner, outer = _chain_order(parts, physical[0])
     if inner is None or outer is None:
         # 含量位置与单位顺序读不出内层包装与外箱的对应关系时保持待确认。
         return None
-    if not _is_multiplier(parts[inner][1]) or not _is_multiplier(parts[outer][1]):
-        return None
     inner_count = _positive_integer(str(parts[inner][0]), minimum=1)
     outer_count = _positive_integer(str(parts[outer][0]), minimum=1)
     if inner_count is None or outer_count is None:
+        return None
+    if not _is_multiplier(parts[outer][1]):
+        return None
+    if not (
+        _is_multiplier(parts[inner][1])
+        or _bare_unit(parts[inner][1]) in _CONTENT_UNITS
+    ):
+        # 「1.2g×100片×3瓶」内层是每瓶片数这类内容件数，外层仍是真实容器。
         return None
     index = physical[0]
     return _ParsedLabel(
