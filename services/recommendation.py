@@ -183,6 +183,31 @@ def _same_attributes(requested: dict[str, str], observed: dict[str, str]) -> boo
     )
 
 
+def note_option_selection(
+    product: Product, request: PurchaseRequirements, supported: bool
+) -> None:
+    """按平台能力说明规格选择动作，避免给出该平台做不到的下一步。"""
+    evidence = product.purchase_evidence.get("sku")
+    if evidence is None or evidence.status == "confirmed":
+        return
+    prefix = request.sku_option_prefix
+    if prefix and not supported:
+        reason = (
+            "该平台不支持按 purchase.sku_option_prefix 自动选择规格；"
+            "请在详情页手动选择目标规格后重新核价"
+        )
+    elif prefix:
+        reason = f"未能按「{prefix}」选中目标规格；请在详情页手动选择后重新核价"
+    elif supported and evidence.status == "rejected":
+        reason = (
+            (evidence.reason or "当前选中规格与采购条件冲突")
+            + "；也可用 purchase.sku_option_prefix 指定目标规格文案后重新核价"
+        )
+    else:
+        return
+    product.purchase_evidence["sku"] = evidence.model_copy(update={"reason": reason})
+
+
 def verification_priority(
     product: Product, request: PurchaseRequirements
 ) -> tuple[int, int, bool, float]:
@@ -377,10 +402,7 @@ def collect_purchase_evidence(
     ):
         evidence["sku"] = PurchaseEvidence(
             status="rejected", source=detail.data_source, checked_at=detail.collected_at,
-            reason=(
-                "当前选中规格与采购条件冲突；"
-                "可在 purchase.sku_option_prefix 指定目标规格文案后重新核价"
-            ),
+            reason="当前选中规格与采购条件冲突；请在详情页改选目标规格后重新核价",
         )
     elif sku is None and request.sku_option_prefix:
         evidence["sku"] = PurchaseEvidence(

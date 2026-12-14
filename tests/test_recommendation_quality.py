@@ -967,7 +967,7 @@ def test_sku_matching_normalizes_width_space_and_memory_suffix(
 def test_sku_matching_still_rejects_a_different_capacity() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
-    from services.recommendation import collect_purchase_evidence
+    from services.recommendation import collect_purchase_evidence, note_option_selection
 
     product = Product(platform="taobao", title="测试显卡")
     detail = ProductDetail(platform="taobao", title="测试显卡")
@@ -975,10 +975,38 @@ def test_sku_matching_still_rejects_a_different_capacity() -> None:
     request = PurchaseRequirements(sku={"显存": "12GB"})
 
     collect_purchase_evidence(product, detail, [sku], request)
+    note_option_selection(product, request, supported=True)
 
     evidence = product.purchase_evidence["sku"]
     assert evidence.status == "rejected"
-    assert "sku_option_prefix" in evidence.reason
+    assert "当前选中规格与采购条件冲突" in evidence.reason
+    assert "purchase.sku_option_prefix" in evidence.reason
+
+
+def test_option_selection_hint_respects_platform_support() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import collect_purchase_evidence, note_option_selection
+
+    def rejected_product(prefix: str | None):
+        product = Product(platform="jd", title="测试显卡")
+        detail = ProductDetail(platform="jd", title="测试显卡")
+        sku = SKU(sku_id="target", attributes={"显存": "8GB"}, selected=True, price=10)
+        request = PurchaseRequirements(sku={"显存": "12GB"}, sku_option_prefix=prefix)
+        collect_purchase_evidence(product, detail, [sku], request)
+        return product, request
+
+    unsupported, request = rejected_product("RTX3060 12G")
+    note_option_selection(unsupported, request, supported=False)
+    assert "不支持按 purchase.sku_option_prefix" in unsupported.purchase_evidence["sku"].reason
+
+    failed, request = rejected_product("RTX3060 12G")
+    note_option_selection(failed, request, supported=True)
+    assert "未能按「RTX3060 12G」选中目标规格" in failed.purchase_evidence["sku"].reason
+
+    plain, request = rejected_product(None)
+    note_option_selection(plain, request, supported=False)
+    assert "sku_option_prefix" not in plain.purchase_evidence["sku"].reason
 
 
 def test_verified_choice_keeps_the_observed_identity_without_a_link_id() -> None:

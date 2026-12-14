@@ -22,6 +22,7 @@ from services.recommendation import (
     classify_purchase,
     collect_purchase_evidence,
     missing_title_terms,
+    note_option_selection,
 )
 from services.search import SearchService
 from storage.database import Database
@@ -269,6 +270,9 @@ def tool_specs(
                 platform=platform, product_id=item_id, product_url=launch_url, title=detail.title,
             )
             collect_purchase_evidence(product, detail, skus, request)
+            note_option_selection(
+                product, request, hasattr(adapter, "read_targeted_purchase_offer")
+            )
             product.specifications["verification_stage"] = "evidence_collected"
             product.shop_name = detail.shop_name or product.shop_name
             identity = product.purchase_evidence.get("identity")

@@ -29,6 +29,7 @@ from services.recommendation import (
     classify_purchase,
     collect_purchase_evidence,
     missing_title_terms,
+    note_option_selection,
     offer_is_fresh,
     verification_priority,
 )
@@ -611,6 +612,9 @@ class SearchService:
                         listed = product.model_copy()
                         collect_purchase_evidence(
                             product, detail, skus, params.purchase, card_relocated=True,
+                        )
+                        note_option_selection(
+                            product, params.purchase, read_target is not None
                         )
                         product.specifications["verification_stage"] = "evidence_collected"
                     except Exception as exc:
