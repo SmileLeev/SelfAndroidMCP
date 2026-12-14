@@ -699,6 +699,13 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = re.sub(r"^整箱装(?=\d|\s)", "整箱", normalized)
     # 「12瓶整箱装」末尾的「整箱装」同样按整箱读取。
     normalized = re.sub(r"整箱装$", "整箱", normalized)
+    # 「10斤/箱 5箱装」「500ml×24瓶/箱 2箱装」末尾的「N箱装」写的是购买箱数。
+    normalized = re.sub(rf"({_NUMBER})\s*箱装$", r"\1箱", normalized)
+    if boxed := re.fullmatch(
+        rf"({_NUMBER})\s*箱\s*[/／]\s*({_NUMBER})\s*({_UNIT})", normalized
+    ):
+        # 「1箱/24瓶」先写整箱再写箱内件数，按「1箱24瓶」读取。
+        normalized = f"{boxed[1]}箱{boxed[2]}{boxed[3]}"
     # 「24瓶整箱装550ml」把整箱说明写在件数与单件容量之间，按「24瓶550ml」读取。
     normalized = re.sub(
         rf"({_NUMBER}\s*{_UNIT})整箱装(?=\s*{_NUMBER})", r"\1", normalized
@@ -1075,6 +1082,14 @@ def _parse_joined_labels(text: str, normalized: str) -> _ParsedLabel | None:
     """「500ml；12瓶/箱」「500g×2袋，共1kg」这类把多重标注写在同一字段里。"""
     parts = [part for part in _JOINED_SEPARATOR.split(normalized) if part.strip()]
     if len(parts) != 2:
+        return None
+    if any(_is_whole_box_text(part) for part in parts):
+        other = parts[0] if _is_whole_box_text(parts[1]) else parts[1]
+        label = _parse_label(other.strip())
+        if label is not None and _physical_unit(label.unit):
+            # 「500ml×24瓶；整箱装」另一段只说明按整箱出售，箱内件数仍按标注读取。
+            wrapped = _mark_whole_box(label)
+            return _ParsedLabel(text, *wrapped[1:])
         return None
     first = _parse_label(_TOTAL_PREFIX.sub("", parts[0]))
     second = _parse_label(_TOTAL_PREFIX.sub("", parts[1]))
