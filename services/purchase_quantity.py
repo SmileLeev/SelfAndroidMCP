@@ -1121,9 +1121,17 @@ def _is_whole_box_text(text: str) -> bool:
     return unicodedata.normalize("NFKC", text).strip() in _WHOLE_BOX_TEXT
 
 
+def _is_whole_box_key(base: str) -> bool:
+    """字段名本身在说整箱（如「整箱数量」「每箱」「装箱数」）时，一份规格就是一整箱。"""
+    return any(word in base for word in ("整箱", "每箱", "装箱"))
+
+
 def _mark_whole_box(label: _ParsedLabel) -> _ParsedLabel:
     """已说明整箱时，含多件内层包装的一份规格就是一整箱。"""
     if label.outer_unit is not None or label.pack_unit is None or label.count <= 1:
+        return label
+    if label.pack_unit in _CARTON_UNITS:
+        # 「装箱：2箱」写的是购买箱数，不是箱内件数，保持按箱计数。
         return label
     wrapped = label._replace(outer_unit="箱", outer_count=1)
     return wrapped._replace(layers=_layer_totals(wrapped))
@@ -1306,6 +1314,10 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             and (_physical_unit(label.unit) or _physical_unit(label.pack_unit))
         ):
             parsed.append(label)
+        elif _is_whole_box_key(base):
+            # 「整箱数量：24瓶」「装箱数：24瓶」同时说明箱内件数与整箱出售。
+            parsed.append(label)
+            whole_box = True
     if len(parsed) == 1 and parsed[0].count == 1 and not _pack_count(parsed[0]):
         parsed = _combined_with_pack_count(sku, parsed[0])
     else:
