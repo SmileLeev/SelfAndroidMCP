@@ -321,6 +321,16 @@ def _expand_tail_parens(text: str) -> str | None:
         ):
             # 「500ml×12瓶/箱（2箱）」括号里的箱数与已标整箱同类，按两箱读取。
             return f"{outer}×{inner}"
+        if (
+            inner_label.pack_unit is not None
+            and outer_label.outer_unit is None
+            and outer_label.pack_unit is not None
+            and outer_label.count > 1
+            and _same_pack_unit(outer_label.pack_unit, inner_label.unit)
+            and inner_label.amount == outer_label.count
+        ):
+            # 「500g×2袋（2袋/盒）」括号里复核每盒袋数，一份规格就是一盒。
+            return f"{outer}/{inner_label.pack_unit}"
         return None
     if inner_label.count > 1 or inner_label.outer_unit is not None:
         # 「1.5kg（500g×3袋）」外层是总量、括号内是包装组成，按组成读取。
