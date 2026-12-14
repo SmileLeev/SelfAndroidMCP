@@ -1547,11 +1547,19 @@ def _drop_shadowed_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
         for label in labels
         if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
     }
+    per_unit = {
+        (label.amount * _unit(label.unit)[1], _unit(label.unit)[0])
+        for label in labels
+        if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
+    }
     return [
         label
         for label in labels
         if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
-        or _canonical_total(label) not in detailed
+        or (
+            _canonical_total(label) not in detailed
+            and _canonical_total(label) not in per_unit
+        )
     ]
 
 
