@@ -3558,6 +3558,39 @@ def test_purchase_count_first_container_panel_becomes_a_one_shot_orderable_offer
     assert (choice.unit_price, choice.total) == (5, 120)
 
 
+def test_purchase_paper_grammage_panel_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=1000, unit="张", region="测试地区")
+    product = Product(
+        platform="taobao", title="打印纸 A4 70g", product_id="664",
+        product_url="https://item.taobao.com/item.htm?id=664",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="打印纸 A4 70g 500张/包", product_id="664",
+        product_url="https://item.taobao.com/item.htm?id=664", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="grammage", attributes={"规格": "A4 70g 500张/包"},
+        selected=True, available=True, price=25, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    # 70g 是纸张克重，每包 500 张；1000 张正好两包。
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 1000, "张")
+    assert (choice.unit_price, choice.total) == (0.05, 50)
+
+
 def test_purchase_middle_pack_unit_becomes_a_one_shot_orderable_offer() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
