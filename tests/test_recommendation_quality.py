@@ -2377,6 +2377,49 @@ def test_purchase_price_reports_total_quantity_and_unit_cost_after_rounding_pack
     assert product.purchase_price.unit_price == 14.2222
 
 
+def test_count_unit_purchase_treats_one_specification_as_one_item() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    def probe(unit: str):
+        request = PurchaseRequirements(quantity=2, unit=unit, region="测试地区")
+        detail = ProductDetail(
+            platform="taobao", title="测试商品", product_id="1", shipping=0,
+            product_url="https://item.taobao.com/item.htm?id=1",
+            specifications={"delivery_region": "测试地区"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        sku = SKU(
+            sku_id="black", attributes={"颜色": "黑色"}, selected=True,
+            available=True, price=10, price_verified=True,
+        )
+        product = Product(
+            platform="taobao", title="测试商品", product_id="1",
+            product_url="https://item.taobao.com/item.htm?id=1",
+        )
+        collect_purchase_evidence(product, detail, [sku], request)
+        return product
+
+    product = probe("件")
+    verified, result = classify_purchase(
+        [product], PurchaseRequirements(quantity=2, unit="件", region="测试地区"), []
+    )
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 2, "件")
+    assert (choice.unit_price, choice.total) == (10, 20)
+
+    product = probe("g")
+    request = PurchaseRequirements(quantity=2, unit="g", region="测试地区")
+    _, report = classify_purchase([product], request, [])
+    (pending,) = report.pending
+    assert "quantity" in pending.missing and "total" in pending.missing
+
+
 def test_purchase_resume_keeps_verification_budget_after_later_page_failure() -> None:
     from models.product import ProductDetail
     from models.result import SearchParams

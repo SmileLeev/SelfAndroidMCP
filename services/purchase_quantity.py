@@ -28,6 +28,9 @@ def _unit(value: str) -> tuple[str, int]:
     return _UNITS.get(normalized, (normalized, 1))
 
 
+_COUNT_UNITS = {"件", "个", "台", "套", "只"}
+
+
 def package_in_request_units(
     sku: SKU, request: PurchaseRequirements, detail_unit: str | None
 ) -> Fraction | None:
@@ -53,6 +56,9 @@ def package_in_request_units(
     elif labels:
         label_amount, unit = next(iter(labels))
         amount = Fraction(label_amount)
+    elif _unit(request.unit)[0] in _COUNT_UNITS:
+        # 按件计数的商品，一份规格本身就是一件，无需页面另标包装量。
+        return Fraction(1)
     else:
         return None
 
