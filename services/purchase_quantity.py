@@ -386,6 +386,21 @@ def _parse_mixed_slash(text: str, match: re.Match[str]) -> _ParsedLabel | None:
         return _ParsedLabel(
             text, Fraction(match[1]), left_unit, count, right_unit, box_unit,
         )
+    if (
+        _unit(left_unit)[0] in {"mass", "volume", "length"}
+        and _bare_unit(right_unit) in _CONTENT_UNITS
+        and _is_multiplier(box_unit)
+    ):
+        # 「0.25g×24粒/盒」：每粒剂量、盒内粒数与整盒写成一行。
+        count = _positive_integer(match[3], minimum=1)
+        if count is None:
+            return None
+        if _same_pack_unit(right_unit, box_unit):
+            return _ParsedLabel(text, Fraction(match[1]), left_unit, count, right_unit)
+        return _ParsedLabel(
+            text, Fraction(match[1]), left_unit, count, right_unit, box_unit,
+            layers=((right_unit, count), (box_unit, 1)),
+        )
     return None
 
 
@@ -586,7 +601,10 @@ def _parse_chain_box(text: str, match: re.Match[str]) -> _ParsedLabel | None:
     amount, unit, inner_text, inner_unit, middle_text, middle_unit, box_unit = match.groups()
     if _is_multiplier(unit) or not _physical_unit(unit):
         return None
-    if not _is_multiplier(inner_unit) or not _is_multiplier(middle_unit):
+    if not (_is_multiplier(inner_unit) or _bare_unit(inner_unit) in _CONTENT_UNITS):
+        # 内层是「24粒」「100片」这类内容件数时同样按每层件数连乘。
+        return None
+    if not _is_multiplier(middle_unit):
         return None
     if not _is_multiplier(box_unit):
         return None
@@ -1505,7 +1523,22 @@ def _inner_label(labels: list[_ParsedLabel]) -> _ParsedLabel | None:
             other is not label and _same_pack_unit(label.pack_unit, other.unit)
             for other in candidates
         ):
+            if any(
+                other is not label
+                and other.pack_unit is not None
+                and _same_pack_unit(other.pack_unit, label.unit)
+                for other in candidates
+            ):
+                # 三层包装拆成多个字段时本处已被另一处套住，最内层才作为基准。
+                continue
             # 「100只/卷」与「10卷/提」这类相邻两层衔接时，内层标注作为基准。
+            return label
+    for label in candidates:
+        if label.pack_unit is not None and any(
+            other is not label and _same_pack_unit(label.pack_unit, other.unit)
+            for other in candidates
+        ):
+            # 没有可套住其他层的标注时按已排序的第一处衔接。
             return label
     return candidates[0] if _base_rank(candidates[0])[0] == 1 else None
 

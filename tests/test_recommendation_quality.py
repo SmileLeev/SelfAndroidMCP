@@ -2663,6 +2663,19 @@ def test_purchase_size_converts_only_compatible_units(
         ({"规格": "30颗/盒", "包装": "4盒"}, "粒", "120"),
         ({"规格": "30颗/盒", "包装": "4盒"}, "盒", "4"),
         ({"规格": "50×70cm", "数量": "10只"}, "个", "10"),
+        # 药品把每片/每粒剂量写在前面、再写整盒件数时，片数按内容件数读取。
+        ({"规格": "0.25g×24粒/盒"}, "粒", "24"),
+        ({"规格": "0.25g×24粒/盒"}, "g", "6"),
+        ({"规格": "0.25g×24粒/盒"}, "盒", "1"),
+        ({"规格": "0.5g×36片/盒"}, "片", "36"),
+        ({"规格": "0.25g*24粒/盒"}, "粒", "24"),
+        ({"规格": "500mg×24粒/盒"}, "mg", "12000"),
+        ({"规格": "500mg×24粒/盒"}, "g", "12"),
+        # 每片剂量、盒内件数与整箱写在一行时逐层连乘。
+        ({"规格": "0.25g×24粒×10盒/箱"}, "粒", "240"),
+        ({"规格": "0.25g×24粒×10盒/箱"}, "盒", "10"),
+        ({"规格": "0.25g×24粒×10盒/箱"}, "箱", "1"),
+        ({"规格": "0.25g×24粒×10盒/箱"}, "g", "60"),
     ],
 )
 def test_purchase_size_combines_pack_multiplier_attributes(
@@ -2829,6 +2842,16 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         # 字段值内写了净重与公差、括号里写约数个数时按标称量读取。
         ({"规格": "净重5kg±0.1kg"}, "kg", "5"),
         ({"规格": "10斤/箱（约5-6个）"}, "斤", "10"),
+        # 药品按片计量、装箱只写盒数时，片数按盒内件数逐层读取。
+        ({"规格": "1.2g×100片/盒", "装箱": "10盒"}, "片", "1000"),
+        ({"规格": "1.2g×100片/盒", "装箱": "10盒"}, "g", "1200"),
+        ({"规格": "1.2g×100片/盒", "装箱": "10盒"}, "盒", "10"),
+        ({"规格": "1.2g×100片/盒", "装箱": "10盒"}, "箱", "1"),
+        # 卷、提、箱拆成三个字段时，按最内层的卷衔接逐层读取。
+        ({"规格": "100只/卷", "包装": "10卷/提", "装箱": "6提"}, "只", "6000"),
+        ({"规格": "100只/卷", "包装": "10卷/提", "装箱": "6提"}, "卷", "60"),
+        ({"规格": "100只/卷", "包装": "10卷/提", "装箱": "6提"}, "提", "6"),
+        ({"规格": "100只/卷", "包装": "10卷/提", "装箱": "6提"}, "箱", "1"),
     ],
 )
 def test_purchase_size_merges_separate_pack_and_box_fields(
@@ -3260,6 +3283,73 @@ def test_purchase_content_per_roll_becomes_a_one_shot_orderable_offer() -> None:
     # 一份规格含 5 卷，8 卷需要买 2 份。
     assert (choice.packages, choice.quantity, choice.unit) == (2, 10, "卷")
     assert (choice.unit_price, choice.total) == (5, 50)
+
+
+def test_purchase_drug_dose_per_pill_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=30, unit="粒", region="测试地区")
+    product = Product(
+        platform="taobao", title="示例胶囊 0.25g", product_id="675",
+        product_url="https://item.taobao.com/item.htm?id=675",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="示例胶囊 0.25g×24粒/盒", product_id="675",
+        product_url="https://item.taobao.com/item.htm?id=675", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="per-pill", attributes={"规格": "0.25g×24粒/盒", "装箱": "10盒/箱"},
+        selected=True, available=True, price=12, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    # 一份规格含 10 盒、每盒 24 粒，30 粒需要买 1 份。
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 240, "粒")
+    assert (choice.unit_price, choice.total) == (0.05, 12)
+
+
+def test_purchase_three_field_roll_chain_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=100, unit="卷", region="测试地区")
+    product = Product(
+        platform="taobao", title="保鲜袋 100只/卷", product_id="676",
+        product_url="https://item.taobao.com/item.htm?id=676",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="保鲜袋 100只/卷 整箱", product_id="676",
+        product_url="https://item.taobao.com/item.htm?id=676", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="three-layer",
+        attributes={"规格": "100只/卷", "包装": "10卷/提", "装箱": "6提"},
+        selected=True, available=True, price=30, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    # 一份规格是一整箱，含 6 提、每提 10 卷，100 卷需要买 2 份。
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 120, "卷")
+    assert (choice.unit_price, choice.total) == (0.5, 60)
 
 
 def test_purchase_folded_bag_layer_becomes_a_one_shot_orderable_offer() -> None:
