@@ -52,7 +52,7 @@
 | 平台适配 | `adapters/base.py`、`adapters/taobao.py`、`adapters/jd.py`、`adapters/pdd.py`、`adapters/douyin.py`：搜索恢复、详情回跳、规格与报价核验，以及按平台读取配送和售后证据。 |
 | 设备与跳转 | `core/adb.py`、`core/device.py`、`core/safety.py`、新增 `core/http_redirect.py`：键盘提交、剪贴板和原生页面操作、只读拦截、首跳解析。 |
 | MCP、模型与业务 | `mcp_server/shopping_tools.py`、`models/recommendation.py`、`models/result.py`、`services/product_parser.py`、`services/recommendation.py`、`services/search.py`、`services/sku_parser.py`：四平台链接复核、定向规格条件、价格和证据时效、排除原因及平台覆盖统计。 |
-| 回归和文档 | `tests/test_mcp_purchase.py`、`tests/test_mcp_task_control.py`、`tests/test_recommendation_quality.py`、`tests/test_search_service.py`、`README.md`、本文：核价入口、任务控制、规格错配、报价条件和验收记录。最近一次既有回归记录为 229 项测试及 Ruff 通过。 |
+| 回归和文档 | `tests/test_mcp_purchase.py`、`tests/test_mcp_task_control.py`、`tests/test_recommendation_quality.py`、`tests/test_search_service.py`、`README.md`、本文：核价入口、任务控制、规格错配、报价条件和验收记录。最近一次既有回归记录为 435 项测试及 Ruff 通过。 |
 
 ### 恢复后续规划
 
