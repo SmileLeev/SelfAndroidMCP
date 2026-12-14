@@ -34,7 +34,8 @@ _BOX_FIRST_AMOUNT_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s+({_NUMBER})\s*({_UNIT})\s*"
 )
 _LAYER_SPEC = re.compile(
-    rf"^\s*{_NUMBER}\s*层\s*[×xX*＊]\s*|\s*[×xX*＊]\s*{_NUMBER}\s*层(?=\s*[×xX*＊]|$)"
+    rf"^\s*{_NUMBER}\s*层\s*[×xX*＊]?\s*(?={_NUMBER})"
+    rf"|\s*[×xX*＊]\s*{_NUMBER}\s*层(?=\s*[×xX*＊]|$)"
 )
 _COMBO_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
@@ -138,6 +139,9 @@ _MULTIPLIER_UNITS = {
 # 「件」「个」这类按商品件数计数的单位，一份规格本身就是一件，
 # 即使规格面板同时标注了净含量也不影响件数。
 _ITEM_UNITS = {"件", "个", "套", "台", "只", "副", "支", "根", "条", "颗", "枚"}
+
+# 「1.2g×100片」「6g×10丸」这类按每片计量再乘片数的写法，片数按件数读取。
+_ITEM_FACTOR_UNITS = {"片", "颗", "枚", "块", "粒", "丸"}
 
 # 组合包装里明显处于外层的计量单位，用于判断「2盒×12瓶」的阅读顺序。
 _OUTER_UNITS = {"箱", "盒", "提", "桶", "件"}
@@ -640,8 +644,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = re.sub(r"(?<=[件个套只台])(装)(?=\d)", "", normalized)
     if "层" in normalized:
         stripped = _LAYER_SPEC.sub("", normalized).strip()
-        if stripped != normalized and re.search(r"[×xX*＊]", stripped):
-            # 「3层×100抽×6包」里的层数只是纸张说明，件数仍按其余标注换算。
+        if stripped != normalized and stripped:
+            # 「3层×100抽×6包」「3层100抽×24包」里的层数只是纸张说明，
+            # 件数仍按其余标注换算，不能少算成一份一件。
             normalized = stripped
     if normalized.startswith(("(", "（")) and normalized.endswith((")", "）")):
         # 「(500g×2袋)」这类整体包在括号里的规格，去掉外层括号继续读取。
@@ -853,6 +858,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 amount, factor = second, first
             else:
                 amount, factor = first, second
+        elif first[1] in _ITEM_FACTOR_UNITS and _physical_unit(second[1]):
+            # 「1.2g×100片」按每片 1.2g 共 100 片读取。
+            amount, factor = second, first
+        elif second[1] in _ITEM_FACTOR_UNITS and _physical_unit(first[1]):
+            amount, factor = first, second
         else:
             return None
         count = _positive_integer(str(factor[0]))
