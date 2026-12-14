@@ -3106,6 +3106,12 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         ({"规格": "Type-C 1.5米 3条"}, "条", "3"),
         ({"规格": "iPhone15 2个"}, "个", "2"),
         # 家居与家纺。
+        # 「双装 5包」先写每包装一双、再写包数，按 5 双读取而不是一整份算一件。
+        ({"规格": "双装 5包"}, "双", "5"),
+        ({"规格": "双装 5包"}, "只", "10"),
+        ({"规格": "双装 5包"}, "包", "5"),
+        ({"规格": "对装 4包"}, "对", "4"),
+        ({"规格": "对装 4包"}, "只", "8"),
         ({"规格": "40×40cm 4片装"}, "片", "4"),
         ({"规格": "1.5m×2m 2条"}, "条", "2"),
         ({"规格": "200×230cm 2条/套"}, "条", "2"),
@@ -6785,6 +6791,29 @@ def test_purchase_prefixed_label_without_a_readable_pack_stays_pending(
     reason = quantity_gap_reason(sku, PurchaseRequirements(unit="ml"), None)
     assert reason is not None
     assert reason_text in reason
+
+
+@pytest.mark.parametrize(
+    ("label", "unit"),
+    [
+        # 「6对 2双装」先写件数、再写每包双数，读不出 6 对是总量还是每包量。
+        ("6对 2双装", "对"),
+        ("6对 2双装", "双"),
+        ("6对 2双装", "只"),
+        ("10双 2双装", "双"),
+        ("5双 2双/包", "双"),
+    ],
+)
+def test_purchase_pairs_without_a_readable_layer_stay_pending(
+    label: str, unit: str
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="pair-pending", attributes={"规格": label})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit=unit), None)
+    assert reason is not None
+    assert "读不出单件数量" in reason
 
 
 @pytest.mark.parametrize(

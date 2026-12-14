@@ -281,9 +281,12 @@ _ITEM_UNITS = {"件", "个", "套", "台", "只", "副", "支", "根", "条", "�
 # 「1.2g×100片」「6g×10丸」这类按每片计量再乘片数的写法，片数按件数读取。
 _ITEM_FACTOR_UNITS = {"片", "颗", "枚", "块", "粒", "丸"}
 
-# 页面写了包装件数（如「24瓶」）却读不出包装层级时，不能按一份一件猜测。
+# 页面写了包装件数（如「24瓶」「2双装」）却读不出包装层级时，不能按一份一件猜测。
+# 「4件套」里的件数是套装内容，不是包装件数，不在此列。
 _COUNT_STRUCTURE = re.compile(
-    rf"{_NUMBER}\s*(?:{'|'.join(sorted(_MULTIPLIER_UNITS, key=len, reverse=True))})"
+    rf"{_NUMBER}\s*(?:"
+    rf"{'|'.join(sorted(_MULTIPLIER_UNITS | {'双', '对'}, key=len, reverse=True))}"
+    rf")(?!套)"
 )
 
 # 组合包装里明显处于外层的计量单位，用于判断「2盒×12瓶」的阅读顺序。
@@ -1681,6 +1684,16 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             if inner.pack_unit is not None and _same_pack_unit(inner.pack_unit, packed_unit):
                 # 「袋装500g×2袋」前缀只是重复说明，按已标注读取。
                 return _ParsedLabel(text, *inner[1:])
+            if (
+                _bare_unit(packed_unit) in _PAIR_UNITS
+                and _pack_count(inner)
+                and _bare_unit(inner.unit) in _COUNT_UNITS
+            ):
+                # 「双装 5包」「对装 4包」先写每包装一双/一对、再写外层包装数，
+                # 件数是外层包装数，不能把整份规格当成一双。
+                return _ParsedLabel(
+                    text, Fraction(1), packed_unit, int(inner.amount), inner.unit,
+                )
             return _wrap_whole(text, inner, packed_unit)
     for area_pattern in (_AREA_BOX_PIECES, _AREA_BOX_AMOUNT_FIRST):
         area = area_pattern.fullmatch(normalized)
@@ -2895,6 +2908,20 @@ def _unreadable_labels(sku: SKU) -> list[str]:
     return sorted(labels)
 
 
+def _has_unreadable_count_structure(sku: SKU) -> bool:
+    """页面写了件数却读不出包装层级时，不能把一份规格当作一件。"""
+    for key, raw in sku.attributes.items():
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        _, key_unit = _split_label_key(key)
+        text = _label_text(raw, key_unit)
+        if _COUNT_STRUCTURE.search(
+            unicodedata.normalize("NFKC", text)
+        ) and _parse_label(text) is None:
+            return True
+    return False
+
+
 def _conflicting_carton_note(sku: SKU) -> str | None:
     """同一量词同时写了单份件数与整箱件数时，说明读不出一份规格含多少件。"""
     for raw in sku.attributes.values():
@@ -3056,6 +3083,7 @@ def _package_amount(
         and not _has_count_of(sku, target_unit)
         and not any(_bare_unit(label.unit) in _PAIR_UNITS for label in labels)
         and all(_known_amount_unit(label.unit) for label in labels)
+        and not _has_unreadable_count_structure(sku)
     ):
         # 按件数采购时，一份规格就是一件，页面标注的净含量或约数不影响件数。
         return Fraction(1), None
