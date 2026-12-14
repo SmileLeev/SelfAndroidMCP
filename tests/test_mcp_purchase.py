@@ -1376,6 +1376,31 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 )
             ]
 
+    class CountFirstAdapter(PurchaseAdapter):
+        """按瓶采购先写箱内件数、再补每瓶容量的苏打水时回放真实 stdio 结果。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="苏打水 整箱装",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="count-first",
+                    attributes={"包装量": "每箱12瓶 每瓶500ml"},
+                    selected=True,
+                    available=True,
+                    price=60,
+                    price_verified=True,
+                )
+            ]
+
     def run(request: dict, adapter_type: type[FakeAdapter] = PurchaseAdapter) -> Run:
         adapter = adapter_type(load_fixture("taobao_list.xml"))
         service, _, _ = _service(adapter)
@@ -1452,6 +1477,15 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
         },
         ContainerSuffixAdapter,
     )
+    count_first_request = {"platforms": ["taobao"], "keyword": "苏打水"}
+    count_first_baseline = run(count_first_request, CountFirstAdapter)
+    count_first_candidate = run(
+        {
+            **count_first_request,
+            "purchase": {"region": "测试地区", "unit": "瓶", "quantity": 24},
+        },
+        CountFirstAdapter,
+    )
     comparison = Comparison(
         budget=Budget(
             platforms={"taobao"},
@@ -1498,16 +1532,22 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 baseline=container_baseline,
                 candidate=container_candidate,
             ),
+            # 先写箱内件数再补每瓶容量时，按瓶采购的首条建议就是 24 瓶加运费的可下单报价。
+            "先写箱内件数的苏打水按瓶采购": Sample(
+                offers={"verified": OfferLabel(status="purchasable", total=Decimal("122"))},
+                baseline=count_first_baseline,
+                candidate=count_first_candidate,
+            ),
         },
     )
     old, new = score(comparison, "baseline"), score(comparison, "candidate")
     assert old["unverified_recommendations"]["numerator"] == 1
     assert new["unverified_recommendations"]["numerator"] == 0
     assert old["top3_purchasable_hits"] == new["top3_purchasable_hits"]
-    # 首条建议在六条任务上都是可购买报价。
-    assert new["top1_purchasable_hits"] == {"numerator": 6, "denominator": 6, "rate": 1.0}
+    # 首条建议在七条任务上都是可购买报价。
+    assert new["top1_purchasable_hits"] == {"numerator": 7, "denominator": 7, "rate": 1.0}
     # 各面板换算后的成交总价与人工标注一致，简化检索的原价不算命中最低价。
-    assert new["confirmed_price_accuracy"]["numerator"] == 6
+    assert new["confirmed_price_accuracy"]["numerator"] == 7
     assert old["confirmed_price_accuracy"]["numerator"] == 1
-    assert new["lowest_verified_price_hits"]["numerator"] == 6
+    assert new["lowest_verified_price_hits"]["numerator"] == 7
     assert old["lowest_verified_price_hits"]["numerator"] == 1

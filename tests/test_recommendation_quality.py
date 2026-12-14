@@ -3508,6 +3508,38 @@ def test_purchase_leading_layer_counts_become_a_one_shot_orderable_offer() -> No
     assert choice.total == 60
 
 
+def test_purchase_count_first_container_panel_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=24, unit="瓶", region="测试地区")
+    product = Product(
+        platform="taobao", title="苏打水 500ml", product_id="663",
+        product_url="https://item.taobao.com/item.htm?id=663",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="苏打水 500ml 整箱装", product_id="663",
+        product_url="https://item.taobao.com/item.htm?id=663", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="count-first", attributes={"包装量": "每箱12瓶 每瓶500ml"},
+        selected=True, available=True, price=60, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 24, "瓶")
+    assert (choice.unit_price, choice.total) == (5, 120)
+
+
 def test_purchase_middle_pack_unit_becomes_a_one_shot_orderable_offer() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
