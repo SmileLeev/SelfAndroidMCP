@@ -7041,6 +7041,9 @@ def test_purchase_shipping_note_is_not_a_count(
         ({"规格": "500g 两袋 12盒/箱"}, "g", "12000"),
         # 汉语数字后面不是件数量词时不能当成件数。
         ({"规格": "500g 十年陈酿"}, "g", "500"),
+        # 每层容器前的汉语件数同样按阿拉伯数字读取。
+        ({"规格": "每箱十二瓶 每瓶500ml"}, "瓶", "12"),
+        ({"规格": "每箱十二瓶 每瓶500ml"}, "毫升", "6000"),
     ],
 )
 def test_purchase_count_written_in_chinese_or_before_the_content_is_read(

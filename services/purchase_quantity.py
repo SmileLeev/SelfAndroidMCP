@@ -377,6 +377,12 @@ _CN_TAIL_COUNT = re.compile(
     rf"(?<=[\s×xX*＊/／])(?P<count>[{_CN_NUMBER_CHARS}]+)\s*"
     rf"(?P<unit>{'|'.join(sorted(_COUNT_UNITS, key=len, reverse=True))})"
 )
+# 「每箱十二瓶 每瓶500ml」里每层容器前的汉语件数同样按阿拉伯数字读取。
+_EACH_CN_COUNT = re.compile(
+    rf"每\s*(?P<container>{'|'.join(sorted(_COUNT_UNITS, key=len, reverse=True))})\s*"
+    rf"(?P<count>[{_CN_NUMBER_CHARS}]+)\s*"
+    rf"(?P<inner>{'|'.join(sorted(_COUNT_UNITS, key=len, reverse=True))})"
+)
 
 # 「件」「个」这类按商品件数计数的单位，一份规格本身就是一件，
 # 即使规格面板同时标注了净含量也不影响件数。
@@ -1326,6 +1332,26 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         )
     # 「50ml正装」「30ml简装」紧跟计量单位的形态说明不改变容量。
     normalized = _AMOUNT_DESCRIPTOR.sub(r"\1", normalized)
+    if _EACH_CN_COUNT.search(normalized) is not None:
+        # 「每箱十二瓶 每瓶500ml」里每层容器前的汉语件数按阿拉伯数字读取。
+        normalized = _EACH_CN_COUNT.sub(
+            lambda match: (
+                f"每{match['container']}{_chinese_number(match['count'])}{match['inner']}"
+                if (_chinese_number(match["count"]) or 0) >= 1
+                else match[0]
+            ),
+            normalized,
+        )
+    if _CN_TAIL_COUNT.search(normalized) is not None:
+        # 「500g×2袋 两提」「0.5g×12片 两板」「500g 两袋 12盒/箱」里的汉语件数按阿拉伯数字读取。
+        normalized = _CN_TAIL_COUNT.sub(
+            lambda match: (
+                f"{_chinese_number(match['count'])}{match['unit']}"
+                if (_chinese_number(match["count"]) or 0) >= 1
+                else match[0]
+            ),
+            normalized,
+        )
     # 「白色【2件装】」「升级款【500ml×2】」括号前只是款式说明，按括号里的规格读取。
     if (
         (bracket := _PREFIXED_BRACKET.fullmatch(normalized)) is not None
@@ -1890,16 +1916,6 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if count is not None and count >= 1:
             # 「3件套 两套」写的是两套每套三件的规格，一份规格就是这两套。
             return _ParsedLabel(text, Fraction(count), "套")
-    if _CN_TAIL_COUNT.search(normalized) is not None:
-        # 「500g×2袋 两提」「0.5g×12片 两板」「500g 两袋 12盒/箱」里的汉语件数按阿拉伯数字读取。
-        normalized = _CN_TAIL_COUNT.sub(
-            lambda match: (
-                f"{_chinese_number(match['count'])}{match['unit']}"
-                if (_chinese_number(match["count"]) or 0) >= 1
-                else match[0]
-            ),
-            normalized,
-        )
     if (cn_count := _CN_COUNT_AFTER_AMOUNT.fullmatch(normalized)) is not None:
         count = _chinese_number(cn_count["count"])
         if (
