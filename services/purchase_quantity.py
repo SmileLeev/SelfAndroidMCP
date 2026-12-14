@@ -2894,16 +2894,6 @@ def _quantity_like(label: str) -> bool:
     """额外规格字段整段就是在描述数量时，读不出包装量不能按一份一件猜测。"""
     text = unicodedata.normalize("NFKC", label).strip()
     text = re.sub(r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]\s*", "", text)
-    # 主规格与括号都有数量却无法合并时，不能按整份一件兜底。
-    for pattern in (_PREFIXED_BRACKET, _QUANTITY_ROUND_BRACKET):
-        bracket = pattern.fullmatch(text)
-        if (
-            bracket is not None
-            and _parse_label(text) is None
-            and _parse_label(bracket["prefix"]) is not None
-            and _parse_label(bracket["inner"]) is not None
-        ):
-            return True
     # 「500g×2袋（赠品）」「500g×2袋+赠品200g」里的说明或赠品不改变已标出的数量结构。
     if (tail := _DESCRIPTIVE_TAIL.search(text)) is not None:
         description = tail[1].strip().removesuffix("装")
@@ -3652,17 +3642,9 @@ def _has_unreadable_count_structure(sku: SKU) -> bool:
             continue
         _, key_unit = _split_label_key(key)
         text = _label_text(raw, key_unit)
-        normalized_text = unicodedata.normalize("NFKC", text)
         if (
-            _COUNT_STRUCTURE.search(normalized_text)
+            _COUNT_STRUCTURE.search(unicodedata.normalize("NFKC", text))
             or _added_quantity_structure(text)
-            or (
-                any(
-                    pattern.fullmatch(normalized_text) is not None
-                    for pattern in (_PREFIXED_BRACKET, _QUANTITY_ROUND_BRACKET)
-                )
-                and _quantity_like(text)
-            )
         ) and _parse_label(text) is None:
             return True
     return False
@@ -3729,6 +3711,30 @@ def _conflicting_per_unit_note(sku: SKU) -> str | None:
                 return (
                     f"规格面板同时写了每件量「{first.group(0)}」与「{second.group(0)}」，"
                     "两者对不上，读不出一份规格的单件容量；需在规格面板确认"
+                )
+    return None
+
+
+def _conflicting_bracket_note(sku: SKU) -> str | None:
+    """主标注与括号内数量无法合并时，详情数量也不能任选一侧覆盖冲突。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw)
+        if _parse_label(text) is not None:
+            continue
+        for pattern in (_PREFIXED_BRACKET, _QUANTITY_ROUND_BRACKET):
+            bracket = pattern.fullmatch(text)
+            if bracket is None:
+                continue
+            if (
+                _parse_label(bracket["prefix"]) is not None
+                and _parse_label(bracket["inner"]) is not None
+            ):
+                return (
+                    f"规格面板主标注「{bracket['prefix'].strip()}」与"
+                    f"括号标注「{bracket['inner'].strip()}」对不上，"
+                    "读不出单件数量；需在规格面板确认"
                 )
     return None
 
@@ -4028,6 +4034,8 @@ def _package_amount(
         return None, bundle
     if per_conflict := _conflicting_per_unit_note(sku):
         return None, per_conflict
+    if bracket_conflict := _conflicting_bracket_note(sku):
+        return None, bracket_conflict
     if ambiguous_pieces := _ambiguous_total_piece_note(sku, request.unit):
         # 即使商品名前缀让另一侧数量被解析出来，总重与片/枚数并列仍不能按单侧下单。
         return None, ambiguous_pieces
@@ -4068,6 +4076,14 @@ def _package_amount(
             "也可省略 purchase.unit 按整份规格购买"
         )
     label = labels[0] if labels else None
+    if label is None:
+        # 规格本身的冲突不能由详情数量任选一侧覆盖；普通不可读备注仍可详情数量报价。
+        if conflict := _conflicting_carton_note(sku):
+            return None, conflict
+        if layer_conflict := _same_layer_conflict_note(sku):
+            return None, layer_conflict
+        if total_conflict := _conflicting_total_note(sku):
+            return None, total_conflict
     whole_box_only = label is not None and _whole_box_without_layers(sku, labels)
     if (
         whole_box_only
@@ -4127,12 +4143,6 @@ def _package_amount(
             amount, unit = quantity, detail_unit
     elif label is not None:
         amount, unit = label.total, label.unit
-    elif (conflict := _conflicting_carton_note(sku)):
-        return None, conflict
-    elif (layer_conflict := _same_layer_conflict_note(sku)):
-        return None, layer_conflict
-    elif (total_conflict := _conflicting_total_note(sku)):
-        return None, total_conflict
     elif unreadable := _unreadable_labels(sku):
         return None, (
             f"规格面板包装量「{unreadable[0]}」读不出单件数量，需在规格面板确认"

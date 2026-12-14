@@ -4723,6 +4723,44 @@ def test_purchase_combo_package_conflicts_with_detail_quantity_as_pending() -> N
     assert "按整份规格购买" in pending.checks["quantity"]
 
 
+@pytest.mark.parametrize(
+    ("label", "detail_quantity", "detail_unit", "target_unit", "expected"),
+    [
+        ("500ml×6瓶【12瓶】", 12, "瓶", "瓶", None),
+        ("500ml【250ml】", 250, "ml", "ml", None),
+        ("500ml【250ml】", 250, "ml", "件", None),
+        ("1kg 400g/袋 2袋", 2, "袋", "袋", None),
+        ("1kg 400g/袋 2袋", 800, "g", "g", None),
+        ("500ml（250ml）", 250, "ml", "ml", None),
+        ("200抽×3盒 12盒/箱", 12, "盒", "盒", None),
+        ("12瓶 500ml 24瓶", 24, "瓶", "瓶", None),
+        # 一致的详情数量仍可用于报价，不受冲突前置检查影响。
+        ("500ml×6瓶", 6, "瓶", "瓶", 6),
+        ("1kg 500g/袋 2袋", 2, "袋", "袋", 2),
+    ],
+)
+def test_purchase_detail_quantity_respects_spec_panel(
+    label: str,
+    detail_quantity: int,
+    detail_unit: str,
+    target_unit: str,
+    expected: int | None,
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="detail-conflict", attributes={"规格": label}, quantity=detail_quantity)
+    request = PurchaseRequirements(unit=target_unit)
+    amount = package_in_request_units(sku, request, detail_unit)
+    if expected is None:
+        assert amount is None
+        assert quantity_gap_reason(sku, request, detail_unit) is not None
+    else:
+        assert amount == Fraction(expected)
+
+
 def test_purchase_by_item_ignores_a_package_content_conflict() -> None:
     """按件数采购时一份规格就是一件，净含量冲突不影响包数与应付金额。"""
     from models.product import ProductDetail
