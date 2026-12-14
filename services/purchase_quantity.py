@@ -3380,7 +3380,7 @@ def _inner_label(labels: list[_ParsedLabel]) -> _ParsedLabel | None:
 
 def _merge_pack_count_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
     """规格面板把容量与件数拆成多个字段时，按「容量×内层件数×整箱数」合并。"""
-    if len(labels) < 2 or len(labels) > 3:
+    if len(labels) < 2 or len(labels) > 4:
         return labels
     if len(labels) == 3:
         for total in labels:
@@ -3399,6 +3399,41 @@ def _merge_pack_count_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
             ):
                 # 单件量与件数合并后正好等于另一字段的总量，总量只是复核。
                 return merged
+    if len(labels) == 4:
+        bases = [
+            label for label in labels
+            if label.count == 1
+            and label.pack_unit is None
+            and label.outer_unit is None
+            and _unit(label.unit)[0] in {"mass", "volume", "length", "area"}
+        ]
+        if len(bases) == 1:
+            base = bases[0]
+            remaining = [label for label in labels if label is not base]
+            slashed = [
+                label for label in remaining
+                if label.pack_unit is not None and label.outer_unit is None
+            ]
+            plain = [
+                label for label in remaining
+                if label.pack_unit is None and label.outer_unit is None and _pack_count(label)
+            ]
+            ordered: list[_ParsedLabel] | None = None
+            if len(slashed) == len(remaining):
+                ordered = _ordered_by_slash_chain(slashed)
+            elif len(slashed) == 2 and len(plain) == 1:
+                ordered = _ordered_by_slash_chain(slashed)
+                if (
+                    ordered is not None
+                    and _same_pack_unit(ordered[-1].pack_unit, plain[0].unit)
+                ):
+                    ordered.append(plain[0])
+            if ordered is not None:
+                merged = _layered_label(
+                    "×".join(label.text for label in labels), [base, *ordered],
+                )
+                if merged is not None:
+                    return [merged]
     base = _inner_label(labels)
     if base is None:
         # 没有可换算的内容量时，多个包装件数字段读不出上下层关系。
@@ -3971,6 +4006,7 @@ def _package_amount(
         )
     if (
         target_unit in _ITEM_UNITS
+        and len(labels) <= 1
         and not (
             sku.quantity is not None
             and detail_unit is not None
