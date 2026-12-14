@@ -245,7 +245,7 @@ def _low_stock_label(prices: object) -> tuple[str, int] | None:
                 break
         else:
             break
-    match = _LOW_STOCK_TAIL.fullmatch(text) if stripped else None
+    match = _LOW_STOCK_TAIL.fullmatch(text.rstrip("!！。.，,~～ ")) if stripped else None
     return (label.strip(), int(match[1])) if match else None
 
 
@@ -260,7 +260,7 @@ def _region_covers(requested: str, observed: object) -> bool:
     )
 
 
-_STOCK_WARNINGS = ("即将售罄", "仅剩少量", "库存紧张")
+_STOCK_WARNINGS = ("即将售罄", "仅剩少量", "库存紧张", "库存告急", "即将售完")
 
 
 def _stock_hint(prices: object) -> str | None:
