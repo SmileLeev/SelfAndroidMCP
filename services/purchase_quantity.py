@@ -164,7 +164,9 @@ def _parse_mixed_slash(text: str, match: re.Match[str]) -> _ParsedLabel | None:
 
 
 def _digitize_chinese(text: str) -> str | None:
-    """「两袋装」「十二瓶」这类汉语数字换成阿拉伯数字后，再按通用规则解析。"""
+    """「两袋装」「半斤」「一斤半」这类汉语数字换成阿拉伯数字后，再按通用规则解析。"""
+    if text.startswith("半") and len(text) > 1:
+        return f"0.5{text[1:]}"
     match = _CN_LEADING.match(text)
     if match is None:
         return None
@@ -180,7 +182,11 @@ def _digitize_chinese(text: str) -> str | None:
         value = _CN_DIGITS[digits]
     else:
         return None
-    return f"{value}{text[len(digits):]}"
+    rest = text[len(digits):]
+    if (half := re.match(r"^(.{1,3})半(.*)$", rest)) is not None and half[1] in _UNITS:
+        # 「一斤半」「两斤半」表示整数部分之后再带半斤。
+        return f"{value + 0.5}{half[1]}{half[2]}"
+    return f"{value}{rest}"
 
 
 def _parse_label(label: str) -> _ParsedLabel | None:

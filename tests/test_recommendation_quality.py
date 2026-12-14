@@ -4502,3 +4502,27 @@ def test_purchase_packaging_word_in_parentheses_keeps_the_item_fallback() -> Non
     sku = SKU(sku_id="bottled", attributes={"规格": "500g(瓶装)"})
     amount = package_in_request_units(sku, PurchaseRequirements(unit="瓶"), None)
     assert amount == Fraction(1)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "半斤"}, "g", "250"),
+        ({"规格": "半斤装"}, "g", "250"),
+        ({"规格": "一斤半"}, "g", "750"),
+        ({"规格": "两斤半"}, "斤", "2.5"),
+        ({"规格": "半斤"}, "两", "5"),
+        ({"规格": "十斤半"}, "g", "5250"),
+    ],
+)
+def test_purchase_half_jin_labels_are_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="half-jin", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
