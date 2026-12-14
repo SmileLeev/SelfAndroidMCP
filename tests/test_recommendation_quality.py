@@ -1034,6 +1034,28 @@ def test_limited_purchase_result_reports_omitted_pending_items() -> None:
     assert "另有 1 个待确认项因 limit 未展示" in result.purchase.next_action
 
 
+def test_zero_limit_explains_candidates_that_were_not_shown() -> None:
+    from models.result import SearchParams
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    result = service.search(SearchParams(
+        platforms=["taobao"],
+        keyword="打印纸",
+        limit=0,
+        verify_sku=False,
+        purchase=PurchaseRequirements(region="测试地区"),
+    ))
+
+    assert result.purchase is not None
+    assert result.purchase.status == "empty"
+    assert not result.purchase.pending
+    assert result.purchase.pending_omitted > 0
+    assert "因 limit 未展示" in result.purchase.next_action
+
+
 @pytest.mark.parametrize(("key", "requested", "observed"), [
     ("显存", "12GB", "12G"),
     ("显存", "12gb", "12GB"),

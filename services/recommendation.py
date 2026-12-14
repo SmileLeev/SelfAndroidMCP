@@ -610,6 +610,11 @@ def result_next_action(
         if omitted:
             summary += f"；另有 {omitted} 个待确认项因 limit 未展示"
         return summary
+    if omitted:
+        return (
+            f"已扫描到 {omitted} 个待确认候选，但因 limit 未展示；"
+            "提高 limit 后重试，或按 verifyPrice 复核候选链接"
+        )
     counts: Counter[str] = Counter()
     for item in excluded:
         if not item.reason.startswith("purchase:"):
