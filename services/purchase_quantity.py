@@ -145,6 +145,14 @@ _OUTER_UNITS = {"箱", "盒", "提", "桶", "件"}
 # 一箱装多件商品时，只有这些量词代表外层整箱，用于排列多个件数字段的上下层。
 _CARTON_UNITS = {"箱", "件", "提", "桶"}
 
+# 「盒装500ml×12瓶」「箱装500ml×12瓶」前缀写的是整份规格的容器。
+_PACKAGING_PREFIX = re.compile(
+    r"^(?P<unit>" + "|".join(sorted(_COUNT_UNITS, key=len, reverse=True)) + r")装(?=\s*\d)"
+)
+
+# 装箱字段只写箱内件数（如「装箱：12盒」）时，按每箱该件数读取。
+_CARTON_KEY = "装箱"
+
 # 包装容器由小到大的顺序，用于在多个件数字段同时出现时还原上下层。
 _CONTAINER_RANK = {
     "包": 1, "袋": 1, "瓶": 1, "罐": 1, "听": 1, "坛": 1, "卷": 1,
@@ -762,6 +770,22 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 text, inner.amount, inner.unit, inner.count,
                 inner.pack_unit or "箱", "箱" if inner.pack_unit is not None else None,
             )
+    if (packed := _PACKAGING_PREFIX.match(normalized)) is not None:
+        # 「盒装500ml×12瓶」前缀写的是整份规格的容器，一份规格就是一整盒，
+        # 盒内件数与单件容量仍按后面的标注读取，不能少算成一瓶。
+        packed_unit = packed["unit"]
+        inner = _parse_label(normalized[packed.end():].strip())
+        if inner is not None and _physical_unit(inner.unit):
+            if inner.pack_unit is not None and _same_pack_unit(inner.pack_unit, packed_unit):
+                # 「袋装500g×2袋」前缀只是重复说明，按已标注读取。
+                return _ParsedLabel(text, *inner[1:])
+            has_inner_pack = inner.pack_unit is not None
+            wrapped = _ParsedLabel(
+                text, inner.amount, inner.unit, inner.count,
+                inner.pack_unit or packed_unit,
+                packed_unit if has_inner_pack else None,
+            )
+            return wrapped._replace(layers=_layer_totals(wrapped))
     if match := _QUANTITY_LABEL.fullmatch(normalized):
         return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
     if match := _CHAIN_LABEL.fullmatch(normalized):
@@ -1050,6 +1074,15 @@ def _pack_count(label: _ParsedLabel) -> bool:
     )
 
 
+def _carton_count_label(label: _ParsedLabel) -> _ParsedLabel | None:
+    """「装箱：12盒」只写箱内件数时按「12盒/箱」读取，避免一整箱被当成一盒。"""
+    if label.outer_unit is not None or label.pack_unit is not None:
+        return None
+    if not _pack_count(label) or label.unit in _CARTON_UNITS:
+        return None
+    return _parse_label(f"{label.text}/箱")
+
+
 def _layer_totals(label: _ParsedLabel) -> tuple[tuple[str, int], ...]:
     """组合标注里每层在一份规格中的件数，从内到外；读不出层数时返回空。"""
     if label.layers:
@@ -1214,6 +1247,8 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
         label = _parse_label(_label_text(raw, key_unit))
         if label is None:
             continue
+        if base == _CARTON_KEY:
+            label = _carton_count_label(label) or label
         if base in _LABEL_KEYS or (
             base in _EXTRA_AMOUNT_KEYS
             and (_physical_unit(label.unit) or _physical_unit(label.pack_unit))
