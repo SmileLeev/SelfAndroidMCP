@@ -803,12 +803,16 @@ def _attach_pack_count(
             extra.outer_unit is None
             and _same_kind(base.outer_unit, extra.unit)
         ):
-            # 「12瓶/箱」已标注箱内件数，再标「2箱」时说明一份规格含两箱。
-            return _ParsedLabel(
-                f"{base.text}×{extra.text}", base.amount, base.unit,
-                base.count, base.pack_unit, base.outer_unit,
-                base.outer_count * int(extra.amount),
-            )
+            if base.outer_count == int(extra.amount):
+                # 重复写同一外层件数（如「500g 2袋 12盒」与「12盒」）时按已标注读取。
+                return base
+            if base.outer_count == 1:
+                # 「12瓶/箱」已标注箱内件数，再标「2箱」时说明一份规格含两箱。
+                return _ParsedLabel(
+                    f"{base.text}×{extra.text}", base.amount, base.unit,
+                    base.count, base.pack_unit, base.outer_unit,
+                    base.outer_count * int(extra.amount),
+                )
         return None
     if base.pack_unit is None:
         return _combine_pack_count(base, extra)
