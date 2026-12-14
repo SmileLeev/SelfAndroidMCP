@@ -4639,3 +4639,40 @@ def test_purchase_unit_in_spec_field_name_is_read(
     sku = SKU(sku_id="key-unit", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("500g×2袋(共1kg)", "g", "1000"),
+        ("500g×2袋（共1kg）", "袋", "2"),
+        ("1.5kg（500g×3袋）", "g", "1500"),
+        ("1.5kg（500g×3袋）", "袋", "3"),
+        ("3L(500ml×6瓶)", "ml", "3000"),
+        ("3L(500ml×6瓶)", "瓶", "6"),
+        ("500g/袋 共3袋", "g", "1500"),
+        ("500g/袋 共3袋", "袋", "3"),
+    ],
+)
+def test_purchase_parenthesized_total_matches_pack_composition(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="paren-total", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize("label", ["500g×2袋(共1.2kg)", "500g×3袋（共1.1kg）"])
+def test_purchase_conflicting_parenthesized_total_stays_pending(label: str) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="paren-conflict", attributes={"规格": label})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="g"), None)
+    assert reason is not None
+    assert "读不出单件数量" in reason

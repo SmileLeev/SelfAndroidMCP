@@ -35,6 +35,10 @@ _CHAIN_LABEL = re.compile(
     rf"\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
 )
 _PAREN_TAIL_LABEL = re.compile(r"(?P<outer>[^()（）]+)[(（](?P<inner>[^()（）]*)[)）]")
+_TOTAL_PREFIX = re.compile(r"^(?:共|总|合计|总共)\s*")
+_TOTAL_COUNT_TAIL = re.compile(
+    rf"^(?P<base>.+?)\s*(?:共|总|合计|总共)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
+)
 _GIFT_TAIL = re.compile(r"\s*[+＋]\s*(?:赠品?|送|附赠|加赠)\s*$")
 _DESCRIPTIVE_TAIL = re.compile(r"\s*[(（]([^()（）]*)[)）]\s*$")
 _CN_DIGITS = {
@@ -133,18 +137,33 @@ def _expand_tail_parens(text: str) -> str | None:
     match = _PAREN_TAIL_LABEL.fullmatch(text)
     if match is None:
         return None
-    outer, inner = match["outer"].strip(), match["inner"].strip().removesuffix("装")
+    outer = match["outer"].strip()
+    inner = _TOTAL_PREFIX.sub("", match["inner"].strip()).removesuffix("装")
     amount = _QUANTITY_LABEL.fullmatch(outer)
-    if amount is None or not inner:
+    if not outer or not inner:
         return None
-    if _QUANTITY_LABEL.fullmatch(inner) is not None:
-        # 括号里是「2袋」「6瓶」这类件数时，按「容量×件数」的组合包装读取。
-        return f"{outer}×{inner}"
-    if inner == "整箱":
-        # 「12瓶（整箱装）」按整箱读取，箱内数量仍取括号前的标注。
-        return f"{outer}整箱"
-    if _physical_unit(inner) and _same_kind(inner, amount[2]):
-        # 括号里只是同一计量单位的别名，例如「500克(g)」「1.5L(升)」。
+    if amount is not None:
+        if _QUANTITY_LABEL.fullmatch(inner) is not None:
+            # 括号里是「2袋」「6瓶」这类件数时，按「容量×件数」的组合包装读取。
+            return f"{outer}×{inner}"
+        if inner == "整箱":
+            # 「12瓶（整箱装）」按整箱读取，箱内数量仍取括号前的标注。
+            return f"{outer}整箱"
+        if _physical_unit(inner) and _same_kind(inner, amount[2]):
+            # 括号里只是同一计量单位的别名，例如「500克(g)」「1.5L(升)」。
+            return outer
+    outer_label = _parse_label(outer)
+    inner_label = _parse_label(inner)
+    if outer_label is None or inner_label is None:
+        return None
+    if _canonical_total(outer_label) != _canonical_total(inner_label):
+        # 「500g×2袋(共1.2kg)」总量对不上时保持待确认，不能静默按一侧读取。
+        return None
+    if inner_label.count > 1 or inner_label.outer_unit is not None:
+        # 「1.5kg（500g×3袋）」外层是总量、括号内是包装组成，按组成读取。
+        return inner
+    if outer_label.count > 1 or outer_label.outer_unit is not None:
+        # 「500g×2袋（共1kg）」括号内是总量，与标注一致时照常读取。
         return outer
     return None
 
@@ -244,6 +263,22 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if description and not re.search(r"\d", description) and not _physical_unit(description):
             # 「（赠品）」「（新包装）」这类说明不影响包装量，去掉后继续读数量。
             normalized = normalized[: tail.start()].strip()
+    if (total := _TOTAL_COUNT_TAIL.fullmatch(normalized)) is not None:
+        # 「500g/袋 共3袋」这类在末尾补总件数的写法，按每袋容量乘总袋数读取。
+        base = total["base"].strip()
+        base_label = _parse_label(base)
+        count = _positive_integer(total["count"], minimum=1)
+        if (
+            base_label is not None
+            and base_label.count == 1
+            and base_label.pack_unit is not None
+            and base_label.outer_unit is None
+            and not base.startswith("整箱")
+            and not base.endswith("整箱")
+            and _same_kind(base_label.pack_unit, total["unit"])
+            and count is not None
+        ):
+            normalized = f"{base}×{count}{total['unit']}"
     if (digitized := _digitize_chinese(normalized)) is not None:
         inner = _parse_label(digitized)
         if inner is not None and _physical_unit(inner.unit):
