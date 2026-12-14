@@ -639,13 +639,15 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = re.sub(r"[×xX*＊]\s*(?=[(（])", "", normalized)
     normalized = re.sub(r"(?<=[(（])[×xX*＊]\s*", "", normalized)
     # 「/整箱」本身就是在说整箱，按「/箱」读取，避免外层量词写成「整箱」而核价失败。
-    normalized = re.sub(r"[/／]\s*整箱", "/箱", normalized)
+    normalized = re.sub(r"[/／]\s*整箱装?", "/箱", normalized)
     # 「2袋×整箱」末尾直接写整箱时，按整箱容器读取。
     normalized = re.sub(r"[×xX*＊]\s*整箱$", "整箱", normalized)
     # 「2袋装×3箱」里的「装」只是包装说明，不影响件数。
     normalized = re.sub(r"(?<=[袋包盒瓶罐桶提箱件])装(?=[×xX*＊])", "", normalized)
     # 「整箱装12瓶500ml」里的「整箱装」只是整箱说明，按「整箱」读取。
     normalized = re.sub(r"^整箱装(?=\d|\s)", "整箱", normalized)
+    # 「12瓶整箱装」末尾的「整箱装」同样按整箱读取。
+    normalized = re.sub(r"整箱装$", "整箱", normalized)
     # 「1件装12瓶500ml」里的「装」只是包装说明，件数与单件容量仍按后面标注读取。
     normalized = re.sub(r"(?<=[件个套只台])(装)(?=\d)", "", normalized)
     if "层" in normalized:
@@ -761,16 +763,16 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 text, inner.amount, inner.unit, inner.count, inner.pack_unit,
                 inner.outer_unit, inner.outer_count,
             )
-    if normalized.endswith("装"):
+    if normalized.endswith("装") and not normalized.endswith(("整箱装", "箱装")):
         # 「10片装」「3件装」「500张*3包装」这类以「装」结尾的规格按去掉该字后的数量读取。
         inner = _parse_label(normalized[: -1])
         if inner is not None and _physical_unit(inner.unit):
             return inner
-    if normalized.startswith("整箱") or normalized.endswith("整箱"):
-        # 「整箱12瓶」「12瓶整箱」表示一份规格就是一整箱，箱内数量按标注读取。
-        inner = _parse_label(
-            (normalized[2:] if normalized.startswith("整箱") else normalized[:-2]).strip()
-        )
+    if normalized.startswith(("整箱", "箱装")) or normalized.endswith(("整箱", "箱装")):
+        # 「整箱12瓶」「12瓶整箱」「500ml×12瓶 箱装」表示一份规格就是一整箱，
+        # 箱内数量按标注读取。
+        leading = normalized.startswith(("整箱", "箱装"))
+        inner = _parse_label((normalized[2:] if leading else normalized[:-2]).strip())
         if inner is not None and _physical_unit(inner.unit):
             if inner.outer_unit is not None:
                 # 「整箱装 12瓶/箱 500ml」已标整箱，前缀只是重复说明。

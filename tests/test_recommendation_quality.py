@@ -2711,6 +2711,10 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         # 标注公差只是误差说明，按标称量换算。
         ({"规格": "500g±5g"}, "g", "500"),
         ({"规格": "500g（±5g）"}, "g", "500"),
+        # 末尾「箱装」说明一份规格就是一整箱。
+        ({"规格": "500ml×12瓶 箱装"}, "箱", "1"),
+        ({"规格": "500ml×12瓶 箱装"}, "瓶", "12"),
+        ({"规格": "箱装500ml×12瓶"}, "箱", "1"),
     ],
 )
 def test_purchase_size_merges_separate_pack_and_box_fields(
