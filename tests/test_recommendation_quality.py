@@ -5471,6 +5471,42 @@ def test_purchase_container_suffix_adds_one_container(
     assert amount == Fraction(expected)
 
 
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        # 「12盒/箱（每盒500g）」括号里补的是每盒内容量。
+        ({"规格": "12盒/箱（每盒500g）"}, "盒", "12"),
+        ({"规格": "12盒/箱（每盒500g）"}, "g", "6000"),
+        ({"规格": "12盒/箱（每盒500g）"}, "箱", "1"),
+        ({"规格": "24瓶/箱（每瓶250ml）"}, "ml", "6000"),
+        ({"规格": "10袋/盒（每袋50g）"}, "袋", "10"),
+        # 「500ml×6瓶」与「整箱装6瓶」箱内件数一致时按一整箱读取。
+        ({"规格": "500ml×6瓶", "包装": "整箱装6瓶"}, "箱", "1"),
+        ({"规格": "500ml×6瓶", "包装": "整箱装6瓶"}, "ml", "3000"),
+    ],
+)
+def test_purchase_reads_per_container_content_and_matching_carton_count(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="each-container", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+def test_purchase_conflicting_carton_count_keeps_the_offer_pending() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="carton-conflict", attributes={"规格": "500ml×6瓶", "包装": "整箱装12瓶"})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="箱"), None)
+    assert reason is not None and "确认" in reason
+
+
 def test_purchase_graphics_spec_is_not_treated_as_an_approximate_amount() -> None:
     from models.sku import SKU
     from services.purchase_quantity import quantity_gap_reason

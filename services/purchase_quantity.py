@@ -176,6 +176,12 @@ _MULTIPLIER_UNITS = {
     "条", "支", "卷", "组", "捆", "筒", "板", "排", "听", "坛", "中包",
 }
 
+# 「12盒/箱（每盒500g）」括号里补的是每盒内容量。
+_EACH_CONTAINER_CONTENT = re.compile(
+    rf"每\s*(?P<unit>{'|'.join(sorted(_MULTIPLIER_UNITS, key=len, reverse=True))})"
+    rf"\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})"
+)
+
 # 「件」「个」这类按商品件数计数的单位，一份规格本身就是一件，
 # 即使规格面板同时标注了净含量也不影响件数。
 _ITEM_UNITS = {"件", "个", "套", "台", "只", "副", "支", "根", "条", "颗", "枚"}
@@ -352,7 +358,8 @@ def _expand_tail_parens(text: str) -> str | None:
     outer_label = _parse_label(outer)
     inner_label = _parse_label(inner)
     if outer_label is None or inner_label is None:
-        return None
+        # 「12盒/箱（每盒500g）」括号里补的是每盒内容量，按「500g×12盒/箱」读取。
+        return _expand_each_container(outer, inner)
     if _canonical_total(outer_label) != _canonical_total(inner_label):
         # 「500g×2袋(共1.2kg)」总量对不上时保持待确认，不能静默按一侧读取。
         if (
@@ -387,6 +394,23 @@ def _expand_tail_parens(text: str) -> str | None:
         return inner
     # 「500g×2袋（共1kg）」括号内是总量，与标注一致时照常读取。
     return outer
+
+
+def _expand_each_container(outer: str, inner: str) -> str | None:
+    """「12盒/箱（每盒500g）」用括号里的每盒内容量补齐内层，返回可再解析的标注。"""
+    match = _EACH_CONTAINER_CONTENT.fullmatch(inner)
+    if match is None:
+        return None
+    outer_label = _parse_label(outer)
+    if (
+        outer_label is None
+        or outer_label.outer_unit is not None
+        or outer_label.pack_unit is None
+        or _unit(outer_label.unit)[0] in {"mass", "volume", "length"}
+        or not _same_pack_unit(outer_label.unit, match["unit"])
+    ):
+        return None
+    return f"{match['amount']}{match['measure']}×{outer}"
 
 
 def _parse_mixed_slash(text: str, match: re.Match[str]) -> _ParsedLabel | None:
@@ -1635,6 +1659,17 @@ def _attach_pack_count(
             if extra.amount == 1 and extra.text.endswith("装"):
                 # 「500g×2袋」与「包装：袋装」同时出现时，后者只是重复说明容器。
                 return base
+            if (
+                extra.amount == base.count
+                and extra.pack_unit in _CARTON_UNITS
+                and base.outer_unit is None
+            ):
+                # 「500ml×6瓶」与「整箱装6瓶」箱内件数一致时按一整箱读取。
+                return _ParsedLabel(
+                    f"{base.text}×{extra.text}", base.amount, base.unit,
+                    base.count, base.pack_unit, extra.pack_unit, 1,
+                    ((base.pack_unit, base.count), (extra.pack_unit, 1)),
+                )
             # 「500张×3包」已标件数，再写「20包」时读不出是替换还是叠加。
             return None
         return _combine_pack_count(base, extra)
