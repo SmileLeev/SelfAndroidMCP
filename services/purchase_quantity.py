@@ -192,7 +192,7 @@ _UNITS: dict[str, tuple[str, int]] = {
 _COUNT_UNITS = {
     "件", "个", "台", "套", "只", "张", "块", "条", "根", "支", "颗", "枚",
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷", "箱", "提", "桶", "捆",
-    "组", "筒", "板", "排", "听", "坛", "抽", "中包",
+    "组", "筒", "板", "排", "听", "坛", "抽", "中包", "双", "对", "粒",
 }
 
 # 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
@@ -271,6 +271,8 @@ class _ParsedLabel(NamedTuple):
 
 # 页面对同一层内容会用不同量词（「30颗/盒」与「30粒/盒」「10个」与「10只」），按同一量词换算。
 _UNIT_ALIASES = {"粒": "颗", "丸": "颗", "个": "只", "根": "支", "枝": "支"}
+# 「双」「对」按两只/两个计，按单只采购时不能少算一半。
+_PAIR_UNITS = {"双": 2, "对": 2}
 
 
 def _unit(value: str) -> tuple[str, int]:
@@ -913,11 +915,35 @@ _SUFFIX_DIMENSION = re.compile(
     rf"\s*{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|m)?\s*[×xX*＊]\s*{_NUMBER}\s*"
     rf"(?:毫米|厘米|公分|mm|cm|m)\s*$"
 )
+# 「48×74cm 一对装」「30cm×40cm 5片装」开头的尺寸不在说明件数。
+_LEADING_DIMENSION = re.compile(
+    rf"^{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|m)?\s*[×xX*＊]\s*{_NUMBER}\s*"
+    rf"(?:毫米|厘米|公分|mm|cm|m)(?![a-zA-Z])\s*"
+)
+# 「一双装 260mm」「拖鞋 42码」「雨刷 24寸+16寸」末尾的尺码只说明规格大小，不是件数。
+_SUFFIX_SIZE = re.compile(
+    rf"\s*{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|寸|码|号)"
+    rf"(?:\s*[+＋]\s*{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|寸|码|号))*\s*$"
+)
 # 前缀里的「5号」「7号」是电池等商品的型号，不是件数。
 _PREFIX_SIZE = re.compile(rf"(?<!\d){_NUMBER}\s*号")
 # 「1段 400g」「2段 900g」里的段数是奶粉的适用阶段，不是件数。
 _PREFIX_STAGE = re.compile(rf"(?<!\d){_NUMBER}\s*段")
 _PREFIX_AMOUNT_START = re.compile(rf"{_NUMBER}\s*{_UNIT}")
+# 「5米/卷 12V」「220V 8W」里的电压、功率只是电气参数，不是包装量。
+_ELECTRIC_SPEC = re.compile(
+    rf"(?<![A-Za-z0-9]){_NUMBER}\s*(?:mAh|Ah|mA|Hz|V|W|A)(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_ELECTRIC_TAIL = re.compile(
+    rf"(?:\s+{_NUMBER}\s*(?:mAh|Ah|mA|Hz|V|W|A)(?![A-Za-z]))+\s*$",
+    re.IGNORECASE,
+)
+# 「A4 500张/包」「M6×20 100个/盒」开头的型号不算数量，去掉后仍按包装量读取。
+_PREFIX_MODEL = re.compile(
+    r"(?<![A-Za-z0-9])(?:[A-Za-z]{1,2}|[φΦØø])\d{1,4}"
+    r"(?:\s*[×xX*＊]\s*\d{1,4})?"
+)
 
 
 def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
@@ -928,6 +954,8 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         prefix = normalized[: match.start()].strip()
         remainder = _PREFIX_DIMENSION.sub("", _PREFIX_PERCENT.sub("", prefix))
         remainder = _PREFIX_LENGTH.sub("", remainder)
+        remainder = _PREFIX_MODEL.sub("", remainder)
+        remainder = _ELECTRIC_SPEC.sub("", remainder)
         remainder = _PREFIX_SIZE.sub("", remainder)
         remainder = _PREFIX_STAGE.sub("", remainder)
         if (
@@ -957,6 +985,17 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         and re.search(r"\d", dimensionless)
     ):
         normalized = dimensionless
+    # 「48×74cm 一对装」开头与「一双装 260mm」末尾的尺寸只说明大小。
+    if (
+        (leading := _LEADING_DIMENSION.match(normalized)) is not None
+        and normalized[leading.end():].strip()
+    ):
+        normalized = normalized[leading.end():].strip()
+    if (
+        (size := _SUFFIX_SIZE.search(normalized)) is not None
+        and normalized[: size.start()].strip()
+    ):
+        normalized = normalized[: size.start()].strip()
     # 「净重10kg（毛重11kg）」「500g×2袋（毛重1.1kg）」括号里的快递毛重不是标称量。
     normalized = re.sub(
         rf"\s*[(（]\s*毛重\s*[:：]?\s*{_NUMBER}\s*{_UNIT}\s*[)）]\s*$", "", normalized
@@ -993,6 +1032,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if base_unit is not None and _same_pack_unit(base_unit, gift["unit"]):
             # 赠品与成交件用同一量词时只是额外赠送，不改变一份规格的件数。
             normalized = base
+    if (
+        (electric := _ELECTRIC_TAIL.search(normalized)) is not None
+        and normalized[: electric.start()].strip()
+    ):
+        # 「5米/卷 12V」「5号 4粒装 1.5V」末尾的电压、功率只是电气参数。
+        normalized = normalized[: electric.start()].strip()
     # 「12瓶/箱 单瓶500ml」里的「单瓶」只是逐瓶说明，数量仍按后面的标注读取。
     normalized = re.sub(
         rf"(?<=\s)单(?:{'|'.join(sorted(_COUNT_UNITS, key=len, reverse=True))})(?={_NUMBER})",
@@ -1269,7 +1314,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     if normalized.endswith("装") and not normalized.endswith(("整箱装", "箱装")):
         # 「10片装」「3件装」「500张*3包装」这类以「装」结尾的规格按去掉该字后的数量读取。
         inner = _parse_label(normalized[: -1])
-        if inner is not None and _physical_unit(inner.unit):
+        if inner is not None and (
+            _physical_unit(inner.unit) or _bare_unit(inner.unit) in _CONTENT_UNITS
+        ):
             return inner
     if (container := _CONTAINER_PACKAGING.fullmatch(normalized)) is not None:
         # 「900g 罐装」「750ml 瓶装」里的容器说明是一份规格的一件容器，
@@ -2380,6 +2427,7 @@ def _package_amount(
         )
         and not any(_mentions_unit(label, target_unit) for label in labels)
         and not _has_count_of(sku, target_unit)
+        and not any(_bare_unit(label.unit) in _PAIR_UNITS for label in labels)
     ):
         # 按件数采购时，一份规格就是一件，页面标注的净含量或约数不影响件数。
         return Fraction(1), None
@@ -2471,6 +2519,9 @@ def _package_amount(
     target, target_scale = _unit(request.unit)
     if source == target:
         converted = amount * source_scale / target_scale
+    elif label is not None and source in _PAIR_UNITS and target == "只":
+        # 「5双装」「2对/盒」按单只采购时，一双/一对是两只/两个。
+        converted = amount * _PAIR_UNITS[source]
     elif label is not None and (exact := _exact_layer_count(label, request.unit)) is not None:
         # 多层包装按中间一层采购时取该层件数；「包」「袋」同时出现时以同名一层为准。
         converted = exact
