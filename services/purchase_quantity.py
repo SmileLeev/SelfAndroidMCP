@@ -235,6 +235,12 @@ _JIN_LIANG = re.compile(
     rf"^(?P<jin>{_NUMBER}|[一二两三四五六七八九十]+)\s*斤\s*"
     rf"(?P<liang>{_NUMBER}|[一二三四五六七八九十两]+)\s*两\s*(?:装)?$"
 )
+# 「一斤二两 2袋」把斤两写法与件数写在同一格。
+_JIN_LIANG_COUNT = re.compile(
+    rf"^(?P<jin>{_NUMBER}|[一二两三四五六七八九十]+)\s*斤\s*"
+    rf"(?P<liang>{_NUMBER}|[一二三四五六七八九十两]+)\s*两\s*"
+    rf"(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
+)
 _LABEL_KEYS = ("数量", "包装量", "净含量")
 _EXTRA_AMOUNT_KEYS = (
     "规格", "商品规格", "长度", "尺寸", "线长", "重量", "净重", "容量", "包装", "装箱",
@@ -1677,6 +1683,22 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         liang = _small_count(jin_liang["liang"])
         if jin is not None and liang is not None and jin >= 1 and 1 <= liang < 10:
             return _ParsedLabel(text, Fraction(jin * 10 + liang, 10), "斤")
+    if (jin_count := _JIN_LIANG_COUNT.fullmatch(normalized)) is not None:
+        # 「一斤二两 2袋」按每袋一斤二两乘袋数换算。
+        count = _positive_integer(jin_count["count"], minimum=1)
+        jin = _small_count(jin_count["jin"])
+        liang = _small_count(jin_count["liang"])
+        if (
+            count is not None
+            and jin is not None
+            and liang is not None
+            and jin >= 1
+            and 1 <= liang < 10
+            and (_is_multiplier(jin_count["unit"]) or _physical_unit(jin_count["unit"]))
+        ):
+            return _ParsedLabel(
+                text, Fraction(jin * 10 + liang, 10), "斤", count, jin_count["unit"],
+            )
     if (digitized := _digitize_chinese(normalized)) is not None:
         inner = _parse_label(digitized)
         if inner is not None and _physical_unit(inner.unit):
