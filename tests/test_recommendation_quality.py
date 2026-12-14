@@ -2557,9 +2557,10 @@ def test_purchase_parser_reads_the_selected_sku_stock_count() -> None:
         ("500g×2袋 12盒/箱", "g", "12000"),
         ("500g×2袋 12盒/箱", "袋", "24"),
         ("500g×2袋 12盒/箱", "箱", "1"),
-        ("500g×2袋 12盒/箱", "盒", None),
+        ("500g×2袋 12盒/箱", "盒", "12"),
         ("500g×2袋×6提/箱", "g", "6000"),
         ("500g×2袋×6提/箱", "袋", "12"),
+        ("500g×2袋×6提/箱", "提", "6"),
         ("500g×2袋×6提/箱", "箱", "1"),
         ("500g×2袋（6提/箱）", "g", "6000"),
         ("500g×2袋（6提/箱）", "箱", "1"),
@@ -3127,6 +3128,38 @@ def test_purchase_middle_pack_unit_becomes_a_one_shot_orderable_offer() -> None:
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (1, 12, "盒")
     assert choice.total == 120
+
+
+def test_purchase_folded_bag_layer_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=30, unit="包", region="测试地区")
+    product = Product(
+        platform="taobao", title="湿巾 10片 便携装", product_id="660",
+        product_url="https://item.taobao.com/item.htm?id=660",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="湿巾 10片 便携装 整箱", product_id="660",
+        product_url="https://item.taobao.com/item.htm?id=660", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="folded-bag", attributes={"包装量": "10片×3包×20袋/箱"},
+        selected=True, available=True, price=18, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 60, "包")
+    assert (choice.unit_price, choice.total) == (0.3, 18)
 
 
 def test_purchase_bag_wording_reads_as_the_same_package() -> None:
@@ -5455,6 +5488,7 @@ def test_purchase_three_level_pack_labels_are_read(
         ("2.5kg/袋*4袋*5箱", "箱", "5"),
         # 包、袋是相邻两层时把内层件数折进单件量，箱内袋数仍按页面标注。
         ("10片×3包×20袋/箱", "片", "600"),
+        ("10片×3包×20袋/箱", "包", "60"),
         ("10片×3包×20袋/箱", "袋", "20"),
         ("10片×3包×20袋/箱", "箱", "1"),
         # 抽纸的层数只是纸张说明，不参与件数换算。

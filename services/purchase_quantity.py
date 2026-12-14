@@ -558,12 +558,22 @@ def _parse_chain_box(text: str, match: re.Match[str]) -> _ParsedLabel | None:
             return _ParsedLabel(
                 text, Fraction(amount) * inner_count, unit, middle_count,
                 middle_unit, box_unit, 1,
+                (
+                    (inner_unit, middle_count * inner_count),
+                    (middle_unit, middle_count),
+                    (box_unit, 1),
+                ),
             )
         return None
     # 中间一层折进内层件数，整箱仍按页面标注的箱读取。
     return _ParsedLabel(
         text, Fraction(amount), unit, inner_count * middle_count, inner_unit,
         box_unit, 1,
+        (
+            (inner_unit, inner_count * middle_count),
+            (middle_unit, middle_count),
+            (box_unit, 1),
+        ),
     )
 
 
@@ -1217,14 +1227,20 @@ def _attach_pack_count(
                 return base
             if base.outer_count == 1:
                 # 「12瓶/箱」已标注箱内件数，再标「2箱」时说明一份规格含两箱。
-                layers = _layer_totals(base)
+                if extra.outer_count > 1:
+                    # 「6盒/箱×2」读不出箱数与盒数的对应关系，保持待确认。
+                    return None
+                layers = [
+                    (unit, count * int(extra.amount))
+                    for unit, count in _layer_totals(base)
+                ]
                 if extra.pack_unit is not None:
                     # 「12瓶/盒」与「6盒/箱」拆成两个字段时，箱数写在最外层。
-                    layers = (*layers, (extra.pack_unit, extra.outer_count))
+                    layers.append((extra.pack_unit, extra.outer_count))
                 return _ParsedLabel(
                     f"{base.text}×{extra.text}", base.amount, base.unit,
                     base.count, base.pack_unit, base.outer_unit,
-                    base.outer_count * int(extra.amount), layers,
+                    base.outer_count * int(extra.amount), tuple(layers),
                 )
         return None
     if base.pack_unit is None:
@@ -1444,6 +1460,15 @@ def _unreadable_labels(sku: SKU) -> list[str]:
     return sorted(labels)
 
 
+def _exact_layer_count(label: _ParsedLabel, request_unit: str) -> Fraction | None:
+    """量词与请求完全同形的一层优先，避免「包」「袋」同义合并时把内层件数读成外层。"""
+    target = _bare_unit(request_unit)
+    for unit, count in label.layers:
+        if _bare_unit(unit) == target:
+            return Fraction(count)
+    return None
+
+
 def _layer_count(label: _ParsedLabel, request_unit: str) -> Fraction | None:
     """按多层包装的中间一层采购时，直接取该层在一份规格中的件数。"""
     for unit, count in label.layers:
@@ -1534,6 +1559,9 @@ def _package_amount(
     target, target_scale = _unit(request.unit)
     if source == target:
         converted = amount * source_scale / target_scale
+    elif label is not None and (exact := _exact_layer_count(label, request.unit)) is not None:
+        # 多层包装按中间一层采购时取该层件数；「包」「袋」同时出现时以同名一层为准。
+        converted = exact
     elif label is not None and label.pack_unit is not None and _same_pack_unit(
         label.pack_unit, request.unit
     ):
