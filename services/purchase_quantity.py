@@ -171,6 +171,11 @@ _COMBO_WRITTEN_TOTAL = re.compile(
     rf"(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})\s+"
     rf"(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})$"
 )
+# 「500g×2袋 500g/袋」「500g×2袋 0.5kg/袋」末尾复核每件含量。
+_REPEATED_PER_UNIT = re.compile(
+    rf"^(?P<base>.+?)\s+(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})"
+    rf"\s*[/／]\s*(?P<cunit>{_UNIT})$"
+)
 # 「500g+500g」「1kg+500g」这类把两份数量相加写在同一个字段里。
 _PLUS_AMOUNTS = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[+＋]\s*({_NUMBER})\s*({_UNIT})\s*"
@@ -1600,6 +1605,23 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if Fraction(repeated["inner"]) == Fraction(repeated["again"]):
             # 「500ml×12瓶 1箱 12瓶」末尾重复的箱内件数与已标件数一致，只是复核。
             normalized = repeated["base"].strip()
+    if (repeated_per := _REPEATED_PER_UNIT.fullmatch(normalized)) is not None:
+        base = _parse_label(repeated_per["base"].strip())
+        if (
+            base is not None
+            and base.pack_unit is not None
+            and re.search(r"[×xX*＊]", repeated_per["base"])
+        ):
+            base_kind, base_scale = _unit(base.unit)
+            per_kind, per_scale = _unit(repeated_per["punit"])
+            if (
+                base_kind == per_kind
+                and base.amount * base_scale
+                == Fraction(repeated_per["per"]) * per_scale
+                and _same_pack_unit(base.pack_unit, repeated_per["cunit"])
+            ):
+                # 末尾只是用同一计量复核每件含量，组合件数仍按前面的标注读取。
+                return _ParsedLabel(text, *base[1:])
     if (total_lead := _TOTAL_LEAD_AMOUNT.fullmatch(normalized)) is not None:
         if (lead_label := _total_lead_label(text, total_lead)) is not None:
             return lead_label
@@ -2257,8 +2279,15 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 )
             # 「2包500张」：两个量词都按包装计数时以开头的件数为准。
             return _ParsedLabel(text, Fraction(match[3]), second_unit, first_count, first_unit)
-        if second_unit in _MULTIPLIER_UNITS and _physical_unit(first_unit) and second_count:
-            # 「500g 2袋」：数量在前、外层件数在后。
+        if (
+            second_unit in _MULTIPLIER_UNITS
+            or (
+                _unit(first_unit)[0] == "length"
+                and second_unit in _CONTENT_UNITS
+            )
+        ) and _physical_unit(first_unit) and second_count:
+            # 「500g 2袋」「2.4m 3张」：单件计量在前、件数在后。
+            # 重量加片数可能是总重，只有长度能明确按每件长度连乘。
             return _ParsedLabel(text, Fraction(match[1]), first_unit, second_count, second_unit)
     if match := _TWO_AMOUNTS.fullmatch(normalized):
         if _physical_unit(match[2]) and _physical_unit(match[4]):
@@ -3481,6 +3510,30 @@ def _discount_promotion_note(sku: SKU) -> str | None:
     return None
 
 
+def _ambiguous_total_piece_note(sku: SKU, request_unit: str) -> str | None:
+    """总重与片数并列时，不能猜成每片含量或一份一片。"""
+    target = _bare_unit(request_unit)
+    if target not in _CONTENT_UNITS:
+        return None
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw).strip()
+        match = _TWO_AMOUNTS.fullmatch(text)
+        if match is None or _parse_label(text) is not None:
+            continue
+        if (
+            _unit(match[2])[0] in {"mass", "volume"}
+            and _bare_unit(match[4]) == target
+            and _positive_integer(match[3], minimum=1) is not None
+        ):
+            return (
+                f"规格面板同时写了「{match[1]}{match[2]}」与「{match[3]}{match[4]}」，"
+                f"读不出是每{target}含量还是合计计量，需在规格面板确认单件数量"
+            )
+    return None
+
+
 def _has_count_of(sku: SKU, target: str) -> bool:
     """页面对该量词写了具体件数（如「4粒/板」）时，读不出结构不能按一份一件猜测。"""
     for raw in sku.attributes.values():
@@ -3688,6 +3741,8 @@ def _package_amount(
         return None, layer_conflict
     elif (total_conflict := _conflicting_total_note(sku)):
         return None, total_conflict
+    elif (ambiguous_pieces := _ambiguous_total_piece_note(sku, request.unit)):
+        return None, ambiguous_pieces
     elif unreadable := _unreadable_labels(sku):
         return None, (
             f"规格面板包装量「{unreadable[0]}」读不出单件数量，需在规格面板确认"

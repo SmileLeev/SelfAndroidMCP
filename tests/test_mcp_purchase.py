@@ -1079,6 +1079,9 @@ def test_stdio_purchase_returns_one_shot_offer_for_whole_packages_without_a_unit
         # 汉语外层件数同样参与一次下单的包数换算。
         ({"规格": "500g×2袋 两提"}, "袋", 4, 30, 1, 4),
         ({"规格": "500g 两袋"}, "g", 1500, 30, 2, 2000),
+        # 每张长度与重复标注的每袋含量同样一次给出包数、数量和总价。
+        ({"规格": "2.4m 3张"}, "米", 29, 30, 5, 36),
+        ({"规格": "500g×2袋 500g/袋"}, "g", 1500, 30, 2, 2000),
     ],
 )
 def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(

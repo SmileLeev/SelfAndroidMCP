@@ -7059,6 +7059,65 @@ def test_purchase_count_written_in_chinese_or_before_the_content_is_read(
     assert amount == Fraction(expected)
 
 
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        # 长度商品的「每张长度×张数」不能把标出的张数当成一份一张。
+        ({"规格": "2.4m 3张"}, "张", "3"),
+        ({"规格": "2.4m 3张"}, "米", "7.2"),
+        ({"规格": "1.2米 2片"}, "片", "2"),
+        ({"规格": "1.2米 2片"}, "米", "2.4"),
+        # 末尾重复每件含量只是复核，一致时仍按组合件数换算。
+        ({"规格": "500g×2袋 500g/袋"}, "g", "1000"),
+        ({"规格": "500g×2袋 500g/袋"}, "袋", "2"),
+        ({"规格": "500g×2袋 0.5kg/袋"}, "g", "1000"),
+        ({"规格": "500g×2袋 500g/包"}, "g", "1000"),
+        ({"规格": "500ml×6瓶 500ml/瓶"}, "毫升", "3000"),
+        ({"规格": "500ml×6瓶 500ml/瓶"}, "瓶", "6"),
+        ({"规格": "100抽×6包 100抽/包"}, "抽", "600"),
+        ({"规格": "100抽×6包 100抽/包"}, "包", "6"),
+        # 总量、件数与每件含量的标准三层写法不能被重复标注规则截断。
+        ({"规格": "10kg 2袋 5kg/袋"}, "g", "10000"),
+        ({"规格": "10kg 2袋 5kg/袋"}, "袋", "2"),
+    ],
+)
+def test_purchase_piece_length_and_repeated_per_unit_amount_are_read(
+    label: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="repeated-per-unit", attributes=label)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "500g×2袋 600g/袋",
+        "500g×2袋 500g/瓶",
+        "500g 2袋 600g/袋",
+        # 与既有总量冲突规则一致：没有乘号时首段仍可能是总量。
+        "500g 2袋 500g/袋",
+        # 500g 可能是三片合计净重，不能擅自按每片 500g 或一份一片计算。
+        "500g 3片",
+    ],
+)
+def test_purchase_conflicting_per_unit_or_ambiguous_piece_count_stays_pending(
+    label: str,
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="conflicting-per-unit", attributes={"规格": label})
+    unit = "片" if label == "500g 3片" else "g"
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=unit), None)
+    assert amount is None
+
+
 @pytest.mark.parametrize("label", ["2件75折", "买2件8折", "3件8.5折", "三件八折"])
 def test_purchase_discount_promotion_explains_the_pending_reason(label: str) -> None:
     from models.sku import SKU
