@@ -2873,7 +2873,7 @@ def test_purchase_combo_package_conflicts_with_detail_quantity_as_pending() -> N
     from models.sku import SKU
     from services.recommendation import classify_purchase, collect_purchase_evidence
 
-    request = PurchaseRequirements(quantity=2, unit="件", region="测试地区")
+    request = PurchaseRequirements(quantity=2, unit="张", region="测试地区")
     product = Product(platform="taobao", title="测试商品", product_id="1")
     detail = ProductDetail(
         platform="taobao", title="测试商品", product_id="1", shipping=0,
@@ -2892,6 +2892,39 @@ def test_purchase_combo_package_conflicts_with_detail_quantity_as_pending() -> N
     assert "500张×3包" in pending.checks["quantity"]
     assert "不一致" in pending.checks["quantity"]
     assert "按整份规格购买" in pending.checks["quantity"]
+
+
+def test_purchase_by_item_ignores_a_package_content_conflict() -> None:
+    """按件数采购时一份规格就是一件，净含量冲突不影响包数与应付金额。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=2, unit="件", region="测试地区")
+    product = Product(
+        platform="taobao", title="测试商品", product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="测试商品", product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1", shipping=0,
+        specifications={"delivery_region": "测试地区", "quantity_unit": "张"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="combo", attributes={"包装量": "500张×3包"}, quantity=1000,
+        selected=True, available=True, price=30, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 2, "件")
+    assert (choice.unit_price, choice.total) == (30, 60)
 
 
 def test_purchase_price_reports_total_quantity_and_unit_cost_after_rounding_packs() -> None:
@@ -4037,6 +4070,27 @@ def test_purchase_item_units_count_one_spec_as_one_item(target_unit: str) -> Non
 
     sku = SKU(sku_id="pack", attributes={"包装量": "500g"})
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(1)
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {"数量": "约500张"},
+        {"规格": "500-600张"},
+        {"包装量": "500g", "包装": "3包"},
+    ],
+)
+def test_purchase_item_units_do_not_depend_on_the_package_label(
+    attributes: dict[str, str],
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="pack", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit="件"), None)
     assert amount == Fraction(1)
 
 

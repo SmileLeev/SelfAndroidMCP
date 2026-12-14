@@ -320,6 +320,18 @@ def _package_amount(
         return Fraction(1), None
 
     labels = _labels(sku)
+    target_unit, _ = _unit(request.unit)
+    if (
+        target_unit in _ITEM_UNITS
+        and not (
+            sku.quantity is not None
+            and detail_unit is not None
+            and _unit(detail_unit)[0] == target_unit
+        )
+        and not any(_unit(label.unit)[0] == target_unit for label in labels)
+    ):
+        # 按件数采购时，一份规格就是一件，页面标注的净含量或约数不影响件数。
+        return Fraction(1), None
     if len(labels) > 1:
         return None, (
             "规格面板同时标注了不同的包装量，需在规格面板确认单件数量；"
