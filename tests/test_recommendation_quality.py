@@ -2751,6 +2751,16 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         ({"规格": "1×24瓶 500ml"}, "毫升", "12000"),
         # 只有件数没有容器量词时保持待确认，不按一份一件猜测。
         ({"规格": "500ml 1×24"}, "瓶", None),
+        # 箱内层数写在前面、单件容量以斜杠收整箱时，按每层件数与整箱连乘。
+        ({"规格": "12盒×2袋×500g/箱"}, "盒", "12"),
+        ({"规格": "12盒×2袋×500g/箱"}, "袋", "24"),
+        ({"规格": "12盒×2袋×500g/箱"}, "箱", "1"),
+        ({"规格": "12盒×2袋×500g/箱"}, "g", "12000"),
+        ({"规格": "2袋×12盒×500g/箱"}, "袋", "24"),
+        ({"规格": "12盒×2袋 500g/箱"}, "盒", "12"),
+        # 箱内两层量词同义或读不出容器大小时保持待确认。
+        ({"规格": "12包×2袋×500g/箱"}, "包", None),
+        ({"规格": "12盒×2盒×500g/箱"}, "盒", None),
         # 括号里写整箱与箱内件数时，按整箱数乘箱内件数读取。
         ({"规格": "500ml×24瓶（整箱装2箱）"}, "瓶", "48"),
         ({"规格": "500ml×24瓶（整箱装2箱）"}, "箱", "2"),
@@ -3114,6 +3124,39 @@ def test_purchase_multilayer_carton_panel_becomes_a_one_shot_orderable_offer() -
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (1, 24, "袋")
     assert choice.total == 120
+
+
+def test_purchase_leading_layer_counts_become_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=12, unit="袋", region="测试地区")
+    product = Product(
+        platform="taobao", title="抽纸 500g", product_id="662",
+        product_url="https://item.taobao.com/item.htm?id=662",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="抽纸 500g 整箱装", product_id="662",
+        product_url="https://item.taobao.com/item.htm?id=662", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="leading-layer", attributes={"包装量": "12盒×2袋×500g/箱"},
+        selected=True, available=True, price=60, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    # 一箱 12 盒、每盒 2 袋，12 袋正好半箱。
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 24, "袋")
+    assert choice.total == 60
 
 
 def test_purchase_middle_pack_unit_becomes_a_one_shot_orderable_offer() -> None:

@@ -613,6 +613,45 @@ def _parse_chain_box(text: str, match: re.Match[str]) -> _ParsedLabel | None:
     )
 
 
+def _parse_layer_box_tail(text: str, match: re.Match[str]) -> _ParsedLabel | None:
+    """解析「12盒×2袋×500g/箱」：箱内两层件数写在单件容量前，按容器大小分层。"""
+    first_text, first_unit, second_text, second_unit, amount, unit, box_unit = match.groups()
+    if not _is_multiplier(first_unit) or not _is_multiplier(second_unit):
+        return None
+    if _is_multiplier(unit) or not _physical_unit(unit):
+        return None
+    if box_unit not in _CARTON_UNITS:
+        return None
+    if (
+        _same_pack_unit(first_unit, second_unit)
+        or _same_pack_unit(first_unit, box_unit)
+        or _same_pack_unit(second_unit, box_unit)
+    ):
+        return None
+    first_rank = _CONTAINER_RANK.get(_bare_unit(first_unit))
+    second_rank = _CONTAINER_RANK.get(_bare_unit(second_unit))
+    box_rank = _CONTAINER_RANK.get(_bare_unit(box_unit))
+    if first_rank is None or second_rank is None or box_rank is None:
+        return None
+    if first_rank == second_rank or max(first_rank, second_rank) >= box_rank:
+        # 两层写成同一量词，或箱内层数不小于整箱时读不出上下层，保持待确认。
+        return None
+    outer = (first_text, first_unit) if first_rank > second_rank else (second_text, second_unit)
+    inner = (second_text, second_unit) if first_rank > second_rank else (first_text, first_unit)
+    outer_count = _positive_integer(outer[0], minimum=1)
+    inner_count = _positive_integer(inner[0], minimum=1)
+    if outer_count is None or inner_count is None:
+        return None
+    return _ParsedLabel(
+        text, Fraction(amount), unit, inner_count, inner[1], outer[1], outer_count,
+        (
+            (inner[1], inner_count * outer_count),
+            (outer[1], outer_count),
+            (box_unit, 1),
+        ),
+    )
+
+
 def _parse_count_then_box(text: str, match: re.Match[str]) -> _ParsedLabel | None:
     """解析「12瓶500ml/箱」「500ml/12瓶/箱」：箱内件数与单件容量写在整箱单位之前。"""
     first, first_unit, second, second_unit, box_unit = match.groups()
@@ -934,6 +973,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         # 「500g×2袋 12盒/箱」把内层件数、外层件数与整箱写在一行。
         if boxed := _parse_chain_box(text, match):
             return boxed
+        # 「12盒×2袋×500g/箱」把箱内两层件数写在容量前面。
+        if layered := _parse_layer_box_tail(text, match):
+            return layered
     if match := _COUNT_CHAIN_LABEL.fullmatch(normalized):
         # 「1件12瓶500ml」「1箱12瓶500ml」把外层件数写在最前面。
         if counted := _parse_count_chain(text, match):
