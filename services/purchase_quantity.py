@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from fractions import Fraction
+from itertools import permutations
 from typing import NamedTuple
 
 from models.recommendation import PurchaseRequirements
@@ -1808,17 +1809,32 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 # 三层明确写到盒时，一份规格就是这一盒；普通斜杠链仍保留原有限制。
                 normalized += f"×1{each_chain['unit3']}"
         else:
-            if _unit(each_chain["measure"])[0] in {"mass", "volume", "length", "area"}:
-                # 「每袋20g 每瓶10ml」两层量词对不上，读不出每层件数。
-                return None
             segments = re.split(
                 r"(?:\s*[，,;；]\s*|\s+)(?=每\s*)", normalized.strip()
             )
-            reversed_label = _parse_label(" ".join(reversed(segments)))
-            if reversed_label is None:
-                return None
-            # 「每箱4盒 每盒5板 每板12片 每片0.25g」只是完整链的倒序。
-            return _ParsedLabel(text, *reversed_label[1:])
+            for ordered in permutations(segments):
+                candidate = " ".join(ordered)
+                ordered_chain = _EACH_CHAIN.fullmatch(candidate)
+                if ordered_chain is None:
+                    continue
+                ordered_layers = (
+                    _same_pack_unit(ordered_chain["inner"], ordered_chain["unit1"])
+                    and (
+                        ordered_chain["unit3"] is None
+                        or _same_pack_unit(ordered_chain["inner2"], ordered_chain["unit2"])
+                    )
+                    and (
+                        ordered_chain["unit4"] is None
+                        or _same_pack_unit(ordered_chain["inner3"], ordered_chain["unit3"])
+                    )
+                )
+                if not ordered_layers:
+                    continue
+                ordered_label = _parse_label(candidate)
+                if ordered_label is not None:
+                    # 字段顺序不影响明确层级；只在有限排列中选择可衔接的正序链。
+                    return _ParsedLabel(text, *ordered_label[1:])
+            return None
     if (total_combo := _TOTAL_THEN_COMBO.fullmatch(normalized)) is not None:
         total_label = _parse_label(
             f"{total_combo['total']}{total_combo['tunit']}"

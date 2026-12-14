@@ -2921,6 +2921,11 @@ def test_purchase_size_converts_only_compatible_units(
         ({"规格": "每片0.25g，每板12片，每盒5板"}, "片", "60"),
         ({"规格": "每片0.25g，每板12片，每盒5板"}, "板", "5"),
         ({"规格": "每片0.25g，每板12片，每盒5板"}, "盒", "1"),
+        ({"规格": "每板12片 每片0.25g 每盒5板"}, "板", "5"),
+        ({"规格": "每盒5板 每片0.25g 每板12片"}, "片", "60"),
+        ({"规格": "每板12片 每盒5板 每片0.25g"}, "克", "15"),
+        ({"规格": "每片0.25g 每盒5板 每板12片"}, "盒", "1"),
+        ({"规格": "每板12片 每箱4盒 每片0.25g 每盒5板"}, "板", "20"),
         ({"规格": "每片0.25g 每板12片 每盒5板 共2盒"}, "克", "30"),
         ({"规格": "每片0.25g 每板12片 每盒5板 共2盒"}, "片", "120"),
         ({"规格": "每片0.25g 每板12片 每盒5板 共2盒"}, "板", "10"),
@@ -3204,6 +3209,40 @@ def test_purchase_size_combines_pack_multiplier_attributes(
     sku = SKU(sku_id="pack", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == (Fraction(expected) if expected is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("segments", "expected"),
+    [
+        (
+            ("每片0.25g", "每板12片", "每盒5板"),
+            {"克": "15", "片": "60", "板": "5", "盒": "1", "箱": None},
+        ),
+        (
+            ("每片0.25g", "每板12片", "每盒5板", "每箱4盒"),
+            {"克": "60", "片": "240", "板": "20", "盒": "4", "箱": "1"},
+        ),
+    ],
+)
+def test_purchase_explicit_layer_segment_order_does_not_change_quantity(
+    segments: tuple[str, ...], expected: dict[str, str | None]
+) -> None:
+    from fractions import Fraction
+    from itertools import permutations
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    for ordered in permutations(segments):
+        label = " ".join(ordered)
+        sku = SKU(sku_id="permuted-layers", attributes={"规格": label})
+        for unit, value in expected.items():
+            amount = package_in_request_units(
+                sku, PurchaseRequirements(unit=unit), None
+            )
+            assert amount == (Fraction(value) if value is not None else None), (
+                label, unit
+            )
 
 
 @pytest.mark.parametrize(
