@@ -210,7 +210,7 @@ _COUNT_UNITS = {
     "件", "个", "台", "套", "只", "张", "块", "条", "根", "支", "颗", "枚",
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷", "箱", "提", "桶", "捆",
     "组", "筒", "板", "排", "听", "坛", "抽", "中包", "双", "对", "粒", "杯",
-    "顶",
+    "顶", "把", "副", "棵", "株", "束", "串", "床", "辆", "部", "架", "扇",
 }
 
 # 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
@@ -962,6 +962,8 @@ _PREFIX_STAGE = re.compile(rf"(?<!\d){_NUMBER}\s*段")
 _PREFIX_GRADE = re.compile(rf"(?<!\d){_NUMBER}\s*级")
 # 「2人 1顶 帐篷」里的人数是容量说明，不是件数。
 _PREFIX_CAPACITY = re.compile(rf"(?<!\d){_NUMBER}\s*人")
+# 「2.5平方 100米 电线」里的截面积只是型号，长度按后面的标注读取。
+_PREFIX_AREA = re.compile(rf"(?<!\d){_NUMBER}\s*平方(?:毫米|厘米|米)?")
 # 「304不锈钢 M6×30 50个/盒」里的材质牌号不是件数。
 _PREFIX_MATERIAL = re.compile(
     rf"(?<!\d){_NUMBER}\s*(?:不锈钢|碳钢|黄铜|锰钢|合金钢|钛钢)"
@@ -1003,6 +1005,7 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         remainder = _PREFIX_STAGE.sub("", remainder)
         remainder = _PREFIX_GRADE.sub("", remainder)
         remainder = _PREFIX_CAPACITY.sub("", remainder)
+        remainder = _PREFIX_AREA.sub("", remainder)
         remainder = _PREFIX_MATERIAL.sub("", remainder)
         # 「120目」「4寸」「16K 40页」「12色」只是规格参数，件数仍按后面的标注读取。
         remainder = _PREFIX_MESH.sub("", remainder)
@@ -1679,8 +1682,13 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         return folded
     if (stripped := _TRAILING_NOTE.sub("", normalized)) != normalized:
         inner = _parse_label(stripped)
-        if inner is not None and _physical_unit(inner.unit):
-            # 「500g×2袋 真空装」末尾的包装说明不带数量，去掉后照常换算。
+        if inner is not None and (
+            _physical_unit(inner.unit)
+            or inner.pack_unit is not None
+            or inner.count > 1
+        ):
+            # 「500g×2袋 真空装」末尾的包装说明不带数量，去掉后照常换算；
+            # 「16GB×2条 内存」的容量型号不是已知单位，但条数已写明。
             return _ParsedLabel(text, *inner[1:])
     if (model := _TRAILING_MODEL.search(normalized)) is not None:
         inner = _parse_label(normalized[: model.start()])
