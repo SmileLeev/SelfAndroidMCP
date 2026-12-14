@@ -181,7 +181,13 @@ _PLATFORM_TITLES = {
 def _informative_title(title: str) -> bool:
     """页签、按钮和平台名不能当作商品标题，否则会覆盖已读到的列表标题。"""
     text = _canonical_attribute(title)
-    return len(text) >= 4 and text not in _GENERIC_TITLES and text not in _PLATFORM_TITLES
+    return len(text) >= 4 and not _page_label_title(title)
+
+
+def _page_label_title(title: str) -> bool:
+    """页签、按钮和平台名不是商品名，不能作为下单建议的标题。"""
+    text = _canonical_attribute(title)
+    return text in _GENERIC_TITLES or text in _PLATFORM_TITLES
 
 
 _LOW_STOCK = re.compile(r"(?:最后|仅剩|只剩|库存仅剩?)\s*(\d{1,6})\s*件")
@@ -920,7 +926,7 @@ def classify_purchase(
     def order_details(product: Product) -> dict:
         breakdown = product.purchase_price
         return {
-            "title": product.title,
+            "title": None if _page_label_title(product.title) else product.title,
             "shop_name": product.shop_name,
             "condition": product.specifications.get("verified_condition"),
             "delivery_region": product.specifications.get("verified_delivery_region"),

@@ -2487,6 +2487,40 @@ def test_a_graphics_card_counted_in_cards_is_verified_in_one_run() -> None:
     assert (choice.unit_price, choice.total) == (2100, 4200)
 
 
+def test_a_page_label_title_is_not_presented_as_the_ordering_name() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    def probe(title: str) -> str | None:
+        request = PurchaseRequirements(region="测试地区")
+        detail = ProductDetail(
+            platform="taobao", title=title, product_id="1", shipping=0,
+            product_url="https://item.taobao.com/item.htm?id=1",
+            specifications={"delivery_region": "测试地区"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        sku = SKU(
+            sku_id="only", attributes={"颜色": "黑色"}, selected=True,
+            available=True, price=10, price_verified=True,
+        )
+        product = Product(
+            platform="taobao", title=title, product_id="1",
+            product_url="https://item.taobao.com/item.htm?id=1",
+        )
+        collect_purchase_evidence(product, detail, [sku], request)
+        verified, result = classify_purchase([product], request, [])
+        assert verified
+        (choice,) = result.choices
+        return choice.title
+
+    assert probe("商品详情") is None
+    assert probe("茅台") == "茅台"
+
+
 @pytest.mark.parametrize(
     ("package_label", "unit", "needle"),
     [
