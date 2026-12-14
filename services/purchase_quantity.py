@@ -754,6 +754,10 @@ def _parse_bare_tail_count(text: str, normalized: str) -> _ParsedLabel | None:
 
 
 _PREFIX_PERCENT = re.compile(rf"{_NUMBER}\s*%")
+# 前缀里的尺寸（「日用240mm」「夜用420mm」）只是型号说明，不影响后面的包装量。
+_PREFIX_LENGTH = re.compile(
+    rf"{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|m)(?![a-zA-Z])"
+)
 _PREFIX_AMOUNT_START = re.compile(rf"{_NUMBER}\s*{_UNIT}")
 
 
@@ -763,12 +767,13 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         if match.start() == 0:
             continue
         prefix = normalized[: match.start()].strip()
+        remainder = _PREFIX_LENGTH.sub("", _PREFIX_PERCENT.sub("", prefix))
         if (
             not prefix
-            or re.search(r"\d", _PREFIX_PERCENT.sub("", prefix))
+            or re.search(r"\d", remainder)
             or any(word in prefix for word in _APPROX_WORDS)
         ):
-            # 前缀里除浓度百分比外还夹着数字，或带「约」「每包」这类约数说明时，
+            # 前缀里除浓度百分比与尺寸外还夹着数字，或带「约」「每包」这类约数说明时，
             # 前后数量关系读不出，保持待确认。
             continue
         inner = _parse_label(normalized[match.start():].strip())
@@ -1471,19 +1476,53 @@ def _base_rank(label: _ParsedLabel) -> tuple[int, int, int, Fraction]:
     )
 
 
+def _drop_shadowed_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
+    """同一包装量用不同字段重复标注（如「净含量：750ml」与「规格：750ml/瓶」）时只留详细的一处。"""
+    detailed = {
+        _canonical_total(label)
+        for label in labels
+        if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
+    }
+    return [
+        label
+        for label in labels
+        if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
+        or _canonical_total(label) not in detailed
+    ]
+
+
+def _inner_label(labels: list[_ParsedLabel]) -> _ParsedLabel | None:
+    """选出一份规格最内层的单件量：优先物理计量，其次是能套住其他层的内容量。"""
+    candidates = sorted(labels, key=_base_rank)
+    physical = [label for label in candidates if _base_rank(label)[0] == 0]
+    if len(physical) > 1:
+        # 两个基准包装量本身冲突时不能借件数合并。
+        return None
+    if physical:
+        return physical[0]
+    for label in candidates:
+        if label.pack_unit is not None and any(
+            other is not label and _same_pack_unit(label.pack_unit, other.unit)
+            for other in candidates
+        ):
+            # 「100只/卷」与「10卷/提」这类相邻两层衔接时，内层标注作为基准。
+            return label
+    return candidates[0] if _base_rank(candidates[0])[0] == 1 else None
+
+
 def _merge_pack_count_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
     """规格面板把容量与件数拆成多个字段时，按「容量×内层件数×整箱数」合并。"""
     if len(labels) < 2 or len(labels) > 3:
         return labels
-    ordered = sorted(labels, key=_base_rank)
-    if _base_rank(ordered[0])[0] == 2:
+    base = _inner_label(labels)
+    if base is None:
         # 没有可换算的内容量时，多个包装件数字段读不出上下层关系。
         return labels
-    extras = ordered[1:]
+    extras = sorted((label for label in labels if label is not base), key=_base_rank)
     if sum(label.unit in _CARTON_UNITS for label in extras) > 1:
         # 两个字段都写的是箱子时读不出上下层关系，保持待确认。
         return labels
-    merged = ordered[0]
+    merged = base
     for extra in extras:
         attached = _attach_pack_count(merged, extra)
         if attached is None:
@@ -1562,7 +1601,7 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
     if len(parsed) == 1 and parsed[0].count == 1 and not _pack_count(parsed[0]):
         parsed = _combined_with_pack_count(sku, parsed[0])
     else:
-        parsed = _merge_pack_count_labels(parsed)
+        parsed = _merge_pack_count_labels(_drop_shadowed_labels(parsed))
     if whole_box:
         parsed = [_mark_whole_box(label) for label in parsed]
     unique: dict[
