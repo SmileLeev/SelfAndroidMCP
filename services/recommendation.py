@@ -632,7 +632,10 @@ _EMPTY_HINTS = {
     "identity": "候选均无法确认与列表是同一商品，可改用商品链接调用 verifyPrice 复核",
     "link": "候选均未能核实为可打开的商品链接，可改用商品链接调用 verifyPrice 复核",
     "sku": "候选所选规格均不符合条件，可调整 purchase.sku 或 purchase.sku_option_prefix 后重试",
-    "stock": "候选目标规格均无货，可放宽规格或更换关键词后重试",
+    "stock": (
+        "候选目标规格无货或库存不足，"
+        "可减少 purchase.quantity、放宽规格或更换关键词后重试"
+    ),
     "delivery": "候选在目标地区均不可配送，可更换收货地区或关键词后重试",
     "quantity": "候选均无法确认单件数量与单位，可补充 purchase.unit 或改用链接复核",
     "condition": "候选新旧状态均不符合条件，可放宽 purchase.condition 后重试",

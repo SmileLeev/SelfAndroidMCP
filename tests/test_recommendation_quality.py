@@ -2176,6 +2176,9 @@ def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> N
     assert "优惠资格" in result_next_action(
         "empty", [], [ExcludedItem(reason="purchase:promotion_eligibility")]
     )
+    assert "purchase.quantity" in result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:stock")]
+    )
 
 
 def test_affordable_conditional_price_names_the_promotion_to_confirm() -> None:
@@ -2948,3 +2951,54 @@ def test_low_stock_label_reports_the_remaining_packages() -> None:
     assert item.evidence_reasons == {
         "stock": "详情页提示「最后2件」，不足以覆盖一次购买所需 3 件",
     }
+
+
+def test_one_search_call_verifies_a_multi_package_offer() -> None:
+    from models.product import ProductDetail
+    from models.result import SearchParams
+    from models.sku import SKU
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    class PageLabelTitle(FakeAdapter):
+        """详情标题只有页签文案，规格面板与列表卡片仍可支撑下单。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [Product(
+                platform="taobao", title="A4打印纸 70g 500张", product_id="123",
+                source_ref="card-123", display_price=19.9,
+            )]
+
+        def get_purchase_detail(self) -> ProductDetail:
+            return ProductDetail(
+                platform="taobao", title="商品详情", product_id="123",
+                product_url="https://item.taobao.com/item.htm?id=123", shipping=0,
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+                    for key in ("delivery", "link")
+                },
+            )
+
+        def get_purchase_skus(self) -> list[SKU]:
+            return [SKU(
+                sku_id="500张", attributes={"规格": "A4", "数量": "500张"},
+                selected=True, available=True, price=10, price_verified=True,
+            )]
+
+    adapter = PageLabelTitle(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    result = service.search(SearchParams(
+        platforms=["taobao"], keyword="A4打印纸", limit=3,
+        purchase=PurchaseRequirements(
+            sku={"规格": "A4"}, quantity=501, unit="张",
+            required_title_terms=["500张"], region="测试地区",
+        ),
+    ))
+
+    assert result.purchase is not None
+    assert result.purchase.status == "verified"
+    (choice,) = result.purchase.choices
+    assert choice.title == "A4打印纸 70g 500张"
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 1000, "张")
+    assert (choice.unit_price, choice.shipping, choice.total) == (0.02, 0, 20)
