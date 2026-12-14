@@ -720,9 +720,18 @@ def _merge_pack_count_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
     for extra in extras:
         attached = _attach_pack_count(merged, extra)
         if attached is None:
+            if _repeats_pack_count(merged, extra):
+                continue
             return labels
         merged = attached
     return [merged]
+
+
+def _repeats_pack_count(base: _ParsedLabel, extra: _ParsedLabel) -> bool:
+    """「500g×2袋」与单独写的「2袋」是同一个包装件数时按已标注读取。"""
+    if base.pack_unit is None or not _same_pack_unit(base.pack_unit, extra.unit):
+        return False
+    return base.count * base.outer_count == int(extra.amount)
 
 
 def _canonical_total(label: _ParsedLabel) -> tuple[Fraction, str]:

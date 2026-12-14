@@ -2601,6 +2601,9 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         ({"净含量": "500ml", "数量": "600ml", "装箱": "2箱"}, "毫升", None),
         # 三层件数读不出外层关系，保持待确认。
         ({"数量": "500张", "包装": "3包", "装箱": "20箱", "规格": "5包"}, "张", None),
+        # 两个字段重复写同一包装件数时按已标注读取，件数对不上时保持待确认。
+        ({"包装量": "500g×2袋", "包装": "2袋"}, "g", "1000"),
+        ({"包装量": "500g×2袋", "包装": "3袋"}, "g", None),
     ],
 )
 def test_purchase_size_merges_separate_pack_and_box_fields(
@@ -2873,6 +2876,70 @@ def test_purchase_separate_bag_fields_become_a_one_shot_offer() -> None:
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (1, 1500, "g")
     assert choice.total == 30
+
+
+def test_purchase_joined_label_becomes_a_one_shot_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=24, unit="瓶", region="测试地区")
+    product = Product(
+        platform="taobao", title="矿泉水 500ml", product_id="668",
+        product_url="https://item.taobao.com/item.htm?id=668",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="矿泉水 500ml 整箱装", product_id="668",
+        product_url="https://item.taobao.com/item.htm?id=668", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="joined", attributes={"包装量": "500ml；12瓶/箱"}, selected=True,
+        available=True, price=50, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 24, "瓶")
+    assert choice.total == 100
+
+
+def test_purchase_split_box_pair_becomes_a_one_shot_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=20000, unit="张", region="测试地区")
+    product = Product(
+        platform="taobao", title="晨光 A4 打印纸 500张", product_id="669",
+        product_url="https://item.taobao.com/item.htm?id=669",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="晨光 A4 打印纸 500张复印纸", product_id="669",
+        product_url="https://item.taobao.com/item.htm?id=669", shipping=0,
+        specifications={"delivery_region": "测试地区", "quantity_unit": "箱"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="split-pair", attributes={"包装量": "500张 20包/箱"}, quantity=1,
+        selected=True, available=True, price=100, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 20000, "张")
+    assert choice.total == 200
 
 
 def test_purchase_separate_pack_and_box_fields_become_a_one_shot_offer() -> None:
