@@ -1005,6 +1005,8 @@ def test_stdio_purchase_returns_one_shot_offer_for_a_two_layer_spec() -> None:
         ({"规格": "A4 500张/包 5包/箱"}, "包", 6, 10, 2, 10),
         ({"规格": "M6×20 100个/盒"}, "个", 250, 10, 3, 300),
         ({"规格": "5米/卷 12V"}, "米", 12, 10, 3, 15),
+        # 箱内件数与每瓶容量分开写时同样一次给出总价。
+        ({"规格": "12瓶/箱 每瓶500ml"}, "ml", 12000, 30, 2, 12000),
     ],
 )
 def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(

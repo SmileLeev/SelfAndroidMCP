@@ -1203,6 +1203,14 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 # 「500ml×6瓶 每瓶500ml」与前面的标注一致，按已标件数读取。
                 return _ParsedLabel(text, *base_label[1:])
             return None
+        if (merged := _each_container_label(text, base_label, each)) is not None:
+            # 「12瓶/箱 每瓶500ml」把箱内件数与每瓶容量分开写，按件数乘容量读取。
+            return merged
+    if (lead := _EACH_CONTAINER_LEAD.match(normalized)) is not None:
+        rest = _parse_label(lead["rest"].strip())
+        if (merged := _each_container_label(text, rest, lead)) is not None:
+            # 「每瓶500ml 12瓶/箱」把每瓶容量写在件数前，同样按件数乘容量读取。
+            return merged
     if (plus := _PLUS_AMOUNTS.fullmatch(normalized)) is not None:
         left_number, left_unit, right_number, right_unit = plus.groups()
         kind, scale = _unit(left_unit)
@@ -1773,8 +1781,35 @@ _WHOLE_BOX_TEXT = {"整箱", "整箱装", "箱装"}
 _EACH_CONTAINER_TAIL = re.compile(
     rf"\s*每\s*(?P<unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s*$"
 )
+# 「每瓶500ml 12瓶/箱」把每件容量写在件数前面。
+_EACH_CONTAINER_LEAD = re.compile(
+    rf"^每\s*(?P<unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s+"
+    rf"(?P<rest>.+)$"
+)
 # 「500g/袋 整箱装」把整箱说明写在同一条标注末尾。
 _WHOLE_BOX_SUFFIX = re.compile(r"整箱(?:装)?\s*[)）]?\s*$")
+
+
+def _each_container_label(
+    text: str, base: _ParsedLabel | None, each: re.Match[str]
+) -> _ParsedLabel | None:
+    """「12瓶/箱 每瓶500ml」按箱内件数乘每件容量读取，件数量词须与每件量词一致。"""
+    if base is None or base.count != 1 or base.outer_unit is not None:
+        return None
+    if base.pack_unit is None or not _is_multiplier(base.pack_unit):
+        return None
+    if not _same_pack_unit(base.unit, each["unit"]):
+        return None
+    if _is_multiplier(each["measure"]) or not _physical_unit(each["measure"]):
+        return None
+    count = _positive_integer(str(base.amount), minimum=1)
+    if count is None:
+        return None
+    return _ParsedLabel(
+        text, Fraction(each["amount"]), each["measure"], count,
+        base.unit, base.pack_unit, 1,
+        ((base.unit, count), (base.pack_unit, 1)),
+    )
 
 
 # 「共5斤 500g/袋」先写总量、再写每件规格，可折算出件数。
