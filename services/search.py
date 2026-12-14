@@ -648,9 +648,10 @@ class SearchService:
                     continue
                 price = self._verify_product(adapter, product)
             except Exception as exc:  # noqa: BLE001 - 单个商品核价失败不阻断整批
-                if params.purchase is not None:
-                    product.specifications["verification_error"] = classify_error(exc).value
-                if classify_error(exc) is ErrorKind.MANUAL_REQUIRED:
+                kind = classify_error(exc)
+                if params.purchase is not None and kind is not ErrorKind.MANUAL_REQUIRED:
+                    product.specifications["verification_error"] = kind.value
+                if kind is ErrorKind.MANUAL_REQUIRED:
                     raise
                 logger.warning("verify failed for %s: %s", product.title, exc)
                 if params.purchase is not None:

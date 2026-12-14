@@ -200,6 +200,33 @@ def test_manual_takeover_can_resume_after_user_action() -> None:
     assert len(resumed.products) == 2
 
 
+def test_purchase_manual_takeover_points_at_resume_instead_of_retry() -> None:
+    from models.recommendation import PurchaseRequirements
+
+    class CaptchaOnDetail(FakeAdapter):
+        def read_purchase_offer(self):
+            raise RuntimeError("检测到验证码")
+
+    service, _, _ = _service(CaptchaOnDetail(load_fixture("taobao_list.xml")))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            limit=1,
+            verify_limit=1,
+            purchase=PurchaseRequirements(region="测试地区"),
+        )
+    )
+
+    assert result.stats[0].status == "manual_required"
+    assert result.purchase is not None
+    (pending,) = result.purchase.pending
+    assert pending.verification_stage == "reading_detail"
+    assert "resumeSearch" in (pending.next_action or "")
+    assert "验证码" in (pending.next_action or "")
+    assert "resumeSearch" in (result.purchase.next_action or "")
+
+
 def test_manual_resume_preserves_a_verified_current_results_page() -> None:
     class Adapter(ManualThenOkAdapter):
         search_calls = 0
