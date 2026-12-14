@@ -968,7 +968,7 @@ python3 -m ruff check .  # All checks passed
 
 京东详情中观察到的会员价、新人价、参考价和换新估价保留在 `specifications.observed_sku_prices`。核实普通商品价格后，工具会采用目标地区配送行明确显示的无条件免邮或运费金额计算总价。配送状态已确认但运费缺失时，待核验项会指出仍需查看运费。
 
-在 `purchase.choices` 中可查看最低已核实价和备选，`rank` 对应 `products` 的顺序。每项会带上 `title`、`shop_name`、`sku`（已核实规格）、`packages`、`quantity`、`unit`、`unit_price`、`shipping` 与 `base_total`，配合 `product_url` 可直接下单。列表卡片未带商品编号但链接已核实时，`product_id` 会从已核实链接解析填充；短链无法解析时使用身份证据中记录的详情商品编号。总价相同的报价可用 `purchase.preferred_service_tags` 指定售后偏好。只有有时效内证据的偏好参与排序。待确认商品的复核动作见 `purchase.pending[].checks`；未完成核价时，`verification_stage` 与 `next_action` 会说明是核价次数耗尽、时间预算耗尽、未启用核价、卡片无法定位还是读取失败，以及下一步怎么做。详情已打开但证据不全时同样返回 `evidence_collected` 阶段和下一步动作。全部必需证据都已过期时，阶段记为 `evidence_stale`，`next_action` 提示重新检索或用商品链接调用 `verifyPrice`；规格或配送证据过期导致总价失效时，`checks.total` 直接说明依赖字段已过期、原总价需重新核定。未提供 `purchase.region` 时，配送项会直接提示补充地区；详情页读到的配送地区与请求不一致时，会在 `checks.delivery` 中同时给出两个地区。规格未匹配时会指出页面当前选中的规格，便于一次复核。
+在 `purchase.choices` 中可查看最低已核实价和备选，`rank` 对应 `products` 的顺序。每项会带上 `title`、`shop_name`、`sku`（已核实规格）、`packages`、`quantity`、`unit`、`unit_price`、`shipping` 与 `base_total`，配合 `product_url` 可直接下单。商品身份已核实时，`title` 与 `shop_name` 采用详情页读到的值，避免列表卡片的截断标题进入下单建议。列表卡片未带商品编号但链接已核实时，`product_id` 会从已核实链接解析填充；短链无法解析时使用身份证据中记录的详情商品编号。总价相同的报价可用 `purchase.preferred_service_tags` 指定售后偏好。只有有时效内证据的偏好参与排序。待确认商品的复核动作见 `purchase.pending[].checks`；未完成核价时，`verification_stage` 与 `next_action` 会说明是核价次数耗尽、时间预算耗尽、未启用核价、卡片无法定位还是读取失败，以及下一步怎么做。详情已打开但证据不全时同样返回 `evidence_collected` 阶段和下一步动作。全部必需证据都已过期时，阶段记为 `evidence_stale`，`next_action` 提示重新检索或用商品链接调用 `verifyPrice`；规格或配送证据过期导致总价失效时，`checks.total` 直接说明依赖字段已过期、原总价需重新核定。未提供 `purchase.region` 时，配送项会直接提示补充地区；详情页读到的配送地区与请求不一致时，会在 `checks.delivery` 中同时给出两个地区。规格未匹配时会指出页面当前选中的规格，便于一次复核。链接证据缺失时，`checks.link` 区分“未读到商品链接”和“读到的链接不是有效 https 地址”，并分别给出重新核价或 `verifyPrice` 的下一步。
 
 提供 `purchase.quantity` 和 `purchase.unit` 后，系统会根据明确的包装量向上取整，并按实际购入数量计算单位价。质量和容量在同类单位间换算；缺少包装量或单位不兼容的商品需复核。`purchase.sku` 的键值比对忽略全半角、空白、连字符和大小写，并把 `12G` 与 `12GB` 视为同一容量；型号写成 `RTX 3060` 或 `RTX3060` 均可匹配页面已选规格。
 
@@ -978,7 +978,7 @@ python3 -m ruff check .  # All checks passed
 
 同一商品存在多款规格时，可用 `purchase.sku_option_prefix` 要求已选项文案以指定文字开头。例如 `多品牌RTX3060 12G随机发货`。淘宝只在规格面板中唯一匹配该行时尝试选中，并再次读取选中状态。该条件与 `purchase.sku` 同时核对。其他平台按实际读取的已选项检查此条件。
 
-已有淘宝、京东或拼多多标准商品链接，或可解析为商品详情的抖音分享短链时，可以调用 `verifyPrice`。传入 `platform`、`productUrl` 和 `purchase`，复核当前规格、库存、配送及总价。结果返回 `products`、`purchase` 和 `excluded`。当链接打开的商品编号与输入一致时，链接本身作为已核实证据，单次调用即可返回可直接下单的 `purchase.choices`；适配器已判定链接不符时保留该排除结论，不会因商品编号一致改写成已核实。`purchase.coverage` 记录本次扫描 1 条、核价 1 次及完成状态；仍需复核时，`pending[]` 会带上阶段和下一步动作。使用 `productRef` 的旧调用仍返回原核价格式。
+已有淘宝、京东或拼多多标准商品链接，或可解析为商品详情的抖音分享短链时，可以调用 `verifyPrice`。传入 `platform`、`productUrl` 和 `purchase`，复核当前规格、库存、配送及总价。结果返回 `products`、`purchase` 和 `excluded`。当链接打开的商品编号与输入一致时，链接本身作为已核实证据，单次调用即可返回可直接下单的 `purchase.choices`；适配器已判定链接不符时保留该排除结论，不会因商品编号一致改写成已核实。页面未读到商品编号时，链接证据记为未确认，并说明已从输入链接打开但无法确认与详情为同一商品，`pending[]` 会分别指出身份和链接的缺口。`purchase.coverage` 记录本次扫描 1 条、核价 1 次及完成状态；仍需复核时，`pending[]` 会带上阶段和下一步动作。使用 `productRef` 的旧调用仍返回原核价格式。
 
 ## **17. 技术决策记录（ADR）**
 

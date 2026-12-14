@@ -1489,6 +1489,60 @@ def test_missing_region_makes_the_delivery_check_actionable() -> None:
     )
 
 
+def test_missing_link_check_names_the_revalidation_step() -> None:
+    from services.recommendation import classify_purchase
+
+    evidence = {
+        key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+        for key in ("identity", "sku", "stock", "delivery", "total")
+    }
+    product = Product(
+        platform="taobao", title="测试报价", actual_price=5, purchase_evidence=evidence,
+    )
+
+    _, result = classify_purchase([product], PurchaseRequirements(), [])
+    assert "未读到商品链接" in result.pending[0].checks["link"]
+
+    product.product_url = "http://example.com/item"
+    _, invalid = classify_purchase([product], PurchaseRequirements(), [])
+    check = invalid.pending[0].checks["link"]
+    assert "不是有效的 https 商品链接" in check and "http://example.com/item" in check
+
+
+def test_purchase_offer_adopts_the_detail_title_and_shop() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import collect_purchase_evidence
+
+    product = Product(platform="taobao", title="RTX3060 12G 二手 显卡", product_id="123")
+    detail = ProductDetail(
+        platform="taobao",
+        title="耕升 GeForce RTX 3060 12GB 追风 电竞显卡 二手",
+        shop_name="示例旗舰店",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        purchase_evidence={"link": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    skus = [
+        SKU(
+            sku_id="12g",
+            attributes={"显存": "12GB"},
+            selected=True,
+            available=True,
+            price=100,
+            price_verified=True,
+        )
+    ]
+
+    collect_purchase_evidence(
+        product, detail, skus, PurchaseRequirements(region="测试地区")
+    )
+
+    assert product.title == detail.title
+    assert product.shop_name == "示例旗舰店"
+
+
 @pytest.mark.parametrize(("selected", "needle"), [
     (True, "8GB 显存版"),
     (False, "未读取到已选规格"),

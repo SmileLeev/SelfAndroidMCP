@@ -69,6 +69,7 @@ def _check_text(
     stale: list[str],
     evidence: dict[str, PurchaseEvidence],
     request: PurchaseRequirements,
+    link_hint: str | None = None,
 ) -> str:
     if key in stale:
         return "证据已过期，需重新核验"
@@ -76,9 +77,32 @@ def _check_text(
         return f"核对售后条款是否提供「{key.removeprefix('service:')}」"
     if key == "delivery" and request.region is None:
         return "未提供收货地区，无法核验配送和运费；请在 purchase.region 指定"
-    if key in {"total", "identity", "sku", "delivery"} and key in evidence and evidence[key].reason:
+    if (
+        key in {"total", "identity", "sku", "delivery", "link"}
+        and key in evidence
+        and evidence[key].reason
+    ):
         return evidence[key].reason
+    if key == "link" and link_hint:
+        return link_hint
     return _CHECKS[key]
+
+
+def _link_check_hint(product: Product) -> str | None:
+    """链接缺失时说明是没读到链接，还是读到的链接本身不可回验。"""
+    if not product.product_url:
+        return "列表未读到商品链接，需重新核价定位卡片，或用商品链接调用 verifyPrice"
+    try:
+        url = urlsplit(product.product_url)
+        valid = url.scheme == "https" and bool(url.hostname)
+    except ValueError:
+        valid = False
+    if not valid:
+        return (
+            f"商品链接「{product.product_url}」不是有效的 https 商品链接，"
+            "需重新核价定位卡片"
+        )
+    return None
 
 
 def _fresh(evidence: PurchaseEvidence, now: datetime, max_age: int) -> bool:
@@ -299,6 +323,10 @@ def collect_purchase_evidence(
                 status="unknown", source=detail.data_source,
                 checked_at=detail.collected_at, reason=reason,
             )
+    if evidence.get("identity", PurchaseEvidence()).status == "confirmed":
+        if detail.title:
+            product.title = detail.title
+        product.shop_name = detail.shop_name or product.shop_name
     if any(evidence.get(key, PurchaseEvidence()).status == "rejected"
            for key in ("identity", "sku")):
         product.purchase_evidence = evidence
@@ -583,7 +611,13 @@ def classify_purchase(
                 stage = "verification_error"
             elif stale and all(key in stale or key == "total" for key in missing):
                 stage = "evidence_stale"
-            checks = {key: _check_text(key, stale, evidence, request) for key in missing}
+            link_hint = _link_check_hint(product) if "link" in missing else None
+            checks = {
+                key: _check_text(
+                    key, stale, evidence, request, link_hint if key == "link" else None
+                )
+                for key in missing
+            }
             observed_total = evidence.get("total")
             if (
                 "total" in missing and "total" not in stale
