@@ -2255,6 +2255,12 @@ def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> N
     assert "已核实 1 个可下单报价" in result_next_action(
         "verified", [], [], choices_omitted=1
     )
+    verified_hidden = result_next_action("verified", [], [], omitted=2, choices_omitted=1)
+    assert "已核实 1 个可下单报价" in verified_hidden
+    assert "另有 2 个待确认项因 limit 未展示" in verified_hidden
+    empty_hidden = result_next_action("empty", [], [], omitted=2, choices_omitted=1)
+    assert "已核实 1 个可下单报价" in empty_hidden
+    assert "已扫描到 2 个待确认候选" in empty_hidden
 
 
 def test_result_next_action_names_blocked_platform_coverage() -> None:

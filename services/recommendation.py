@@ -760,7 +760,18 @@ def result_next_action(
         else None
     )
     if status == "verified":
-        return hidden_choices
+        return "；".join(
+            note
+            for note in (
+                hidden_choices,
+                (
+                    f"另有 {omitted} 个待确认项因 limit 未展示；提高 limit 后可继续复核"
+                    if omitted
+                    else None
+                ),
+            )
+            if note
+        ) or None
     if pending:
         actions = {item.next_action for item in pending if item.next_action}
         if len(actions) == 1 and all(item.next_action for item in pending):
@@ -778,13 +789,16 @@ def result_next_action(
         if hidden_choices:
             summary += f"；{hidden_choices}"
         return summary
-    if hidden_choices:
-        return hidden_choices
-    if omitted:
-        return (
-            f"已扫描到 {omitted} 个待确认候选，但因 limit 未展示；"
-            "提高 limit 后重试，或按 verifyPrice 复核候选链接"
-        )
+    if hidden_choices or omitted:
+        notes = []
+        if hidden_choices:
+            notes.append(hidden_choices)
+        if omitted:
+            notes.append(
+                f"已扫描到 {omitted} 个待确认候选，但因 limit 未展示；"
+                "提高 limit 后重试，或按 verifyPrice 复核候选链接"
+            )
+        return "；".join(notes)
     counts: Counter[str] = Counter()
     for item in excluded:
         if not item.reason.startswith("purchase:"):
