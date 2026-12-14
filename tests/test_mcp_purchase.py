@@ -121,6 +121,7 @@ def test_verify_price_returns_one_shot_verified_offer(monkeypatch):
     assert not result["purchase"]["pending"]
     assert result["purchase"]["coverage"]["taobao"] == {
         "scanned": 1, "verify_attempts": 1, "stop_reason": "completed",
+        "verify_budget_exhausted": False,
     }
     (choice,) = result["purchase"]["choices"]
     assert choice["shop_name"] == "示例旗舰店"
@@ -170,6 +171,7 @@ def test_verify_price_url_pending_offer_reports_the_next_step(monkeypatch):
     assert "checks" in pending["next_action"]
     assert result["purchase"]["coverage"]["taobao"] == {
         "scanned": 1, "verify_attempts": 1, "stop_reason": "completed",
+        "verify_budget_exhausted": False,
     }
 
 

@@ -224,6 +224,13 @@ class SearchService:
                 for product, key in zip(products, ids, strict=True):
                     self.repository.upsert(product, record_id=key)
             return ids
+
+        def note_verify_budget(products: list[Product]) -> None:
+            if coverage is not None and any(
+                product.specifications.get("verification_stage") == "verify_budget"
+                for product in products
+            ):
+                coverage.verify_budget_exhausted = True
         purchase_products: list[Product] = []
         prior_purchase_products: list[Product] = []
 
@@ -284,7 +291,9 @@ class SearchService:
             if coverage is not None:
                 coverage.stop_reason = target.value
                 if target is TaskStatus.PAUSED:
-                    return prior_purchase_products + purchase_products, excluded, stat
+                    available = prior_purchase_products + purchase_products
+                    note_verify_budget(available)
+                    return available, excluded, stat
             return result
 
         def on_page(page_number: int, page_products: list[Product]) -> None:
@@ -432,6 +441,7 @@ class SearchService:
                 stat.perception = self._perception_counts(products)
                 save(TaskStatus.COMPLETED)
                 self.control.clear(context.task_id)
+            note_verify_budget(products)
             return products, excluded, stat
 
         except (TaskPaused, TaskCancelled):
@@ -473,6 +483,7 @@ class SearchService:
             if coverage is not None:
                 coverage.stop_reason = stat.status
                 available = prior_purchase_products + purchase_products
+                note_verify_budget(available)
                 stat.collected = len(available)
                 return available, excluded, stat
             return [], excluded, stat

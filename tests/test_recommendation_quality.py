@@ -771,6 +771,7 @@ def test_purchase_search_separates_unverified_offers_from_legacy_results() -> No
     )
     assert not result.products
     assert result.purchase is not None
+    assert result.purchase.coverage["taobao"].verify_budget_exhausted is False
     (candidate,) = result.purchase.pending
     assert "stock" not in candidate.missing
     assert {"identity", "delivery", "link", "total"} <= set(candidate.missing)
@@ -916,6 +917,7 @@ def test_purchase_search_scans_later_pages_independent_of_result_limit() -> None
         "scanned": 3,
         "verify_attempts": 2,
         "stop_reason": "max_pages",
+        "verify_budget_exhausted": True,
     }
 
 
