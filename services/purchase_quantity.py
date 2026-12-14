@@ -28,6 +28,11 @@ _OUTER_INNER_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*({_NUMBER})\s*({_UNIT})\s*"
 )
 _PAREN_TAIL_LABEL = re.compile(r"(?P<outer>[^()（）]+)[(（](?P<inner>[^()（）]*)[)）]")
+_CN_DIGITS = {
+    "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_CN_LEADING = re.compile(rf"^([一二两三四五六七八九十]+)(?={_UNIT})")
 _LABEL_KEYS = ("数量", "包装量", "净含量")
 _EXTRA_AMOUNT_KEYS = (
     "规格", "商品规格", "长度", "尺寸", "线长", "重量", "净重", "容量", "包装", "装箱",
@@ -150,6 +155,26 @@ def _parse_mixed_slash(text: str, match: re.Match[str]) -> _ParsedLabel | None:
     return None
 
 
+def _digitize_chinese(text: str) -> str | None:
+    """「两袋装」「十二瓶」这类汉语数字换成阿拉伯数字后，再按通用规则解析。"""
+    match = _CN_LEADING.match(text)
+    if match is None:
+        return None
+    digits = match[1]
+    if "十" in digits:
+        head, _, tail = digits.partition("十")
+        if (head and head not in _CN_DIGITS) or (tail and tail not in _CN_DIGITS):
+            return None
+        value = (_CN_DIGITS[head] if head else 1) * 10 + (
+            _CN_DIGITS[tail] if tail else 0
+        )
+    elif len(digits) == 1:
+        value = _CN_DIGITS[digits]
+    else:
+        return None
+    return f"{value}{text[len(digits):]}"
+
+
 def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
@@ -157,6 +182,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = re.sub(r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]\s*", "", normalized)
     if expanded := _expand_tail_parens(normalized):
         normalized = expanded
+    if (digitized := _digitize_chinese(normalized)) is not None:
+        inner = _parse_label(digitized)
+        if inner is not None and _physical_unit(inner.unit):
+            return _ParsedLabel(
+                text, inner.amount, inner.unit, inner.count, inner.pack_unit, inner.outer_unit
+            )
     if normalized.endswith("装"):
         # 「10片装」「3件装」「500张*3包装」这类以「装」结尾的规格按去掉该字后的数量读取。
         inner = _parse_label(text[: -1])
@@ -313,6 +344,12 @@ def _merge_pack_count_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
     return [merged] if merged else labels
 
 
+def _canonical_total(label: _ParsedLabel) -> tuple[Fraction, str]:
+    """同计量单位换算到同一刻度后比较，避免 500g 与 0.5kg 被当成冲突标注。"""
+    kind, scale = _unit(label.unit)
+    return label.total * scale, kind
+
+
 def _labels(sku: SKU) -> list[_ParsedLabel]:
     parsed: list[_ParsedLabel] = []
     for key, raw in sku.attributes.items():
@@ -330,22 +367,25 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
         parsed = _combined_with_pack_count(sku, parsed[0])
     else:
         parsed = _merge_pack_count_labels(parsed)
-    unique: dict[tuple[Fraction, str, int, str | None, str | None], _ParsedLabel] = {}
+    unique: dict[
+        tuple[Fraction, str, int, str | None, str | None], _ParsedLabel
+    ] = {}
     for label in parsed:
         unique.setdefault(
-            (label.amount, label.unit, label.count, label.pack_unit, label.outer_unit), label
+            (*_canonical_total(label), label.count, label.pack_unit, label.outer_unit), label
         )
     labels = list(unique.values())
-    detailed = {
-        (label.amount, label.unit)
-        for label in labels
-        if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
-    }
+    detailed: set[tuple[Fraction, str]] = set()
+    for label in labels:
+        if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None:
+            total, kind = _canonical_total(label)
+            # 组合标注既覆盖单件量相同的写法，也覆盖总量相同的换算写法（如 1kg）。
+            detailed.update({(total, kind), (label.amount * _unit(label.unit)[1], kind)})
     return [
         label
         for label in labels
         if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
-        or (label.amount, label.unit) not in detailed
+        or _canonical_total(label) not in detailed
     ]
 
 

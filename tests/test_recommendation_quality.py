@@ -4400,3 +4400,59 @@ def test_purchase_parenthetical_pack_count_gives_a_one_shot_order() -> None:
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (2, 4, "袋")
     assert (choice.unit_price, choice.total) == (12.5, 50)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"数量": "500g", "容量": "0.5kg"}, "g", "500"),
+        ({"规格": "500g", "净含量": "500克"}, "g", "500"),
+        ({"规格": "500g×2袋", "净含量": "1kg"}, "g", "1000"),
+        ({"规格": "500ml", "容量": "0.5L"}, "ml", "500"),
+    ],
+)
+def test_purchase_consistent_labels_in_different_units_are_merged(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="same-amount", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+def test_purchase_conflicting_pack_amounts_stay_pending() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="conflict", attributes={"规格": "500g×2袋", "净含量": "1.2kg"})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="g"), None)
+    assert reason is not None
+    assert "同时标注了不同的包装量" in reason
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "两袋装"}, "袋", "2"),
+        ({"规格": "三瓶装"}, "瓶", "3"),
+        ({"规格": "十二瓶"}, "瓶", "12"),
+        ({"规格": "两袋500g"}, "g", "1000"),
+        ({"规格": "十片装"}, "片", "10"),
+        ({"规格": "十件套"}, "套", "1"),
+    ],
+)
+def test_purchase_chinese_count_labels_are_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="chinese-count", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
