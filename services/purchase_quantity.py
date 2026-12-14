@@ -1058,17 +1058,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     ):
         # 「5米/卷 12V」「5号 4粒装 1.5V」末尾的电压、功率只是电气参数。
         normalized = normalized[: electric.start()].strip()
-    # 「12瓶/箱 单瓶500ml」里的「单瓶」只是逐瓶说明，数量仍按后面的标注读取。
-    normalized = re.sub(
-        rf"(?<=\s)单(?:{'|'.join(sorted(_COUNT_UNITS, key=len, reverse=True))})(?={_NUMBER})",
-        "",
-        normalized,
-    )
     # 「净含量：500ml 整箱：12瓶」把整箱字段用空格接在净含量后面时按两段标注读取。
     normalized = re.sub(r"(?<=\S)\s+整箱\s*[:：]\s*(?=\d)", "；整箱", normalized)
-    if (per_box := re.fullmatch(rf"每箱\s*装?\s*(?P<inner>{_NUMBER}.*)", normalized)) and (
-        "每" not in per_box["inner"]
-    ):
+    per_box = re.fullmatch(rf"每箱\s*装?\s*(?P<inner>{_NUMBER}.*)", normalized)
+    if per_box is not None and not re.search("[每单]", per_box["inner"]):
         # 「每箱24瓶」说明每箱件数，按「24瓶/箱」读取；
         # 「每箱12瓶 每瓶500ml」还有第二段每件容量，交给逐层解析。
         normalized = f"{per_box['inner'].strip()}/箱"
@@ -1823,11 +1816,11 @@ _WHOLE_BOX_TEXT = {"整箱", "整箱装", "箱装"}
 
 # 「500ml×6瓶 每瓶500ml」末尾用「每瓶」复核每件内容量，与前面标注一致时照常读取。
 _EACH_CONTAINER_TAIL = re.compile(
-    rf"\s*每\s*(?P<unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s*$"
+    rf"\s*(?:每|单)\s*(?P<unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s*$"
 )
 # 「每瓶500ml 12瓶/箱」把每件容量写在件数前面。
 _EACH_CONTAINER_LEAD = re.compile(
-    rf"^每\s*(?P<unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s+"
+    rf"^(?:每|单)\s*(?P<unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s+"
     rf"(?P<rest>.+)$"
 )
 # 「每箱12瓶 每瓶500ml」先写箱内件数、再补每件容量。
