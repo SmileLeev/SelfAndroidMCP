@@ -141,6 +141,19 @@ def _same_kind(first: str, second: str) -> bool:
     return _unit(first)[0] == _unit(second)[0]
 
 
+_BAG_UNITS = {"包", "袋"}
+
+
+def _same_pack_unit(first: str, second: str) -> bool:
+    """「包」「袋」在规格面板里通常指同一层包装，可按同一量词换算。"""
+    if _same_kind(first, second):
+        return True
+    return (
+        unicodedata.normalize("NFKC", first).strip() in _BAG_UNITS
+        and unicodedata.normalize("NFKC", second).strip() in _BAG_UNITS
+    )
+
+
 def _expand_tail_parens(text: str) -> str | None:
     """把尾部括号并入标注：「500克(g)」是单位别名，「500g(2袋)」是包装件数。"""
     match = _PAREN_TAIL_LABEL.fullmatch(text)
@@ -348,9 +361,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             and total["unit"] in _MULTIPLIER_UNITS
             and (
                 base_label.count == 1
-                and _same_kind(base_label.pack_unit, total["unit"])
+                and _same_pack_unit(base_label.pack_unit, total["unit"])
                 or base_label.count > 1
-                and not _same_kind(base_label.pack_unit, total["unit"])
+                and not _same_pack_unit(base_label.pack_unit, total["unit"])
             )
             and count is not None
         ):
@@ -394,7 +407,7 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     if match := _SLASH_COMBO_LABEL.fullmatch(normalized):
         # 「500张/包×3包」按每包数量乘包装件数换算。
         pack_unit, outer_unit = match[3], match[5]
-        if outer_unit is not None and not _same_kind(pack_unit, outer_unit):
+        if outer_unit is not None and not _same_pack_unit(pack_unit, outer_unit):
             return None
         count = _positive_integer(match[4], minimum=1)
         if count is None:
@@ -539,7 +552,7 @@ def _attach_pack_count(
         return None
     if base.pack_unit is None:
         return _combine_pack_count(base, extra)
-    if _same_kind(base.pack_unit, extra.unit):
+    if _same_pack_unit(base.pack_unit, extra.unit):
         if base.count > 1:
             # 「500张×3包」已标件数，再写「20包」时读不出是替换还是叠加。
             return None
@@ -556,7 +569,7 @@ def _attach_pack_count(
 def _combine_pack_count(
     base: _ParsedLabel, extra: _ParsedLabel
 ) -> _ParsedLabel | None:
-    if base.pack_unit is not None and not _same_kind(base.pack_unit, extra.unit):
+    if base.pack_unit is not None and not _same_pack_unit(base.pack_unit, extra.unit):
         return None
     pack_unit, outer_unit, outer_count = extra.unit, extra.outer_unit, extra.outer_count
     if extra.outer_unit is None and extra.pack_unit is not None:
@@ -743,7 +756,9 @@ def _package_amount(
                 # 详情数量按整箱计数时，一份规格就是整箱标注的总量。
                 consistent = quantity == label.outer_count
                 amount, unit = label.total, label.unit
-            elif label.pack_unit is not None and _unit(label.pack_unit)[0] == kind:
+            elif label.pack_unit is not None and _same_pack_unit(
+                label.pack_unit, detail_unit
+            ):
                 consistent = quantity == label.count * label.outer_count
                 # 详情数量按外层包装计数时，保留组合包装的内层单件量。
                 amount, unit = label.total, label.unit
@@ -780,7 +795,9 @@ def _package_amount(
     target, target_scale = _unit(request.unit)
     if source == target:
         converted = amount * source_scale / target_scale
-    elif label is not None and label.pack_unit is not None and _unit(label.pack_unit)[0] == target:
+    elif label is not None and label.pack_unit is not None and _same_pack_unit(
+        label.pack_unit, request.unit
+    ):
         # 按包装个数采购时，一份规格就是标注的包装件数。
         converted = Fraction(label.count * label.outer_count)
     elif (

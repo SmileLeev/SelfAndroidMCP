@@ -2774,6 +2774,73 @@ def test_purchase_three_level_package_becomes_a_one_shot_orderable_offer() -> No
     assert choice.total == 200
 
 
+def test_purchase_bag_wording_reads_as_the_same_package() -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="bag", attributes={"规格": "500g/袋", "包装": "3包"})
+    for unit, expected in [("g", "1500"), ("袋", "3"), ("包", "3")]:
+        amount = package_in_request_units(sku, PurchaseRequirements(unit=unit), None)
+        assert amount == Fraction(expected)
+
+
+def test_purchase_bag_wording_keeps_the_box_count() -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(
+        sku_id="bag-box", attributes={"规格": "500g/袋", "包装": "3包", "装箱": "2箱"},
+    )
+    expected = {"g": "3000", "袋": "6", "包": "6", "箱": "2"}
+    for unit, amount in expected.items():
+        converted = package_in_request_units(sku, PurchaseRequirements(unit=unit), None)
+        assert converted == Fraction(amount)
+
+
+def test_purchase_bag_wording_does_not_merge_a_box_field() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="box-bag", attributes={"规格": "500g/盒", "包装": "3包"})
+    assert package_in_request_units(sku, PurchaseRequirements(unit="g"), None) is None
+
+
+def test_purchase_separate_bag_fields_become_a_one_shot_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=1500, unit="g", region="测试地区")
+    product = Product(
+        platform="taobao", title="东北大米 500g", product_id="667",
+        product_url="https://item.taobao.com/item.htm?id=667",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="东北大米 500g 真空装", product_id="667",
+        product_url="https://item.taobao.com/item.htm?id=667", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="bag-fields", attributes={"规格": "500g/袋", "包装": "3包"}, selected=True,
+        available=True, price=30, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 1500, "g")
+    assert choice.total == 30
+
+
 def test_purchase_separate_pack_and_box_fields_become_a_one_shot_offer() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
