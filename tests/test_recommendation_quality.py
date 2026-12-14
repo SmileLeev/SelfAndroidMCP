@@ -4129,6 +4129,38 @@ def test_purchase_amount_split_over_bags_is_not_guessed() -> None:
     assert "读不出单件数量" in reason
 
 
+def test_purchase_by_bag_with_an_amount_first_label_keeps_a_one_shot_order() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=3, unit="袋", region="测试地区")
+    product = Product(
+        platform="taobao", title="大米 500g", product_id="663",
+        product_url="https://item.taobao.com/item.htm?id=663",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="大米 500g 双袋装", product_id="663",
+        product_url="https://item.taobao.com/item.htm?id=663", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="double", attributes={"规格": "500g 2袋"}, selected=True,
+        available=True, price=25, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 4, "袋")
+    assert (choice.unit_price, choice.total) == (12.5, 50)
+
+
 def test_purchase_item_unit_with_a_package_label_keeps_a_one_shot_order() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
