@@ -965,6 +965,78 @@ def test_purchase_deadline_preserves_observed_candidates(monkeypatch: pytest.Mon
     assert result.stats[1].status == "skipped"
 
 
+def test_verify_time_budget_marks_remaining_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from models.result import SearchParams
+    from services import search
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    clock = 0.0
+
+    class SlowVerify(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao", title=f"测试商品 {index}", product_id=str(index),
+                    source_ref=f"offer-{index}", display_price=8,
+                )
+                for index in (1, 2)
+            ]
+
+        def open_purchase_product(self, product: Product) -> bool:
+            nonlocal clock
+            clock = 2.0
+            return super().open_purchase_product(product)
+
+    monkeypatch.setattr(search.time, "monotonic", lambda: clock)
+    adapter = SlowVerify(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"], keyword="打印纸", limit=2, scan_limit=2,
+            purchase=PurchaseRequirements(region="测试地区", timeout_seconds=1),
+        )
+    )
+    assert result.purchase is not None
+    coverage = result.purchase.coverage["taobao"]
+    assert (coverage.stop_reason, coverage.verify_attempts) == ("time_budget", 1)
+    assert coverage.verify_budget_exhausted is False
+    stages = {
+        item.product.product_id: item.verification_stage for item in result.purchase.pending
+    }
+    assert stages == {"1": "evidence_collected", "2": "time_budget"}
+    (skipped,) = [
+        item for item in result.purchase.pending if item.product.product_id == "2"
+    ]
+    assert "timeout_seconds" in skipped.next_action
+
+
+def test_purchase_without_verification_explains_the_disabled_stage() -> None:
+    from models.result import SearchParams
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"], keyword="打印纸", verify_sku=False,
+            purchase=PurchaseRequirements(region="测试地区"),
+        )
+    )
+    assert result.purchase is not None
+    assert result.purchase.coverage["taobao"].verify_attempts == 0
+    assert result.purchase.pending
+    assert {
+        candidate.verification_stage for candidate in result.purchase.pending
+    } == {"verification_disabled"}
+    assert all(
+        "verify_sku" in candidate.next_action for candidate in result.purchase.pending
+    )
+
+
 def test_same_named_purchase_offers_survive_resume() -> None:
     from models.result import SearchParams
     from models.task import TaskContext, TaskStatus

@@ -419,7 +419,10 @@ class SearchService:
                     adapter, products, params, excluded, excluded_products, context.task_id
                 )
             else:
-                coverage.stop_reason = collection.stop_reason
+                coverage.stop_reason = (
+                    "time_budget" if should_stop is not None and should_stop()
+                    else collection.stop_reason
+                )
                 products = prior_purchase_products + purchase_products
             stat.verified = sum(1 for product in products if product.price_verified)
 
@@ -503,7 +506,9 @@ class SearchService:
         if params.purchase is not None:
             for product in products:
                 self._clear_purchase_evidence(product)
-                product.specifications["verification_stage"] = "not_attempted"
+                product.specifications["verification_stage"] = (
+                    "not_attempted" if params.verify_sku else "verification_disabled"
+                )
 
         if not params.verify_sku:
             return products
@@ -511,8 +516,11 @@ class SearchService:
         keep: list[Product] = []
         attempts = coverage.verify_attempts if coverage is not None else 0
         limit = max(0, params.verify_limit)
-        for product in products:
+        for index, product in enumerate(products):
             if should_stop and should_stop():
+                if params.purchase is not None:
+                    for remaining in products[index:]:
+                        remaining.specifications["verification_stage"] = "time_budget"
                 break
             if task_id is not None:
                 self._checkpoint(task_id)

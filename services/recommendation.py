@@ -30,6 +30,8 @@ _CHECKS = {
 
 _STAGE_ACTIONS = {
     "verify_budget": "本轮核价次数已用完，可提高 verify_limit 或续采后重试",
+    "time_budget": "本次时间预算已用完，可提高 timeout_seconds 或续采后重试",
+    "verification_disabled": "本次请求未启用核价，设置 verify_sku=true 后可继续",
     "missing_card_reference": "列表卡片缺少可定位引用，可用 verifyPrice 打开商品链接核价",
     "card_not_relocated": "未能重新定位列表卡片，请重试或改用商品链接核价",
     "not_attempted": "本轮未进入核价，可重试或提高核价预算",
