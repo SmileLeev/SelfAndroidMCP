@@ -907,6 +907,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
+    # 「净重10kg（毛重11kg）」「500g×2袋（毛重1.1kg）」括号里的快递毛重不是标称量。
+    normalized = re.sub(
+        rf"\s*[(（]\s*毛重\s*[:：]?\s*{_NUMBER}\s*{_UNIT}\s*[)）]\s*$", "", normalized
+    )
     if re.search(rf"净重\s*[:：]?\s*{_NUMBER}", normalized) and (
         gross := re.search(rf"毛重\s*[:：]?\s*{_NUMBER}\s*{_UNIT}", normalized)
     ):
