@@ -143,6 +143,11 @@ _ITEM_UNITS = {"件", "个", "套", "台", "只", "副", "支", "根", "条", "�
 # 「1.2g×100片」「6g×10丸」这类按每片计量再乘片数的写法，片数按件数读取。
 _ITEM_FACTOR_UNITS = {"片", "颗", "枚", "块", "粒", "丸"}
 
+# 页面写了包装件数（如「24瓶」）却读不出包装层级时，不能按一份一件猜测。
+_COUNT_STRUCTURE = re.compile(
+    rf"{_NUMBER}\s*(?:{'|'.join(sorted(_MULTIPLIER_UNITS, key=len, reverse=True))})"
+)
+
 # 组合包装里明显处于外层的计量单位，用于判断「2盒×12瓶」的阅读顺序。
 _OUTER_UNITS = {"箱", "盒", "提", "桶", "件"}
 
@@ -630,6 +635,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]?\s*(?=\d)", "", normalized
     )
     normalized = _GIFT_TAIL.sub("", normalized)
+    if per_box := re.fullmatch(rf"每箱\s*装?\s*(?P<inner>{_NUMBER}.*)", normalized):
+        # 「每箱24瓶」说明每箱件数，按「24瓶/箱」读取。
+        normalized = f"{per_box['inner'].strip()}/箱"
     if "±" in normalized:
         # 「500g±5g」「500g±5%」里的公差只是误差说明，按标称量读取。
         normalized = re.sub(
@@ -648,6 +656,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = re.sub(r"^整箱装(?=\d|\s)", "整箱", normalized)
     # 「12瓶整箱装」末尾的「整箱装」同样按整箱读取。
     normalized = re.sub(r"整箱装$", "整箱", normalized)
+    # 「24瓶整箱装550ml」把整箱说明写在件数与单件容量之间，按「24瓶550ml」读取。
+    normalized = re.sub(
+        rf"({_NUMBER}\s*{_UNIT})整箱装(?=\s*{_NUMBER})", r"\1", normalized
+    )
     # 「1件装12瓶500ml」里的「装」只是包装说明，件数与单件容量仍按后面标注读取。
     normalized = re.sub(r"(?<=[件个套只台])(装)(?=\d)", "", normalized)
     if "层" in normalized:
@@ -1358,6 +1370,11 @@ def _unreadable_labels(sku: SKU) -> list[str]:
             # 「约500张」「500张左右」会被解析成带修饰语的非计量单位，同样不可换算。
             if parsed is None or not _physical_unit(parsed.unit):
                 labels.append(text)
+        elif parsed is None and _COUNT_STRUCTURE.search(
+            unicodedata.normalize("NFKC", text)
+        ):
+            # 页面写了件数却读不出上下层时不能按一份一件猜测，否则会少算整箱件数。
+            labels.append(text)
     return sorted(labels)
 
 
