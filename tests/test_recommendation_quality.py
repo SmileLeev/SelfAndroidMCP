@@ -5494,6 +5494,10 @@ def test_purchase_container_suffix_adds_one_container(
         ({"规格": "6瓶/箱 500ml×6"}, "瓶", "6"),
         ({"规格": "6瓶/箱 500ml×6"}, "ml", "3000"),
         ({"规格": "6瓶/箱 500ml×6"}, "箱", "1"),
+        # 净含量与整箱件数拆成两个字段时同样按整箱读取。
+        ({"净含量": "500ml", "包装": "整箱12瓶"}, "瓶", "12"),
+        ({"净含量": "500ml", "包装": "整箱12瓶"}, "ml", "6000"),
+        ({"规格": "1.5L/瓶", "包装": "每箱6瓶"}, "ml", "9000"),
     ],
 )
 def test_purchase_reads_per_container_content_and_matching_carton_count(
