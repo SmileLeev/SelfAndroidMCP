@@ -6983,6 +6983,41 @@ def test_purchase_redundant_annotations_keep_one_size(
     assert amount == Fraction(expected)
 
 
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        # 末尾的促销与物流说明不是件数。
+        ({"规格": "2件包邮"}, "件", "2"),
+        ({"规格": "3件装 现货"}, "件", "3"),
+        # 已写清一份规格的件数时，末尾的打折规则不影响件数。
+        ({"规格": "500ml×6瓶 2件9折"}, "瓶", "6"),
+        ({"规格": "500g 3件8折"}, "g", "500"),
+    ],
+)
+def test_purchase_shipping_note_is_not_a_count(
+    label: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="shipping-note", attributes=label)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize("label", ["2件75折", "买2件8折", "3件8.5折"])
+def test_purchase_discount_promotion_explains_the_pending_reason(label: str) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="discount", attributes={"规格": label})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="件"), None)
+    assert reason is not None
+    assert "打折规则" in reason
+
+
 @pytest.mark.parametrize("label", ["2斤 500g×3", "500g 1kg×2"])
 def test_purchase_total_conflicting_with_the_combo_stays_pending(label: str) -> None:
     from models.sku import SKU

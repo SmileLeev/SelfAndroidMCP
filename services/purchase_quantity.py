@@ -257,6 +257,17 @@ _BUNDLE_PROMOTION = re.compile(
     rf"|第\s*{_BUNDLE_NUMBER}\s*件|满\s*{_BUNDLE_NUMBER}\s*件"
     rf"|拍\s*{_BUNDLE_NUMBER}\s*件?\s*发\s*{_BUNDLE_NUMBER}\s*件?"
 )
+# 「2件75折」「买2件8折」是按件打折的促销规则，不是一份规格的件数；
+# 「第N件」「满N件」这类整件促销仍按捆绑促销说明处理。
+_DISCOUNT_PROMOTION = re.compile(
+    rf"(?<![第满])(?:买|拍)?\s*{_BUNDLE_NUMBER}\s*件\s*"
+    rf"(?:[0-9]{{1,2}}(?:\.[0-9])?\s*折|半价)"
+)
+# 「2件包邮」「500g现货」末尾的促销与物流说明不是数量。
+_TRAILING_NOISE = re.compile(
+    rf"({_NUMBER}\s*{_UNIT})\s*"
+    r"(?:顺丰包邮|包邮|现货|速发|特价|促销|正品|新款|爆款|热卖)\s*$"
+)
 _CN_DIGITS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9,
@@ -1258,6 +1269,14 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     )
     # 「500g 双袋装」「双瓶装 500ml」是两件装，按「2袋装」读取。
     normalized = _DOUBLE_CONTAINER.sub("2", normalized)
+    # 「2件包邮」「500g现货」末尾的促销与物流说明只说明发货与促销，不是件数。
+    normalized = _TRAILING_NOISE.sub(r"\1", normalized)
+    if (
+        (discount := _DISCOUNT_PROMOTION.search(normalized)) is not None
+        and discount.end() == len(normalized)
+    ):
+        # 「500ml×6瓶 2件9折」末尾的按件打折规则不改变已标的一份规格件数。
+        normalized = normalized[: discount.start()].strip()
     # 「50ml正装」「30ml简装」紧跟计量单位的形态说明不改变容量。
     normalized = _AMOUNT_DESCRIPTOR.sub(r"\1", normalized)
     # 「白色【2件装】」「升级款【500ml×2】」括号前只是款式说明，按括号里的规格读取。
@@ -3316,6 +3335,28 @@ def _bundle_promotion_note(sku: SKU) -> str | None:
     return None
 
 
+def _discount_promotion_note(sku: SKU) -> str | None:
+    """按件打折的促销写在规格里时，说明读不出一份规格的实发件数。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw)
+        # 括号里的促销说明只是补充，不改变已标清的成交件数。
+        main = re.sub(r"[(（][^()（）]*[)）]", "", text)
+        match = _DISCOUNT_PROMOTION.search(main)
+        if match is None:
+            continue
+        if _parse_label(main[: match.start()].strip()) is not None:
+            # 打折规则之外的规格已写清（「500ml×6瓶 2件9折」），件数仍按已标读取。
+            continue
+        return (
+                f"规格面板把件数与打折规则写在一起「{text.strip()}」，"
+                "读不出一份规格的件数，需在规格面板确认；"
+                "也可改用按件计数的单位或省略 purchase.unit 按整份规格购买"
+            )
+    return None
+
+
 def _has_count_of(sku: SKU, target: str) -> bool:
     """页面对该量词写了具体件数（如「4粒/板」）时，读不出结构不能按一份一件猜测。"""
     for raw in sku.attributes.values():
@@ -3417,6 +3458,9 @@ def _package_amount(
         return Fraction(1), None
 
     labels = _labels(sku)
+    if (discount := _discount_promotion_note(sku)) is not None:
+        # 按件打折的促销写在规格里时，页面已标的容量也不能确定实发件数。
+        return None, discount
     if (bundle := _bundle_promotion_note(sku)) is not None:
         # 促销把件数与赠品写在一起时，页面已标的容量也不能确定一份规格的实发件数。
         return None, bundle
