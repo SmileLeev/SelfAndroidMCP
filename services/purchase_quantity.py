@@ -1091,6 +1091,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = _DOUBLE_CONTAINER.sub("2", normalized)
     # 「12片装×4盒」「80抽装×3包」里的「装」只是包装说明，去掉后按件数乘包装读取。
     normalized = _PACKAGING_SUFFIX_BEFORE_TIMES.sub(r"\1", normalized)
+    # 「500ml×12瓶+开瓶器」里附加的配件不含数量，去掉后按已标的瓶数读取；
+    # 带数字的「+赠品200g」仍保持待确认，避免把赠品量算进成交件数。
+    if re.search(r"\d", normalized):
+        normalized = re.sub(r"\s*[+＋]\s*[^\d+＋]*$", "", normalized).strip()
     # 「1斤半」「2斤半」按 1.5 斤、2.5 斤读取。
     normalized = _HALF_JIN.sub(
         lambda match: f"{float(match['jin']) + 0.5:g}斤", normalized
