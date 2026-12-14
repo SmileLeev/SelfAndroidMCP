@@ -87,7 +87,11 @@ _TOTAL_COUNT_TAIL = re.compile(
 )
 _EACH_THEN_TOTAL = re.compile(
     rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
-    rf"\s*[，,;；]?\s*共\s*(?P<total>{_NUMBER})\s*(?P=per_unit)$"
+    rf"\s*[，,;；]?\s*(?:共\s*)?(?P<total>{_NUMBER})\s*(?P=per_unit)$"
+)
+_TOTAL_THEN_EACH = re.compile(
+    rf"^(?:共|总|合计|总共)\s*(?P<total>{_NUMBER})\s*(?P<per_unit>{_UNIT})"
+    rf"\s*每\s*(?P=per_unit)\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
 _GIFT_TAIL = re.compile(
     r"\s*(?:[+＋]\s*)?(?:送赠品?|赠送|赠品?|附赠|加赠|送)\s*$"
@@ -846,6 +850,14 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             normalized,
         ).lstrip("；").strip()
     normalized = _GIFT_TAIL.sub("", normalized)
+    # 「12瓶/箱 单瓶500ml」里的「单瓶」只是逐瓶说明，数量仍按后面的标注读取。
+    normalized = re.sub(
+        rf"(?<=\s)单(?:{'|'.join(sorted(_COUNT_UNITS, key=len, reverse=True))})(?={_NUMBER})",
+        "",
+        normalized,
+    )
+    # 「净含量：500ml 整箱：12瓶」把整箱字段用空格接在净含量后面时按两段标注读取。
+    normalized = re.sub(r"(?<=\S)\s+整箱\s*[:：]\s*(?=\d)", "；整箱", normalized)
     if per_box := re.fullmatch(rf"每箱\s*装?\s*(?P<inner>{_NUMBER}.*)", normalized):
         # 「每箱24瓶」说明每箱件数，按「24瓶/箱」读取。
         normalized = f"{per_box['inner'].strip()}/箱"
@@ -1169,6 +1181,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         return tail
     if each := _EACH_THEN_TOTAL.fullmatch(normalized):
         # 「每提10卷 共6提」先写每层内容量、再写一份规格含几层。
+        if counted := _parse_each_then_total(text, each):
+            return counted
+    if each := _TOTAL_THEN_EACH.fullmatch(normalized):
+        # 「共12包 每包500张」把总件数写在前面时同样按层数换算。
         if counted := _parse_each_then_total(text, each):
             return counted
     if folded := _parse_folded_chain(text, normalized):
