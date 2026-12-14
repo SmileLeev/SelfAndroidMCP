@@ -7285,3 +7285,46 @@ def test_purchase_gift_box_is_an_outer_container(
     sku = SKU(sku_id="gift-box", attributes={"规格": label})
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("20小包 共500g", "包", "20"),
+        ("20小包 共500g", "克", "500"),
+        ("10小袋", "袋", "10"),
+        ("20小包", "包", "20"),
+    ],
+)
+def test_purchase_small_pack_wording_reads_the_piece_count(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="small-pack", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"尺寸": "600×600mm", "规格": "4片", "包装": "1.44㎡/箱"}, "片", "4"),
+        ({"尺寸": "600×600mm", "规格": "4片", "包装": "1.44㎡/箱"}, "平方米", "1.44"),
+        ({"尺寸": "600×600mm", "规格": "4片", "包装": "1.44㎡/箱"}, "箱", "1"),
+    ],
+)
+def test_purchase_split_tile_fields_keep_the_area(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="split-tile", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)

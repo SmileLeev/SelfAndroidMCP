@@ -230,6 +230,7 @@ _COUNT_UNITS = {
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷", "箱", "提", "桶", "捆",
     "组", "筒", "板", "排", "听", "坛", "抽", "中包", "双", "对", "粒", "杯",
     "顶", "把", "副", "棵", "株", "束", "串", "床", "辆", "部", "架", "扇", "节",
+    "小包", "小袋",
 }
 
 # 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
@@ -307,7 +308,11 @@ class _ParsedLabel(NamedTuple):
 
 
 # 页面对同一层内容会用不同量词（「30颗/盒」与「30粒/盒」「10个」与「10只」），按同一量词换算。
-_UNIT_ALIASES = {"粒": "颗", "丸": "颗", "个": "只", "根": "支", "枝": "支"}
+_UNIT_ALIASES = {
+    "粒": "颗", "丸": "颗", "个": "只", "根": "支", "枝": "支",
+    # 「20小包」「10小袋」里的「小」只是包装大小的说明，件数仍按包、袋计。
+    "小包": "包", "小袋": "袋",
+}
 # 「双」「对」按两只/两个计，按单只采购时不能少算一半。
 _PAIR_UNITS = {"双": 2, "对": 2}
 
@@ -1492,6 +1497,21 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         base_label = _parse_label(total_amount["base"].strip())
         if base_label is not None and _physical_unit(total_amount["unit"]):
             stated = Fraction(total_amount["amount"]) * _unit(total_amount["unit"])[1]
+            if _unit(base_label.unit)[0] not in {"mass", "volume", "length", "area"}:
+                # 「20小包 共500g」只写了件数与总量时，按总量平摊到每件。
+                pieces = base_label.total
+                if (
+                    base_label.count == 1
+                    and base_label.pack_unit is None
+                    and base_label.outer_unit is None
+                    and pieces.denominator == 1
+                    and pieces >= 2
+                ):
+                    return _ParsedLabel(
+                        text, Fraction(total_amount["amount"]) / pieces,
+                        total_amount["unit"], int(pieces), base_label.unit,
+                    )
+                return None
             if stated != _canonical_total(base_label)[0]:
                 # 总量与标注对不上时保持待确认，不按任一侧静默换算。
                 return None
@@ -2333,6 +2353,23 @@ def _attach_pack_count(
 def _combine_pack_count(
     base: _ParsedLabel, extra: _ParsedLabel
 ) -> _ParsedLabel | None:
+    if (
+        base.pack_unit is None
+        and base.count == 1
+        and base.amount.denominator == 1
+        and base.amount >= 1
+        and _bare_unit(base.unit) in _COUNT_UNITS
+        and _unit(extra.unit)[0] == "area"
+        and (box := extra.outer_unit or (
+            extra.pack_unit if extra.pack_unit in _CARTON_UNITS else None
+        )) is not None
+    ):
+        # 「规格：4片」与「包装：1.44㎡/箱」分两个字段时，箱内片数与每箱面积一起说明一份规格。
+        pieces = int(base.amount)
+        return _ParsedLabel(
+            f"{base.text}×{extra.text}", extra.amount / pieces, extra.unit,
+            pieces, base.unit, box, extra.outer_count,
+        )
     if base.pack_unit is not None and not _same_pack_unit(base.pack_unit, extra.unit):
         return None
     if _unit(base.unit)[0] == _unit(extra.unit)[0]:
