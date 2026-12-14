@@ -3655,6 +3655,23 @@ def _has_unreadable_count_structure(sku: SKU) -> bool:
     return False
 
 
+def _unreadable_layered_count_labels(sku: SKU) -> list[str]:
+    """多段数量仍读不出层级时，详情数量不能代替规格面板确认上下层。"""
+    labels: list[str] = []
+    for key, raw in sku.attributes.items():
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        _, key_unit = _split_label_key(key)
+        text = _label_text(raw, key_unit)
+        normalized = unicodedata.normalize("NFKC", text)
+        if _parse_label(text) is None and (
+            len(_COUNT_STRUCTURE.findall(normalized)) >= 2
+            or _EACH_CHAIN.fullmatch(normalized) is not None
+        ):
+            labels.append(text)
+    return sorted(labels)
+
+
 def _pair_variant_blocks_single(labels: list[_ParsedLabel], target: str) -> bool:
     """页面按「副」计数、采购量词又不是副或整份单位时，读不出单件件数。"""
     if target in _PAIR_VARIANT_UNITS or target in _WHOLE_SPEC_UNITS:
@@ -4213,6 +4230,12 @@ def _package_amount(
             return None, repeat_conflict
         if total_conflict := _conflicting_total_note(sku):
             return None, total_conflict
+        if sku.quantity is not None and detail_unit:
+            if layered := _unreadable_layered_count_labels(sku):
+                return None, (
+                    f"规格面板包装量「{layered[0]}」写了多段数量但读不出包装层级，"
+                    "详情数量不能替代层级确认；需在规格面板确认"
+                )
     whole_box_only = label is not None and _whole_box_without_layers(sku, labels)
     if (
         whole_box_only
@@ -4247,7 +4270,17 @@ def _package_amount(
         if label is not None:
             kind, scale = _unit(detail_unit)
             label_kind, label_scale = _unit(label.unit)
-            if label.outer_unit is not None and _unit(label.outer_unit)[0] == kind:
+            exact_layer = _exact_layer_count(label, detail_unit)
+            layer_count = (
+                exact_layer
+                if exact_layer is not None
+                else _layer_count(label, detail_unit)
+            )
+            if layer_count is not None:
+                # 详情数量按任意明确包装层计数时，与该层在一份规格中的总件数复核。
+                consistent = quantity == layer_count
+                amount, unit = label.total, label.unit
+            elif label.outer_unit is not None and _unit(label.outer_unit)[0] == kind:
                 # 详情数量按整箱计数时，一份规格就是整箱标注的总量。
                 consistent = quantity == label.outer_count
                 amount, unit = label.total, label.unit
