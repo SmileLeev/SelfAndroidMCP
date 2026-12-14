@@ -7500,6 +7500,31 @@ def test_purchase_total_count_matches_the_stated_layers(
 @pytest.mark.parametrize(
     ("label", "target_unit", "expected"),
     [
+        ("100只 3包/提 2提", "只", "600"),
+        ("100只 3包/提 2提", "包", "6"),
+        ("100只 3包/提 2提", "提", "2"),
+        ("500张 3包/提 2提", "张", "3000"),
+        ("12支 4盒/箱 2箱", "支", "96"),
+        ("12支 4盒/箱 2箱", "盒", "8"),
+        ("12只 3包", "只", "12"),
+    ],
+)
+def test_purchase_content_count_followed_by_a_slash_chain(
+    label: str, target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="content-then-chain", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (None if expected is None else Fraction(expected))
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
         ("12片装×4盒", "片", "48"),
         ("12片装×4盒", "盒", "4"),
         ("80抽装×3包", "抽", "240"),

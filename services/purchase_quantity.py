@@ -1959,6 +1959,24 @@ def _ordered_by_slash_chain(labels: list[_ParsedLabel]) -> list[_ParsedLabel] | 
     return ordered
 
 
+def _content_then_slash_chain(labels: list[_ParsedLabel]) -> list[_ParsedLabel] | None:
+    """「100只 3包/提 2提」先写每包内容件数、再用斜杠写明外层，把内容件数放在最内层。"""
+    if len(labels) < 3:
+        return None
+    head = labels[0]
+    if head.pack_unit is not None or _bare_unit(head.unit) not in _CONTENT_UNITS:
+        return None
+    if _positive_integer(str(head.amount), minimum=1) is None:
+        return None
+    if labels[1].pack_unit is None or not _is_multiplier(labels[1].unit):
+        # 后一段没有用斜杠写明包是更外层的件数时，读不出这些内容件数属于哪一层。
+        return None
+    rest = _ordered_by_slash_chain(labels[1:])
+    if rest is None or len(rest) != len(labels) - 1:
+        return None
+    return [head, *rest]
+
+
 def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
     labels: list[_ParsedLabel] = []
     for segment in segments:
@@ -2009,6 +2027,8 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
     elif not physical:
         # 每层都写斜杠时按斜杠关系还原上下层；否则按容器大小由内到外。
         ordered = _ordered_by_slash_chain(labels)
+        if ordered is None:
+            ordered = _content_then_slash_chain(labels)
         if ordered is None:
             # 「6提/箱×12卷/提」全部按件计数时，最小容器就是单件量，其余按容器大小由内到外。
             ranks = [_CONTAINER_RANK.get(_bare_unit(label.unit)) for label in labels]
