@@ -25,7 +25,9 @@ _COMBO_LABEL = re.compile(
 _COUNT_FIRST_LABEL = re.compile(rf"\s*({_NUMBER})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*")
 _COUNT_LAST_LABEL = re.compile(rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*")
 _LABEL_KEYS = ("数量", "包装量", "净含量")
-_EXTRA_AMOUNT_KEYS = ("规格", "商品规格", "长度", "尺寸", "线长", "重量")
+_EXTRA_AMOUNT_KEYS = (
+    "规格", "商品规格", "长度", "尺寸", "线长", "重量", "包装", "装箱",
+)
 
 _UNITS: dict[str, tuple[str, int]] = {
     "mg": ("mass", 1),
@@ -169,6 +171,41 @@ def _physical_unit(value: str) -> bool:
     return unit in _UNITS or unit in _COUNT_UNITS
 
 
+def _pack_count(label: _ParsedLabel) -> bool:
+    """整数字量词才是包装件数，例如「3包」「20瓶/箱」。"""
+    return (
+        label.count == 1
+        and label.amount.denominator == 1
+        and label.amount >= 2
+        and _is_multiplier(label.unit)
+    )
+
+
+def _combine_pack_count(
+    base: _ParsedLabel, extra: _ParsedLabel
+) -> _ParsedLabel | None:
+    if base.pack_unit is not None and not _same_kind(base.pack_unit, extra.unit):
+        return None
+    return _ParsedLabel(
+        f"{base.text}×{extra.text}", base.amount, base.unit,
+        int(extra.amount), extra.unit,
+    )
+
+
+def _merge_pack_count_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
+    """规格面板把容量和件数写成两个字段时，按「容量×件数」合并这一对。"""
+    if len(labels) != 2:
+        return labels
+    first, second = labels
+    if _pack_count(second) and not _pack_count(first):
+        merged = _combine_pack_count(first, second)
+    elif _pack_count(first) and not _pack_count(second):
+        merged = _combine_pack_count(second, first)
+    else:
+        return labels
+    return [merged] if merged else labels
+
+
 def _labels(sku: SKU) -> list[_ParsedLabel]:
     parsed: list[_ParsedLabel] = []
     for key, raw in sku.attributes.items():
@@ -179,8 +216,10 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             continue
         if key in _LABEL_KEYS or (key in _EXTRA_AMOUNT_KEYS and _physical_unit(label.unit)):
             parsed.append(label)
-    if len(parsed) == 1 and parsed[0].count == 1:
+    if len(parsed) == 1 and parsed[0].count == 1 and not _pack_count(parsed[0]):
         parsed = _combined_with_pack_count(sku, parsed[0])
+    else:
+        parsed = _merge_pack_count_labels(parsed)
     unique: dict[tuple[Fraction, str, int, str | None, str | None], _ParsedLabel] = {}
     for label in parsed:
         unique.setdefault(
@@ -202,25 +241,16 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
 
 def _combined_with_pack_count(sku: SKU, base: _ParsedLabel) -> list[_ParsedLabel]:
     """规格面板把容量和包装件数拆成两个字段时，按「容量×件数」合并。"""
-    extras = [
-        label
+    combined = [
+        merged
         for key, raw in sku.attributes.items()
         if key not in _LABEL_KEYS and key not in _EXTRA_AMOUNT_KEYS
         and isinstance(raw, str)
         and (label := _parse_label(raw)) is not None
-        and label.count == 1
-        and label.amount.denominator == 1
-        and label.amount >= 2
-        and _is_multiplier(label.unit)
-        and (base.pack_unit is None or _same_kind(base.pack_unit, label.unit))
+        and _pack_count(label)
+        and (merged := _combine_pack_count(base, label))
     ]
-    return [
-        _ParsedLabel(
-            f"{base.text}×{extra.text}", base.amount, base.unit,
-            int(extra.amount), extra.unit,
-        )
-        for extra in extras
-    ] or [base]
+    return combined or [base]
 
 
 def _unreadable_labels(sku: SKU) -> list[str]:
