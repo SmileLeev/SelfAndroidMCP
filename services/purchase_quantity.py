@@ -29,7 +29,7 @@ _OUTER_INNER_LABEL = re.compile(
 )
 _LABEL_KEYS = ("数量", "包装量", "净含量")
 _EXTRA_AMOUNT_KEYS = (
-    "规格", "商品规格", "长度", "尺寸", "线长", "重量", "包装", "装箱",
+    "规格", "商品规格", "长度", "尺寸", "线长", "重量", "净重", "容量", "包装", "装箱",
 )
 
 _UNITS: dict[str, tuple[str, int]] = {
@@ -41,6 +41,7 @@ _UNITS: dict[str, tuple[str, int]] = {
     "千克": ("mass", 1_000_000),
     "公斤": ("mass", 1_000_000),
     "斤": ("mass", 500_000),
+    "市斤": ("mass", 500_000),
     "两": ("mass", 50_000),
     "ml": ("volume", 1),
     "毫升": ("volume", 1),
@@ -50,6 +51,7 @@ _UNITS: dict[str, tuple[str, int]] = {
     "毫米": ("length", 1),
     "cm": ("length", 10),
     "厘米": ("length", 10),
+    "公分": ("length", 10),
     "m": ("length", 1000),
     "米": ("length", 1000),
 }
