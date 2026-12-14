@@ -2455,6 +2455,80 @@ def test_count_unit_purchase_treats_one_specification_as_one_item() -> None:
     assert "quantity" in pending.missing and "total" in pending.missing
 
 
+def test_a_graphics_card_counted_in_cards_is_verified_in_one_run() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=2, unit="张", region="测试地区")
+    detail = ProductDetail(
+        platform="taobao", title="测试显卡", product_id="1", shipping=0,
+        product_url="https://item.taobao.com/item.htm?id=1",
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="gpu", attributes={"型号": "RTX 3060"}, selected=True,
+        available=True, price=2100, price_verified=True,
+    )
+    product = Product(
+        platform="taobao", title="测试显卡", product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+
+    verified, result = classify_purchase([product], request, [])
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 2, "张")
+    assert (choice.unit_price, choice.total) == (2100, 4200)
+
+
+@pytest.mark.parametrize(
+    ("package_label", "unit", "needle"),
+    [
+        ("500ml", "kg", "不能换算"),
+        (None, "g", "未标注单件容量"),
+    ],
+)
+def test_purchase_quantity_gap_explains_what_to_confirm(
+    package_label: str | None, unit: str, needle: str
+) -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=2, unit=unit, region="测试地区")
+    detail = ProductDetail(
+        platform="taobao", title="测试商品", product_id="1", shipping=0,
+        product_url="https://item.taobao.com/item.htm?id=1",
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    attributes = {"包装量": package_label} if package_label else {"颜色": "黑色"}
+    sku = SKU(
+        sku_id="pack", attributes=attributes, selected=True,
+        available=True, price=10, price_verified=True,
+    )
+    product = Product(
+        platform="taobao", title="测试商品", product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+
+    _, result = classify_purchase([product], request, [])
+    (pending,) = result.pending
+    assert "quantity" in pending.missing
+    assert needle in pending.checks["quantity"]
+    assert needle in pending.checks["total"]
+
+
 def test_purchase_resume_keeps_verification_budget_after_later_page_failure() -> None:
     from models.product import ProductDetail
     from models.result import SearchParams

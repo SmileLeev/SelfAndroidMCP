@@ -14,7 +14,7 @@ from models.result import ExcludedItem, PurchaseCandidate, PurchaseChoice, Purch
 from models.sku import SKU
 from services.price_calculator import calculate_purchase_total, price_purchase_offer
 from services.product_parser import product_id_from_url
-from services.purchase_quantity import package_in_request_units
+from services.purchase_quantity import package_in_request_units, quantity_gap_reason
 
 _CHECKS = {
     "identity": "核对列表商品与详情商品的标识是否一致",
@@ -518,12 +518,23 @@ def collect_purchase_evidence(
                 reason="详情页未读到目标规格的库存状态，请在规格面板确认有货",
             )
         detail_unit = detail.specifications.get("quantity_unit")
-        package_quantity = package_in_request_units(
-            sku, request, detail_unit if isinstance(detail_unit, str) else None
+        unit_hint = detail_unit if isinstance(detail_unit, str) else None
+        package_quantity = package_in_request_units(sku, request, unit_hint)
+        quantity_gap = (
+            quantity_gap_reason(sku, request, unit_hint)
+            if request.unit is not None and package_quantity is None
+            else None
         )
         if request.unit is not None and package_quantity is not None:
             evidence["quantity"] = PurchaseEvidence(
                 status="confirmed", source=detail.data_source, checked_at=detail.collected_at
+            )
+        elif quantity_gap:
+            evidence["quantity"] = PurchaseEvidence(
+                status="unknown",
+                source=detail.data_source,
+                checked_at=detail.collected_at,
+                reason=quantity_gap,
             )
         delivery = evidence.get("delivery")
         if sku.price_verified and delivery and delivery.status == "confirmed":
@@ -611,7 +622,7 @@ def collect_purchase_evidence(
             elif detail.shipping is None:
                 checks.append("核实目标地区实际运费")
             if package_quantity is None:
-                checks.append("核实所选规格的每件数量和单位")
+                checks.append(quantity_gap or "核实所选规格的每件数量和单位")
             if checks:
                 evidence["total"] = PurchaseEvidence(
                     status="unknown", source=detail.data_source, checked_at=detail.collected_at,
