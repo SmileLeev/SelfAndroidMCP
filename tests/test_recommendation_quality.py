@@ -705,6 +705,35 @@ def test_jd_identity_requires_relocated_card_and_same_complete_title(relocated, 
     assert identity.status == ("confirmed" if confirmed else "unknown")
 
 
+@pytest.mark.parametrize(("term", "title", "missing"), [
+    ("12GB", "RTX3060 12G 显卡", False),
+    ("rtx 3060", "万丽ＲＴＸ３０６０ 12GB 显卡", False),
+    ("12GB", "RTX3060 8G 显卡", True),
+])
+def test_required_title_terms_share_sku_normalization(term, title, missing) -> None:
+    from services.recommendation import missing_title_terms
+
+    product = Product(platform="taobao", title=title)
+    request = PurchaseRequirements(required_title_terms=[term])
+
+    assert bool(missing_title_terms(product, request)) is missing
+
+
+@pytest.mark.parametrize(("term", "title", "missing"), [
+    ("RTX 3060", "RTX3060Ti 8G 显卡", True),
+    ("RTX 3060", "RTX3060 Super 12G 显卡", True),
+    ("RTX 3060 Ti", "RTX3060Ti 8G 显卡", False),
+    ("RTX 3060", "RTX3060 12G 显卡", False),
+])
+def test_required_title_terms_do_not_match_a_model_suffix(term, title, missing) -> None:
+    from services.recommendation import missing_title_terms
+
+    product = Product(platform="taobao", title=title)
+    request = PurchaseRequirements(required_title_terms=[term])
+
+    assert bool(missing_title_terms(product, request)) is missing
+
+
 def test_required_title_terms_filter_before_verification() -> None:
     from models.result import SearchParams
     from tests.helpers import load_fixture

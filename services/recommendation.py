@@ -88,14 +88,24 @@ def _fresh(evidence: PurchaseEvidence, now: datetime, max_age: int) -> bool:
 
 
 def missing_title_terms(product: Product, request: PurchaseRequirements) -> list[str]:
-    def canonical(text: str) -> str:
-        return re.sub(r"[\s\-‐‑]+", "", unicodedata.normalize("NFKC", text).casefold())
-
-    title = canonical(product.title)
+    title = _canonical_attribute(product.title)
     return [
         value for value in request.required_title_terms
-        if (term := canonical(value)) and term not in title
+        if (term := _canonical_attribute(value)) and not _contains_title_term(title, term)
     ]
+
+
+_MODEL_SUFFIXES = ("ti", "super")
+
+
+def _contains_title_term(title: str, term: str) -> bool:
+    """短型号不能命中带 Ti/Super 的更长型号，避免初筛放过错误规格。"""
+    start = title.find(term)
+    while start >= 0:
+        if not title[start + len(term):].startswith(_MODEL_SUFFIXES):
+            return True
+        start = title.find(term, start + 1)
+    return False
 
 
 def _canonical_attribute(value: str) -> str:
