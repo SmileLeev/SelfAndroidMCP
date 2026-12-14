@@ -663,6 +663,28 @@ def test_jd_quote_requires_shipping_tied_to_the_region(regional_shipping, total)
     assert product.shipping == (None if total is None else total - 1999)
 
 
+def test_jd_price_with_thousands_separator_is_verified() -> None:
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "a9o": "已选中RTX3060 12G", "ae5": "¥2,699", "ae9": "京东价",
+        "b5p": "上海市 浦东新区，有货，运费：￥1,008.50", "b60": "有货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][5,5]"/>'
+        for key, value in fields.items()
+    )
+    adapter = JDAdapter(DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>")))
+    detail, skus = adapter.read_purchase_offer()
+    assert detail.specifications["observed_sku_prices"]["prominent_price"] == "¥2,699"
+    assert detail.shipping == 1008.5
+    (sku,) = skus
+    assert (sku.price, sku.price_verified) == (2699.0, True)
+
+
 def test_jd_alternate_detail_price_keeps_new_customer_quote_conditional():
     from adapters.jd import JDAdapter
     from core.device import DeviceController

@@ -29,6 +29,12 @@ _SERVICE_BADGE = Selector(text="免费上门退换", class_name="android.widget.
 _SERVICE_SHEET = Selector(resource_id="com.jd.lib.productdetail.feature:id/brx", text="安心保障")
 _WARRANTY = Selector(resource_id="com.jd.lib.productdetail.feature:id/bqi", text="三年质保")
 _SERVICE_TERM = Selector(resource_id="com.jd.lib.productdetail.feature:id/bq6")
+_JD_PRICE = r"[¥￥]\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
+
+
+def _money_value(text: str) -> float:
+    """去掉货币符号与千位分隔符，兼容「¥2,699.00」这类页面金额。"""
+    return float(re.sub(r"[,，]", "", text).lstrip("¥￥").strip())
 
 
 def _three_year_warranty(tree: UiTree) -> str | None:
@@ -63,7 +69,7 @@ def _jd_alternate_price_fields(tree: UiTree) -> dict[str, str]:
     amounts = {
         node.text.strip() for node in group
         if node.resource_id == _JD_DETAIL_PREFIX + "sv"
-        and re.fullmatch(r"[¥￥]\s*\d+(?:\.\d{1,2})?", node.text.strip())
+        and re.fullmatch(_JD_PRICE, node.text.strip())
     }
     if len(labels) != 1 or len(amounts) != 1:
         return {}
@@ -75,7 +81,7 @@ def _jd_alternate_price_fields(tree: UiTree) -> dict[str, str]:
             for node in tree.subtree(section.short_id)
             if node.resource_id == _JD_DETAIL_PREFIX + "se"
             for child in tree.subtree(node.short_id)
-            if re.fullmatch(r"[¥￥]\s*\d+(?:\.\d{1,2})?", child.text.strip())
+            if re.fullmatch(_JD_PRICE, child.text.strip())
         }
         if len(references) == 1:
             fields["reference_price"] = references.pop()
@@ -237,7 +243,7 @@ class JDAdapter(BaseShoppingAdapter):
                     )
                 ):
                     for label in (offer.text.strip(), offer.description.strip()):
-                        if re.fullmatch(r"预估仅需[¥￥]\s*\d+(?:\.\d{1,2})?", label):
+                        if re.fullmatch(r"预估仅需" + _JD_PRICE, label):
                             trade_in.add(label)
             if len(trade_in) == 1:
                 fields["trade_in_estimate"] = trade_in.pop()
@@ -265,15 +271,16 @@ class JDAdapter(BaseShoppingAdapter):
                     )
                     # Standalone promo banners can be unbound. Use only this delivery row.
                     fees = set()
-                    for part in re.split(r"[，,；;｜|\n]", text):
+                    for part in re.split(r"(?<!\d)[，,](?!\d)|[；;｜|\n]", text):
                         part = part.strip()
                         if part in {"包邮", "免运费"}:
                             fees.add(0.0)
                         elif amount := re.fullmatch(
-                            r"(?:运费|配送费)[：:]?\s*[¥￥]?\s*(\d{1,6}(?:\.\d{1,2})?)元?",
+                            r"(?:运费|配送费)[：:]?\s*[¥￥]?\s*"
+                            r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)元?",
                             part,
                         ):
-                            fees.add(float(amount[1]))
+                            fees.add(_money_value(amount[1]))
                     if not unavailable and len(fees) == 1:
                         detail.shipping = fees.pop()
         return detail
@@ -526,9 +533,9 @@ class JDAdapter(BaseShoppingAdapter):
         # An advertised checkout, membership or new-customer price is not an unconditional price.
         price = None
         if observed.get("price_label") == "京东价" and re.fullmatch(
-            r"[¥￥]\s*\d+(\.\d{1,2})?", price_text
+            _JD_PRICE, price_text
         ):
-            price = float(price_text[1:].strip())
+            price = _money_value(price_text)
         availability = {"有货": True, "现货": True, "无货": False, "缺货": False, "售罄": False}
         return [SKU(
             sku_id=label, attributes={"型号": model, "显存": f"{memory[0]}GB"}, selected=True,
