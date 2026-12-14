@@ -717,6 +717,8 @@ def classify_purchase(
             ),
             "shipping": breakdown.shipping if breakdown else product.shipping,
             "base_total": breakdown.base_total if breakdown else None,
+            "applied_promotion": breakdown.applied_promotion if breakdown else None,
+            "applied_discount": breakdown.applied_discount if breakdown else 0,
         }
 
     def verified_product_id(product: Product) -> str | None:

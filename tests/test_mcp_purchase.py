@@ -224,6 +224,62 @@ def test_verify_price_url_keeps_the_offer_when_the_selected_sku_proves_the_terms
     assert not result["purchase"]["pending"] and not result["excluded"]
 
 
+def test_verify_price_choice_explains_the_applied_promotion(monkeypatch):
+    from decimal import Decimal
+
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from models.recommendation import PurchasePromotion
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+    detail = ProductDetail(
+        platform="taobao",
+        title="A4打印纸 500张",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={"delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    skus = [
+        SKU(
+            sku_id="a4",
+            attributes={"规格": "A4"},
+            selected=True,
+            available=True,
+            price=10,
+            price_verified=True,
+            purchase_promotions=[
+                PurchasePromotion(
+                    label="会员价",
+                    kind="order_discount",
+                    amount=Decimal("2"),
+                    eligible=True,
+                    checked_at=now_cn(),
+                )
+            ],
+        )
+    ]
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (detail, skus))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {"region": "测试地区"},
+    })
+
+    (choice,) = result["purchase"]["choices"]
+    assert (choice["base_total"], choice["total"]) == (10, 8)
+    assert choice["applied_promotion"] == "会员价"
+    assert choice["applied_discount"] == 2
+
+
 def test_verify_price_url_keeps_a_rejected_link_evidence(monkeypatch):
     from adapters.taobao import TaobaoAdapter
     from core.device import DeviceController

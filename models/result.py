@@ -129,6 +129,8 @@ class PurchaseChoice(BaseModel):
     unit_price: float | None = None
     shipping: float | None = None
     base_total: float | None = None
+    applied_promotion: str | None = None
+    applied_discount: float = 0
     checked_at: datetime | None = None
     matching_preferences: list[str] = Field(default_factory=list)
 
