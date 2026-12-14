@@ -839,7 +839,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     # 「2袋×整箱」末尾直接写整箱时，按整箱容器读取。
     normalized = re.sub(r"[×xX*＊]\s*整箱$", "整箱", normalized)
     # 「2袋装×3箱」里的「装」只是包装说明，不影响件数。
-    normalized = re.sub(r"(?<=[袋包盒瓶罐桶提箱件])装(?=[×xX*＊])", "", normalized)
+    normalized = re.sub(
+        r"(?<=[袋包盒瓶罐桶提箱件斤两克升a-zA-Z])装(?=[×xX*＊])", "", normalized
+    )
     # 「整箱装12瓶500ml」里的「整箱装」只是整箱说明，按「整箱」读取。
     normalized = re.sub(r"^整箱装(?=\d|\s)", "整箱", normalized)
     # 「12瓶整箱装」末尾的「整箱装」同样按整箱读取。
