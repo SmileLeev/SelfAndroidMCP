@@ -2634,6 +2634,20 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
         ]
         if len(measured) != 1 or len(counted) != 1:
             return None
+        if (
+            _unit(measured[0].unit)[0] == "mass"
+            and measured[0].pack_unit is None
+            and counted[0].pack_unit is not None
+            and _bare_unit(counted[0].unit) in {"张", "抽"}
+            and len(labels) > 2
+        ):
+            paper_layers = [
+                label for label in labels
+                if label is not measured[0] and label is not counted[0]
+            ]
+            if (paper := _layered_label(text, [counted[0], *paper_layers])) is not None:
+                # 「70g 500张/包 5包/箱」的克重是纸张规格，不参与整箱张数换算。
+                return paper
         # 「0.35g×12片×2板/盒×5盒/中包」：剂量与内容件数各占一段，后面继续按层连乘。
         base = measured[0]
         layers = [counted[0]] + [
@@ -3608,12 +3622,48 @@ def _discount_promotion_note(sku: SKU) -> str | None:
 def _ambiguous_total_piece_note(sku: SKU, request_unit: str) -> str | None:
     """总重与片数并列时，不能猜成每片含量或一份一片。"""
     target = _bare_unit(request_unit)
-    if target not in _CONTENT_UNITS:
-        return None
+    target_kind = _unit(request_unit)[0]
     for raw in sku.attributes.values():
         if not isinstance(raw, str):
             continue
         text = unicodedata.normalize("NFKC", raw).strip()
+        parsed = _parse_label(text)
+        if parsed is not None and parsed.pack_unit is not None:
+            total_kind = _unit(parsed.unit)[0]
+            piece_unit = _bare_unit(parsed.pack_unit)
+            if (
+                total_kind in {"mass", "volume"}
+                and piece_unit in _CONTENT_UNITS
+                and (target == piece_unit or target_kind == total_kind)
+            ):
+                compact = re.sub(r"\s*[×xX*＊]\s*", "×", text)
+                amounts = list(re.finditer(rf"{_NUMBER}\s*({_UNIT})", compact))
+                totals = [
+                    match for match in amounts if _unit(match[1])[0] == total_kind
+                ]
+                pieces = [
+                    match for match in amounts if _bare_unit(match[1]) == piece_unit
+                ]
+                explicit_per_piece = re.search(
+                    rf"{_NUMBER}\s*{_UNIT}\s*[/／]\s*{re.escape(piece_unit)}"
+                    rf"(?![a-zA-Z\u4e00-\u9fff])",
+                    compact,
+                ) or re.search(
+                    rf"(?:每|单)\s*{re.escape(piece_unit)}\s*{_NUMBER}\s*{_UNIT}",
+                    compact,
+                )
+                if len(totals) == 1 and len(pieces) == 1 and explicit_per_piece is None:
+                    first, second = sorted(
+                        (totals[0], pieces[0]), key=lambda match: match.start()
+                    )
+                    if re.search(r"\s", compact[first.end():second.start()]):
+                        return (
+                            f"规格面板把「{totals[0][0]}」与「{pieces[0][0]}」分层写在一起，"
+                            f"但未写明每{piece_unit}含量，读不出是每{piece_unit}含量还是合计计量；"
+                            "需在规格面板确认单件数量"
+                        )
+        if target not in _CONTENT_UNITS:
+            continue
         match = _TWO_AMOUNTS.search(text)
         if match is None or match.end() != len(text):
             # 只判断完整的「总量 + 件数」关系，不能截到「70g 500张/包」或公差的一段。

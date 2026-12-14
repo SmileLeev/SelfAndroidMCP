@@ -2915,6 +2915,9 @@ def test_purchase_size_converts_only_compatible_units(
         ({"规格": "70g 500张/包"}, "包", "1"),
         ({"规格": "70g 500张/包"}, "克", None),
         ({"规格": "80g A4 500张/包"}, "张", "500"),
+        ({"规格": "A4 70g 500张/包 5包/箱"}, "张", "2500"),
+        ({"规格": "A4 70g 500张/包 5包/箱"}, "包", "5"),
+        ({"规格": "A4 70g 500张/包 5包/箱"}, "g", None),
         # 「120目」「4寸」「16K 40页」这类规格前缀不是件数，后面的包装量照常读取。
         ({"规格": "120目 10张/包"}, "张", "10"),
         ({"规格": "120目 10张/包"}, "包", "1"),
@@ -7216,6 +7219,24 @@ def test_purchase_prefixed_total_and_piece_count_stay_pending(label: str) -> Non
     assert "合计计量" in reason and "确认" in reason
 
 
+@pytest.mark.parametrize(
+    "label",
+    ["500g 3片 2盒", "500g 2盒 3片", "3片 500g 2盒", "500g 3片×2盒"],
+)
+@pytest.mark.parametrize("target_unit", ["g", "片"])
+def test_purchase_layered_total_and_piece_count_stay_pending(
+    label: str, target_unit: str
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="layered-total-pieces", attributes={"规格": label})
+    request = PurchaseRequirements(unit=target_unit)
+    assert package_in_request_units(sku, request, None) is None
+    reason = quantity_gap_reason(sku, request, None)
+    assert reason is not None and "合计计量" in reason
+
+
 @pytest.mark.parametrize("label", ["2件75折", "买2件8折", "3件8.5折", "三件八折"])
 def test_purchase_discount_promotion_explains_the_pending_reason(label: str) -> None:
     from models.sku import SKU
@@ -7450,6 +7471,11 @@ def test_purchase_three_level_pack_labels_are_read(
         ("500g×2袋×6提×4箱", "g", "24000"),
         ("500g×2袋×6提×4箱", "袋", "48"),
         ("500g×2袋×6提×4箱", "箱", "4"),
+        # 明确用乘号写出每片含量时仍按层换算；没有乘号只能确认外层箱数。
+        ("500g×3片 2盒", "g", "3000"),
+        ("500g×3片 2盒", "片", "6"),
+        ("500g×3片 2盒", "盒", "2"),
+        ("500g 3片 2盒", "盒", "2"),
         ("100片/包 3包/盒 6盒/箱", "片", "1800"),
         ("100片/包 3包/盒 6盒/箱", "包", "18"),
         ("500g/袋，2包/盒，12盒/箱", "g", "12000"),
