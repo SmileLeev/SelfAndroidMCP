@@ -231,7 +231,8 @@ def _package_amount(
     else:
         return None, (
             f"页面未标注单件容量，无法换算为「{request.unit}」；"
-            "可改用按件计数的单位，或在规格面板确认单件数量"
+            "可改用按件计数的单位、省略 purchase.unit 按整份规格购买，"
+            "或在规格面板确认单件数量"
         )
 
     source, source_scale = _unit(unit)
@@ -251,7 +252,7 @@ def _package_amount(
     else:
         return None, (
             f"页面包装单位为「{unit}」，与 purchase.unit「{request.unit}」不能换算；"
-            "可改用页面标注的单位"
+            "可改用页面标注的单位，或省略 purchase.unit 按整份规格购买"
         )
     if converted <= 0:
         return None, "页面标注的包装量不是正数，需在规格面板重新确认单件数量"

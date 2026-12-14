@@ -2911,6 +2911,8 @@ def test_purchase_quantity_gap_explains_what_to_confirm(
     assert "quantity" in pending.missing
     assert needle in pending.checks["quantity"]
     assert needle in pending.checks["total"]
+    assert "省略 purchase.unit" in pending.checks["quantity"]
+    assert "省略 purchase.unit" in pending.checks["total"]
 
 
 def test_purchase_resume_keeps_verification_budget_after_later_page_failure() -> None:
