@@ -3969,6 +3969,32 @@ def _discount_promotion_note(sku: SKU) -> str | None:
     return None
 
 
+def _mixed_added_amount_note(sku: SKU) -> str | None:
+    """不同物理维度相加时，详情数量不能把整份规格压成单侧数量。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw).strip()
+        if not re.search(r"[+＋]", text) or _parse_label(text) is not None:
+            continue
+        parts = re.split(r"\s*[+＋]\s*", text)
+        added = [_parse_label(part.strip()) for part in parts]
+        if any(label is None for label in added):
+            continue
+        kinds = {
+            _unit(label.unit)[0]
+            for label in added
+            if label is not None and _physical_unit(label.unit)
+        }
+        if len(kinds) < 2:
+            continue
+        return (
+            f"规格面板把不同计量维度相加「{text}」，读不出一份规格的数量；"
+            "详情数量不能替代各成分的计量确认，需在规格面板确认"
+        )
+    return None
+
+
 def _ambiguous_total_piece_note(sku: SKU, request_unit: str) -> str | None:
     """总重与片数并列时，不能猜成每片含量或一份一片。"""
     target = _bare_unit(request_unit)
@@ -4012,30 +4038,33 @@ def _ambiguous_total_piece_note(sku: SKU, request_unit: str) -> str | None:
                             f"但未写明每{piece_unit}含量，读不出是每{piece_unit}含量还是合计计量；"
                             "需在规格面板确认单件数量"
                         )
-        if target not in _CONTENT_UNITS:
-            continue
         match = _TWO_AMOUNTS.search(text)
         if match is None or match.end() != len(text):
             # 只判断完整的「总量 + 件数」关系，不能截到「70g 500张/包」或公差的一段。
-            continue
-        before = text[: match.start()].rstrip()
-        if re.search(rf"(?:每|单)\s*{re.escape(target)}\s*$", before):
-            # 「每片1.2g 100片」已明确每片含量，不是总量歧义。
             continue
         first_is_total = _unit(match[2])[0] in {"mass", "volume"}
         second_is_total = _unit(match[4])[0] in {"mass", "volume"}
         if first_is_total == second_is_total:
             continue
+        total_unit = match[2] if first_is_total else match[4]
+        total_kind = _unit(total_unit)[0]
         piece_amount, piece_unit = (
             (match[3], match[4]) if first_is_total else (match[1], match[2])
         )
+        piece_name = _bare_unit(piece_unit)
+        if piece_name not in _CONTENT_UNITS:
+            continue
+        before = text[: match.start()].rstrip()
+        if re.search(rf"(?:每|单)\s*{re.escape(piece_name)}\s*$", before):
+            # 「每片1.2g 100片」已明确每片含量，不是总量歧义。
+            continue
         if (
-            _bare_unit(piece_unit) == target
+            (target == piece_name or target_kind == total_kind)
             and _positive_integer(piece_amount, minimum=1) is not None
         ):
             return (
                 f"规格面板同时写了「{match[1]}{match[2]}」与「{match[3]}{match[4]}」，"
-                f"读不出是每{target}含量还是合计计量，需在规格面板确认单件数量"
+                f"读不出是每{piece_name}含量还是合计计量，需在规格面板确认单件数量"
             )
     return None
 
@@ -4231,6 +4260,8 @@ def _package_amount(
         if total_conflict := _conflicting_total_note(sku):
             return None, total_conflict
         if sku.quantity is not None and detail_unit:
+            if mixed := _mixed_added_amount_note(sku):
+                return None, mixed
             if layered := _unreadable_layered_count_labels(sku):
                 return None, (
                     f"规格面板包装量「{layered[0]}」写了多段数量但读不出包装层级，"
