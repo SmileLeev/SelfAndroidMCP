@@ -17,7 +17,7 @@ _SLASH_COMBO_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})?\s*"
 )
 _MIXED_SLASH_LABEL = re.compile(
-    rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*"
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})?\s*[/／]\s*({_UNIT})\s*"
 )
 _COMBO_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
@@ -39,7 +39,9 @@ _TOTAL_PREFIX = re.compile(r"^(?:共|总|合计|总共)\s*")
 _TOTAL_COUNT_TAIL = re.compile(
     rf"^(?P<base>.+?)\s*(?:共|总|合计|总共)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
-_GIFT_TAIL = re.compile(r"\s*[+＋]\s*(?:赠品?|送|附赠|加赠)\s*$")
+_GIFT_TAIL = re.compile(
+    r"\s*(?:[+＋]\s*)?(?:送赠品?|赠品?|附赠|加赠|送)\s*$"
+)
 _DESCRIPTIVE_TAIL = re.compile(r"\s*[(（]([^()（）]*)[)）]\s*$")
 _CN_DIGITS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
@@ -171,6 +173,12 @@ def _expand_tail_parens(text: str) -> str | None:
 def _parse_mixed_slash(text: str, match: re.Match[str]) -> _ParsedLabel | None:
     """解析「3包×500张/包」「500张×20包/箱」这类带斜杠的组合标注。"""
     left_unit, right_unit, box_unit = match[2], match[4], match[5]
+    if right_unit is None:
+        # 「500ml×6/箱」：外层箱内件数未标量词时只按箱与单件容量换算。
+        count = _positive_integer(match[3])
+        if count is None or _is_multiplier(left_unit):
+            return None
+        return _ParsedLabel(text, Fraction(match[1]), left_unit, count, None, box_unit)
     if _is_multiplier(left_unit) and not _is_multiplier(right_unit):
         # 「3包×500张/包」把件数写在前面，每件数量仍按斜杠后的包装单位标注。
         count = _positive_integer(match[1], minimum=1)
@@ -256,6 +264,23 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = unicodedata.normalize("NFKC", text)
     normalized = re.sub(r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]\s*", "", normalized)
     normalized = _GIFT_TAIL.sub("", normalized)
+    normalized = re.sub(r"[×xX*＊]\s*(?=[(（])", "", normalized)
+    normalized = re.sub(r"(?<=[(（])[×xX*＊]\s*", "", normalized)
+    if normalized.startswith(("(", "（")) and normalized.endswith((")", "）")):
+        # 「(500g×2袋)」这类整体包在括号里的规格，去掉外层括号继续读取。
+        normalized = normalized[1:-1].strip()
+    if "=" in normalized:
+        left, _, right = normalized.partition("=")
+        left_label = _parse_label(left.strip())
+        if (
+            left_label is None
+            or left_label.amount != 1
+            or left_label.unit not in {"件", "个", "套", "份"}
+            or not right.strip()
+        ):
+            return None
+        # 「1件=500g×2袋」左侧声明一份规格的件数，数量仍按右侧包装组成读取。
+        normalized = right.strip()
     if expanded := _expand_tail_parens(normalized):
         normalized = expanded
     elif (tail := _DESCRIPTIVE_TAIL.search(normalized)) is not None:

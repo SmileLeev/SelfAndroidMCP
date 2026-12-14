@@ -4676,3 +4676,32 @@ def test_purchase_conflicting_parenthesized_total_stays_pending(label: str) -> N
     reason = quantity_gap_reason(sku, PurchaseRequirements(unit="g"), None)
     assert reason is not None
     assert "读不出单件数量" in reason
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("500ml×6/箱", "ml", "3000"),
+        ("500ml×6/箱", "箱", "1"),
+        ("500ml*6/箱", "ml", "3000"),
+        ("1件=500g×2袋", "g", "1000"),
+        ("1件=500g×2袋", "袋", "2"),
+        ("1件=500ml×6瓶", "瓶", "6"),
+        ("500g×(2袋)", "袋", "2"),
+        ("500g(×2袋)", "g", "1000"),
+        ("(500g×2袋)", "袋", "2"),
+        ("500g×2袋送赠品", "袋", "2"),
+        ("500g×2袋 赠品", "g", "1000"),
+    ],
+)
+def test_purchase_variant_pack_notations_are_read(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="variant", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
