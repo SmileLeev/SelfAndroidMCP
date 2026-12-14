@@ -207,7 +207,7 @@ _COUNT_STRUCTURE = re.compile(
 _OUTER_UNITS = {"箱", "盒", "提", "桶", "件"}
 
 # 一箱装多件商品时，只有这些量词代表外层整箱，用于排列多个件数字段的上下层。
-_CARTON_UNITS = {"箱", "件", "提", "桶"}
+_CARTON_UNITS = {"箱", "件", "提", "桶", "条"}
 
 # 写在标注末尾、可以代表一份整份规格的外层容器；中包常见于药品与抽纸。
 _OUTERMOST_UNITS = _CARTON_UNITS | {"中包"}
@@ -227,10 +227,11 @@ _CARTON_KEY = "装箱"
 _CONTAINER_RANK = {
     "片": 0, "颗": 0, "粒": 0, "丸": 0, "枚": 0, "抽": 0,
     "包": 1, "袋": 1, "瓶": 1, "罐": 1, "听": 1, "坛": 1, "卷": 1,
-    "支": 1, "条": 1, "筒": 1, "个": 1, "只": 1, "套": 1,
+    "支": 1, "筒": 1, "个": 1, "只": 1, "套": 1,
     "板": 2, "排": 2, "组": 2, "捆": 2, "中包": 2,
     "盒": 3,
-    "提": 4, "桶": 4,
+    # 「条」既可按件计数的内层（服饰），也可是药品的整条外层（5盒/条）。
+    "提": 4, "桶": 4, "条": 4,
     "箱": 5, "件": 5,
 }
 
@@ -891,6 +892,11 @@ _PREFIX_DIMENSION = re.compile(
     rf"{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|m)?\s*[×xX*＊]\s*{_NUMBER}\s*"
     rf"(?:毫米|厘米|公分|mm|cm|m)(?![a-zA-Z])"
 )
+# 「2条装 90×200cm」「500g×2袋 40×40cm」末尾的尺寸同样只说明大小。
+_SUFFIX_DIMENSION = re.compile(
+    rf"\s*{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|m)?\s*[×xX*＊]\s*{_NUMBER}\s*"
+    rf"(?:毫米|厘米|公分|mm|cm|m)\s*$"
+)
 # 前缀里的「5号」「7号」是电池等商品的型号，不是件数。
 _PREFIX_SIZE = re.compile(rf"(?<!\d){_NUMBER}\s*号")
 # 「1段 400g」「2段 900g」里的段数是奶粉的适用阶段，不是件数。
@@ -928,6 +934,13 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
+    # 「2条装 90×200cm」末尾的尺寸只说明规格大小，去掉后按前面的包装量读取。
+    if (
+        (dimensionless := _SUFFIX_DIMENSION.sub("", normalized).strip())
+        and dimensionless != normalized.strip()
+        and re.search(r"\d", dimensionless)
+    ):
+        normalized = dimensionless
     # 「净重10kg（毛重11kg）」「500g×2袋（毛重1.1kg）」括号里的快递毛重不是标称量。
     normalized = re.sub(
         rf"\s*[(（]\s*毛重\s*[:：]?\s*{_NUMBER}\s*{_UNIT}\s*[)）]\s*$", "", normalized
