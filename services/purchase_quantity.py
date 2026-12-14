@@ -1262,6 +1262,14 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
             # 前后数量关系读不出，保持待确认。
             continue
         inner = _parse_label(normalized[match.start():].strip())
+        if inner is not None and any(
+            (amount := _QUANTITY_LABEL.fullmatch(token)) is not None
+            and _physical_unit(amount[2])
+            and _unit(amount[2])[0] == _unit(inner.unit)[0]
+            for token in prefix.split()
+        ):
+            # 前缀与后面写着同一类计量时，不能丢掉前一段再按后一段换算。
+            continue
         if (
             (color := _PREFIX_COLOR.fullmatch(prefix)) is not None
             and inner is not None
@@ -1706,6 +1714,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             if total_value[1] == combo_value[1]:
                 # 「500g 1kg×2」总量与组合件数对不上，读不出一份规格的真实容量。
                 return None
+    if area_tail := _CARTON_TAIL_LABEL.fullmatch(normalized):
+        area_base = _parse_label(area_tail["base"].strip())
+        if area_base is not None and _unit(area_base.unit)[0] == "area":
+            # 面积与片数已按一箱读取时，末尾箱数只放大箱数，不能重复乘片数。
+            if carton := _parse_carton_tail(text, normalized):
+                return carton
     if space_chain := _SPACE_CHAIN_LABEL.fullmatch(normalized):
         chain_units = (space_chain[2], space_chain[4], space_chain[6])
         if all(
@@ -2596,7 +2610,8 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
         for amount_label, count_label in ((first, second), (second, first)):
             count = _positive_integer(str(count_label.amount), minimum=1)
             if (
-                _physical_unit(amount_label.unit)
+                len(labels) == 2
+                and _physical_unit(amount_label.unit)
                 and amount_label.pack_unit is not None
                 and count_label.pack_unit is not None
                 and count is not None
