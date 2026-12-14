@@ -182,9 +182,17 @@ def _parse_mixed_slash(text: str, match: re.Match[str]) -> _ParsedLabel | None:
     if _is_multiplier(left_unit) and not _is_multiplier(right_unit):
         # 「3包×500张/包」把件数写在前面，每件数量仍按斜杠后的包装单位标注。
         count = _positive_integer(match[1], minimum=1)
-        if count is None or not _same_kind(left_unit, box_unit):
+        if count is None:
             return None
-        return _ParsedLabel(text, Fraction(match[3]), right_unit, count, left_unit)
+        if _same_kind(left_unit, box_unit):
+            return _ParsedLabel(text, Fraction(match[3]), right_unit, count, left_unit)
+        if left_unit in _OUTER_UNITS:
+            # 「3箱×500张/包」读不出每箱含几包，保持待确认。
+            return None
+        # 「6瓶×500g/箱」：件数在前、外箱在后，箱内是 6 瓶 500g。
+        return _ParsedLabel(
+            text, Fraction(match[3]), right_unit, count, left_unit, box_unit,
+        )
     if _is_multiplier(right_unit) and not _is_multiplier(left_unit):
         # 「500张×20包/箱」：外层箱里含 20 包，每包 500 张。
         count = _positive_integer(match[3])
