@@ -130,6 +130,46 @@ def test_verify_price_returns_one_shot_verified_offer(monkeypatch):
     assert (choice["unit_price"], choice["total"]) == (0.02, 10)
 
 
+def test_verify_price_url_without_detail_id_reports_the_missing_identity(monkeypatch):
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+    detail = ProductDetail(
+        platform="taobao",
+        title="A4打印纸 500张",
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    skus = [
+        SKU(
+            sku_id="a4",
+            attributes={"规格": "A4"},
+            selected=True,
+            available=True,
+            price=10,
+            price_verified=True,
+        )
+    ]
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (detail, skus))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {"region": "测试地区"},
+    })
+
+    assert not result["products"] and not result["excluded"]
+    (pending,) = result["purchase"]["pending"]
+    assert "identity" in pending["missing"]
+    assert "详情页未读到商品编号" in pending["checks"]["identity"]
+
+
 def test_verify_price_url_pending_offer_reports_the_next_step(monkeypatch):
     from adapters.taobao import TaobaoAdapter
     from core.device import DeviceController
