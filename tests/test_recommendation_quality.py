@@ -2969,6 +2969,38 @@ def test_purchase_multilayer_carton_panel_becomes_a_one_shot_orderable_offer() -
     assert choice.total == 120
 
 
+def test_purchase_middle_pack_unit_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=12, unit="盒", region="测试地区")
+    product = Product(
+        platform="taobao", title="东北大米 500g", product_id="673",
+        product_url="https://item.taobao.com/item.htm?id=673",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="东北大米 500g 真空盒装", product_id="673",
+        product_url="https://item.taobao.com/item.htm?id=673", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="middle-box", attributes={"包装量": "500g/袋，2袋/盒，12盒/箱"},
+        selected=True, available=True, price=120, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 12, "盒")
+    assert choice.total == 120
+
+
 def test_purchase_bag_wording_reads_as_the_same_package() -> None:
     from fractions import Fraction
 
@@ -5283,6 +5315,7 @@ def test_purchase_three_level_pack_labels_are_read(
         # 「整箱装」只是整箱说明，「1箱=…」左侧声明一份规格的容器。
         ("整箱装12瓶500ml", "ml", "6000"),
         ("整箱装 12瓶/箱 500ml", "ml", "6000"),
+        ("1件装12瓶500ml", "ml", "6000"),
         ("1箱=500g×2袋", "g", "1000"),
         ("一箱=12瓶×500ml", "ml", "6000"),
         # 末尾直接写外层件数时，即使外层是盒也按该层数连乘；写成分母的盒仍保持待确认。
@@ -5290,6 +5323,12 @@ def test_purchase_three_level_pack_labels_are_read(
         ("10片/板 2板/盒 5盒", "盒", "5"),
         ("500g/袋 2袋/盒 12盒", "g", "12000"),
         ("500g/袋 2袋/盒 12盒", "盒", "12"),
+        # 按多层包装的中间一层采购时，直接取该层在一份规格中的件数。
+        ("500g/袋，2袋/盒，12盒/箱", "盒", "12"),
+        ("500ml/瓶 12瓶/盒 6盒/箱", "盒", "6"),
+        ("500g×2袋×6提×4箱", "提", "24"),
+        ("100抽/包×6包/提×4提/箱", "提", "4"),
+        ("500g×2袋×12盒×4箱", "盒", "48"),
         # 末尾只写数量时按同一包装层继续相乘。
         ("500g×2袋×12", "g", "12000"),
         ("500g×2袋×12", "袋", "24"),

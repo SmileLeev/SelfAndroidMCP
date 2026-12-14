@@ -166,6 +166,7 @@ class _ParsedLabel(NamedTuple):
     pack_unit: str | None = None
     outer_unit: str | None = None
     outer_count: int = 1
+    layers: tuple[tuple[str, int], ...] = ()
 
     @property
     def total(self) -> Fraction:
@@ -627,6 +628,8 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = re.sub(r"(?<=[袋包盒瓶罐桶提箱件])装(?=[×xX*＊])", "", normalized)
     # 「整箱装12瓶500ml」里的「整箱装」只是整箱说明，按「整箱」读取。
     normalized = re.sub(r"^整箱装(?=\d|\s)", "整箱", normalized)
+    # 「1件装12瓶500ml」里的「装」只是包装说明，件数与单件容量仍按后面标注读取。
+    normalized = re.sub(r"(?<=[件个套只台])(装)(?=\d)", "", normalized)
     if "层" in normalized:
         stripped = _LAYER_SPEC.sub("", normalized).strip()
         if stripped != normalized and re.search(r"[×xX*＊]", stripped):
@@ -942,17 +945,27 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
             return None
     count = 1
     outer_count = 1
+    factors: list[int] = []
     for index, layer in enumerate(layers):
         factor = _positive_integer(str(layer.amount), minimum=1)
         if factor is None:
             return None
+        factors.append(factor)
         if index == len(layers) - 1 and layer.pack_unit is None:
             # 末尾直接写整箱数（如「×4箱」）时，一份规格含该箱数。
             outer_count = factor
         else:
             count *= factor
+    last = layers[-1]
+    running = factors[-1] if last.pack_unit is None else factors[-1] * outer_count
+    layer_counts = [(last.unit, running)]
+    for layer, factor in zip(reversed(layers[:-1]), reversed(factors[:-1]), strict=True):
+        running *= factor
+        layer_counts.append((layer.unit, running))
+    layer_counts.reverse()
     return _ParsedLabel(
         text, base.amount, base.unit, count, layers[0].unit, outermost, outer_count,
+        tuple(layer_counts),
     )
 
 
@@ -1230,6 +1243,14 @@ def _unreadable_labels(sku: SKU) -> list[str]:
     return sorted(labels)
 
 
+def _layer_count(label: _ParsedLabel, request_unit: str) -> Fraction | None:
+    """按多层包装的中间一层采购时，直接取该层在一份规格中的件数。"""
+    for unit, count in label.layers:
+        if _same_pack_unit(unit, request_unit):
+            return Fraction(count)
+    return None
+
+
 def _package_amount(
     sku: SKU, request: PurchaseRequirements, detail_unit: str | None
 ) -> tuple[Fraction | None, str | None]:
@@ -1324,6 +1345,9 @@ def _package_amount(
     ):
         # 按整箱采购时，一份规格就是标注的外层箱数。
         converted = Fraction(label.outer_count)
+    elif label is not None and (layer := _layer_count(label, request.unit)) is not None:
+        # 多层包装按中间一层采购时，取该层在一份规格中的件数。
+        converted = layer
     elif target in _ITEM_UNITS:
         # 按件数采购时，一份规格就是一件，规格里标注的净含量不改变件数。
         converted = Fraction(1)
