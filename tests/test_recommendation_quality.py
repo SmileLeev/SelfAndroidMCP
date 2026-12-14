@@ -3977,13 +3977,22 @@ def test_low_stock_label_stays_pending_when_the_selected_stock_is_unread() -> No
 
 
 @pytest.mark.parametrize(
-    "label",
+    ("label", "unit", "comparable"),
     [
-        "仅剩最后2件", "库存只剩 2 个", "还剩2套", "最后2件！", "剩2件", "仅剩2袋",
-        "最后2听", "只剩2坛",
+        ("仅剩最后2件", "件", True),
+        ("库存只剩 2 个", "个", True),
+        ("还剩2套", "套", True),
+        ("最后2件！", "件", True),
+        ("剩2件", "件", True),
+        # 袋、听、坛读不出与 500 张一份规格的换算关系，只引用原提示要求核对。
+        ("仅剩2袋", "袋", False),
+        ("最后2听", "听", False),
+        ("只剩2坛", "坛", False),
     ],
 )
-def test_combined_low_stock_labels_keep_the_remaining_count(label: str) -> None:
+def test_combined_low_stock_labels_keep_the_remaining_count(
+    label: str, unit: str, comparable: bool
+) -> None:
     from services.recommendation import classify_purchase, collect_purchase_evidence
 
     product, detail, skus, request = _purchase_probe(
@@ -3995,9 +4004,70 @@ def test_combined_low_stock_labels_keep_the_remaining_count(label: str) -> None:
     assert not verified
     (pending,) = result.pending
     assert pending.missing == ["stock"]
+    if comparable:
+        assert pending.checks["stock"] == (
+            f"详情页提示「{label}」，需确认所选规格库存能否覆盖一次购买所需 3 {unit}"
+        )
+    else:
+        assert pending.checks["stock"] == (
+            f"详情页提示「{label}」，需在规格面板确认所选规格库存能否覆盖一次购买"
+        )
+
+
+def test_low_stock_hint_in_a_contained_unit_blocks_a_box_order() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _box_low_stock_probe("仅剩5包")
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (pending,) = result.pending
+    assert pending.missing == ["stock"]
     assert pending.checks["stock"] == (
-        f"详情页提示「{label}」，需确认所选规格库存能否覆盖一次购买所需 3 件"
+        "详情页提示「仅剩5包」，需确认所选规格库存能否覆盖一次购买所需 20 包"
     )
+
+
+def test_low_stock_hint_in_the_box_unit_covers_the_order() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _box_low_stock_probe("仅剩2箱")
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 1, "箱")
+    assert choice.total == 100
+
+
+def _box_low_stock_probe(stock_label: str):
+    from models.product import ProductDetail
+    from models.sku import SKU
+
+    request = PurchaseRequirements(quantity=1, unit="箱", region="测试地区")
+    product = Product(
+        platform="taobao", title="晨光 A4 打印纸 500张", product_id="666",
+        product_url="https://item.taobao.com/item.htm?id=666",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="晨光 A4 打印纸 500张复印纸", product_id="666",
+        product_url="https://item.taobao.com/item.htm?id=666", shipping=0,
+        specifications={
+            "delivery_region": "测试地区",
+            "observed_sku_prices": {"stock_label": stock_label},
+        },
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="box", attributes={"包装量": "500张×20包/箱"}, selected=True,
+        available=True, price=100, price_verified=True,
+    )
+    return product, detail, [sku], request
 
 
 def test_stock_warning_is_quoted_when_the_label_has_extra_text() -> None:
@@ -4745,7 +4815,23 @@ def test_purchase_three_level_label_matches_detail_box_count() -> None:
 def test_low_stock_labels_with_remaining_stock_wording(label: str, count: int) -> None:
     from services.recommendation import _low_stock_label
 
-    assert _low_stock_label({"stock_label": label}) == (label, count)
+    assert _low_stock_label({"stock_label": label}) == (label, count, "件")
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("仅剩3包", ("仅剩3包", 3, "包")),
+        ("最后2瓶", ("最后2瓶", 2, "瓶")),
+        ("只剩5箱", ("只剩5箱", 5, "箱")),
+    ],
+)
+def test_low_stock_labels_keep_the_page_unit(
+    label: str, expected: tuple[str, int, str]
+) -> None:
+    from services.recommendation import _low_stock_label
+
+    assert _low_stock_label({"stock_label": label}) == expected
 
 
 @pytest.mark.parametrize("label", ["库存充足", "商品编号3件", "3件"])

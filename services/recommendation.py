@@ -6,6 +6,7 @@ import unicodedata
 from collections import Counter
 from datetime import UTC, datetime
 from decimal import Decimal
+from fractions import Fraction
 from urllib.parse import urlsplit
 
 from models.product import Product, ProductDetail
@@ -230,11 +231,11 @@ _LOW_STOCK_MODIFIERS = (
 _LOW_STOCK_SUFFIXES = ("左右", "上下", "以内", "以上", "起", "库存", "余量")
 _STOCK_SUFFIX_WORDS = {"库存", "余量"}
 _LOW_STOCK_TAIL = re.compile(
-    r"(\d{1,6})\s*[件个套台份包箱盒瓶条张枚袋罐桶提卷支根块片本组听坛]"
+    r"(\d{1,6})\s*([件个套台份包箱盒瓶条张枚袋罐桶提卷支根块片本组听坛])"
 )
 
 
-def _low_stock_label(prices: object) -> tuple[str, int] | None:
+def _low_stock_label(prices: object) -> tuple[str, int, str] | None:
     """识别“最后 3 件”“仅剩最后2件”“最后1件左右”这类低库存提示。"""
     if not isinstance(prices, dict):
         return None
@@ -268,7 +269,36 @@ def _low_stock_label(prices: object) -> tuple[str, int] | None:
     if not stripped and not stock_suffix:
         return None
     match = _LOW_STOCK_TAIL.fullmatch(text)
-    return (label.strip(), int(match[1])) if match else None
+    return (label.strip(), int(match[1]), match[2]) if match else None
+
+
+def _amount_text(value: Fraction) -> str:
+    if value.denominator == 1:
+        return str(value.numerator)
+    return f"{float(value):g}"
+
+
+def _low_stock_reason(
+    hint: tuple[str, int, str],
+    packages: int,
+    sku: SKU,
+    detail_unit: str | None,
+) -> str | None:
+    """按提示里的量词换算一次购买所需数量，数量不足或换算不了时给出复核原因。"""
+    label, count, unit = hint
+    per_package = package_in_request_units(
+        sku, PurchaseRequirements(unit=unit), detail_unit
+    )
+    if per_package is None:
+        # 提示里的量词读不出与一份规格的换算关系，不能据此判定库存充足。
+        return f"详情页提示「{label}」，需在规格面板确认所选规格库存能否覆盖一次购买"
+    needed = packages * per_package
+    if count >= needed:
+        return None
+    return (
+        f"详情页提示「{label}」，需确认所选规格库存能否覆盖一次购买所需 "
+        f"{_amount_text(needed)} {unit}"
+    )
 
 
 def _region_covers(requested: str, observed: object) -> bool:
@@ -670,15 +700,14 @@ def collect_purchase_evidence(
                             f"少于一次购买所需 {packages} 件"
                         ),
                     )
-                elif low_stock is not None and low_stock[1] < packages:
+                elif low_stock is not None and (
+                    stock_reason := _low_stock_reason(low_stock, packages, sku, unit_hint)
+                ):
                     evidence["stock"] = PurchaseEvidence(
                         status="unknown",
                         source=detail.data_source,
                         checked_at=detail.collected_at,
-                        reason=(
-                            f"详情页提示「{low_stock[0]}」，"
-                            f"需确认所选规格库存能否覆盖一次购买所需 {packages} 件"
-                        ),
+                        reason=stock_reason,
                     )
                 total_price, breakdown = price_purchase_offer(
                     package_price=package_price,
