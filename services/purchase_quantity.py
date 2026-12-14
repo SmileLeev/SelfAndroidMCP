@@ -161,6 +161,9 @@ _OUTER_UNITS = {"箱", "盒", "提", "桶", "件"}
 # 一箱装多件商品时，只有这些量词代表外层整箱，用于排列多个件数字段的上下层。
 _CARTON_UNITS = {"箱", "件", "提", "桶"}
 
+# 「装箱」字段里只有「箱」「件」写的是购买箱数，桶、提仍可能是箱内件数。
+_WHOLE_CARTON_UNIT_COUNTS = {"箱", "件"}
+
 # 「盒装500ml×12瓶」「箱装500ml×12瓶」前缀写的是整份规格的容器。
 _PACKAGING_PREFIX = re.compile(
     r"^(?P<unit>" + "|".join(sorted(_COUNT_UNITS, key=len, reverse=True)) + r")装(?=\s*\d)"
@@ -197,8 +200,13 @@ class _ParsedLabel(NamedTuple):
         return self.amount * self.count * self.outer_count
 
 
+# 页面对同一层内容会用不同量词（「30颗/盒」与「30粒/盒」「10个」与「10只」），按同一量词换算。
+_UNIT_ALIASES = {"粒": "颗", "丸": "颗", "个": "只", "根": "支", "枝": "支"}
+
+
 def _unit(value: str) -> tuple[str, int]:
     normalized = unicodedata.normalize("NFKC", value).strip().casefold()
+    normalized = _UNIT_ALIASES.get(normalized, normalized)
     return _UNITS.get(normalized, (normalized, 1))
 
 
@@ -1059,6 +1067,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             return None
         return _ParsedLabel(text, amount[0], amount[1], count, factor[1])
     if match := _COUNT_FIRST_LABEL.fullmatch(normalized):
+        if _unit(match[3])[0] == "length":
+            # 「45×50cm」「20×30cm」是商品尺寸，不是每份件数，不能当作包装量。
+            return None
         count = _positive_integer(match[1])
         if count is None:
             return None
@@ -1290,7 +1301,8 @@ def _carton_count_label(label: _ParsedLabel) -> _ParsedLabel | None:
     """「装箱：12盒」只写箱内件数时按「12盒/箱」读取，避免一整箱被当成一盒。"""
     if label.outer_unit is not None or label.pack_unit is not None:
         return None
-    if not _pack_count(label) or label.unit in _CARTON_UNITS:
+    if not _pack_count(label) or label.unit in _WHOLE_CARTON_UNIT_COUNTS:
+        # 「装箱：2箱」「装箱：1件」写的是购买箱数，不是箱内件数。
         return None
     return _parse_label(f"{label.text}/箱")
 
@@ -1421,6 +1433,9 @@ def _combine_pack_count(
 ) -> _ParsedLabel | None:
     if base.pack_unit is not None and not _same_pack_unit(base.pack_unit, extra.unit):
         return None
+    if _unit(base.unit)[0] == _unit(extra.unit)[0]:
+        # 「500张」与「500张/包」是同一量词的重复或冲突标注，不能相乘。
+        return None
     pack_unit, outer_unit, outer_count = extra.unit, extra.outer_unit, extra.outer_count
     if extra.outer_unit is None and extra.pack_unit is not None:
         # 「整箱12瓶」与净含量合并后仍要保留整箱单位，避免按箱核价时丢失。
@@ -1431,22 +1446,44 @@ def _combine_pack_count(
     )
 
 
+# 写在包装层上的内容量词（「100只/卷」「500张/包」「10卷/提」），这类标注给出的是每层内容量。
+_CONTENT_UNITS = {
+    "只", "张", "片", "粒", "枚", "块", "丸", "抽", "根", "支", "条", "颗", "双", "对",
+    "卷",
+}
+
+
+def _base_rank(label: _ParsedLabel) -> tuple[int, int, int, Fraction]:
+    """选择基准标注：物理计量优先，其次是内容件数，最后才是纯包装层数。"""
+    kind, _ = _unit(label.unit)
+    if kind in {"mass", "volume", "length"}:
+        group = 0
+    elif _bare_unit(label.unit) in _CONTENT_UNITS:
+        group = 1
+    else:
+        group = 2
+    # 同类标注里优先取已标明包装层的一侧（「100只/卷」先于「5卷」）。
+    return (
+        group,
+        group == 1 and label.pack_unit is None,
+        _CONTAINER_RANK.get(_bare_unit(label.unit), 6),
+        label.amount,
+    )
+
+
 def _merge_pack_count_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
     """规格面板把容量与件数拆成多个字段时，按「容量×内层件数×整箱数」合并。"""
-    if len(labels) < 2:
+    if len(labels) < 2 or len(labels) > 3:
         return labels
-    base_labels = [label for label in labels if not _pack_count(label)]
-    extras = [label for label in labels if _pack_count(label)]
-    if len(base_labels) != 1 or not 1 <= len(extras) <= 2:
+    ordered = sorted(labels, key=_base_rank)
+    if _base_rank(ordered[0])[0] == 2:
+        # 没有可换算的内容量时，多个包装件数字段读不出上下层关系。
         return labels
+    extras = ordered[1:]
     if sum(label.unit in _CARTON_UNITS for label in extras) > 1:
         # 两个字段都写的是箱子时读不出上下层关系，保持待确认。
         return labels
-    # 小容器在内、大容器在外，量词大小读不出时再按件数从小到大。
-    extras.sort(key=lambda label: (
-        _CONTAINER_RANK.get(_bare_unit(label.unit), 6), label.amount,
-    ))
-    merged = base_labels[0]
+    merged = ordered[0]
     for extra in extras:
         attached = _attach_pack_count(merged, extra)
         if attached is None:
@@ -1611,6 +1648,14 @@ def _layer_count(label: _ParsedLabel, request_unit: str) -> Fraction | None:
     return None
 
 
+def _mentions_unit(label: _ParsedLabel, target: str) -> bool:
+    """标注的单件量、包装层或中间层里是否写到了该量词。"""
+    units = (label.unit, label.pack_unit, label.outer_unit)
+    return any(unit is not None and _unit(unit)[0] == target for unit in units) or any(
+        _unit(unit)[0] == target for unit, _ in label.layers
+    )
+
+
 def _package_amount(
     sku: SKU, request: PurchaseRequirements, detail_unit: str | None
 ) -> tuple[Fraction | None, str | None]:
@@ -1627,7 +1672,7 @@ def _package_amount(
             and detail_unit is not None
             and _unit(detail_unit)[0] == target_unit
         )
-        and not any(_unit(label.unit)[0] == target_unit for label in labels)
+        and not any(_mentions_unit(label, target_unit) for label in labels)
     ):
         # 按件数采购时，一份规格就是一件，页面标注的净含量或约数不影响件数。
         return Fraction(1), None

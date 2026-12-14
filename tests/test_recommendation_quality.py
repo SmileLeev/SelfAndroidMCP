@@ -2625,6 +2625,29 @@ def test_purchase_size_converts_only_compatible_units(
         # 每片重量写在前面时，片数按件数读取，不能少算成一份一件。
         ({"规格": "1.2g×100片"}, "片", "100"),
         ({"规格": "1.2g×100片"}, "g", "120"),
+        # 内容量写在包装层上时，按「每层内容量 × 层数」换算，不能按一份一件猜测。
+        ({"规格": "100只/卷", "包装": "3卷"}, "卷", "3"),
+        ({"规格": "100只/卷", "包装": "3卷"}, "只", "300"),
+        ({"规格": "100只/盒", "装箱": "10盒"}, "盒", "10"),
+        ({"规格": "100只/盒", "装箱": "10盒"}, "只", "1000"),
+        ({"规格": "100只/盒", "装箱": "10盒"}, "箱", "1"),
+        ({"净含量": "5L/桶", "装箱": "4桶"}, "桶", "4"),
+        ({"净含量": "5L/桶", "装箱": "4桶"}, "L", "20"),
+        ({"净含量": "5L/桶", "装箱": "4桶"}, "箱", "1"),
+        ({"规格": "250ml", "数量": "100只/包"}, "只", "100"),
+        ({"规格": "250ml", "数量": "100只/包"}, "包", "1"),
+        # 商品尺寸不是每份件数，不能当作包装量参与换算。
+        ({"规格": "45×50cm", "数量": "100只/卷", "包装": "5卷"}, "卷", "5"),
+        ({"规格": "45×50cm", "数量": "100只/卷", "包装": "5卷"}, "只", "500"),
+        ({"规格": "45×50cm", "数量": "100只/卷", "包装": "5卷"}, "cm", None),
+        # 卷是最内层内容量，按提、箱逐层读取。
+        ({"规格": "10卷/提", "装箱": "6提"}, "卷", "60"),
+        ({"规格": "10卷/提", "装箱": "6提"}, "提", "6"),
+        ({"规格": "10卷/提", "装箱": "6提"}, "箱", "1"),
+        # 页面对同一层内容会用不同量词，按同一量词换算。
+        ({"规格": "30颗/盒", "包装": "4盒"}, "粒", "120"),
+        ({"规格": "30颗/盒", "包装": "4盒"}, "盒", "4"),
+        ({"规格": "50×70cm", "数量": "10只"}, "个", "10"),
     ],
 )
 def test_purchase_size_combines_pack_multiplier_attributes(
@@ -3189,6 +3212,39 @@ def test_purchase_middle_pack_unit_becomes_a_one_shot_orderable_offer() -> None:
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (1, 12, "盒")
     assert choice.total == 120
+
+
+def test_purchase_content_per_roll_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=8, unit="卷", region="测试地区")
+    product = Product(
+        platform="taobao", title="垃圾袋 45×50cm", product_id="674",
+        product_url="https://item.taobao.com/item.htm?id=674",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="垃圾袋 45×50cm 加厚", product_id="674",
+        product_url="https://item.taobao.com/item.htm?id=674", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="per-roll", attributes={"规格": "45×50cm", "数量": "100只/卷", "包装": "5卷"},
+        selected=True, available=True, price=25, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    # 一份规格含 5 卷，8 卷需要买 2 份。
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 10, "卷")
+    assert (choice.unit_price, choice.total) == (5, 50)
 
 
 def test_purchase_folded_bag_layer_becomes_a_one_shot_orderable_offer() -> None:
