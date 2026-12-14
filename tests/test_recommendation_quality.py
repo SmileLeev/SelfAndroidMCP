@@ -2831,3 +2831,120 @@ def test_ocr_listing_without_id_requires_matching_title_and_verified_link() -> N
     detail.title = "晨光A4复印打印纸80g500张办公用纸"
     collect_purchase_evidence(product, detail, [], request)
     assert product.purchase_evidence["identity"].status == "unknown"
+
+
+def _purchase_probe(*, detail_title: str, available_packages: int | None = None,
+                    stock_label: str | None = None, attributes: dict[str, str] | None = None,
+                    quantity: int = 1500):
+    from models.product import ProductDetail
+    from models.sku import SKU
+
+    request = PurchaseRequirements(quantity=quantity, unit="张", region="测试地区")
+    product = Product(
+        platform="taobao", title="晨光 A4 打印纸 500张", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    specifications: dict[str, object] = {"delivery_region": "测试地区"}
+    if available_packages is not None:
+        specifications["available_packages"] = available_packages
+    if stock_label is not None:
+        specifications["observed_sku_prices"] = {
+            "price_label": "发起拼单", "prominent_price": "¥10", "stock_label": stock_label,
+        }
+    detail = ProductDetail(
+        platform="taobao", title=detail_title, product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123", shipping=0,
+        specifications=specifications,
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="500张", attributes=attributes or {"数量": "500张"}, selected=True,
+        available=True, price=10, price_verified=True,
+    )
+    return product, detail, [sku], request
+
+
+def test_a_generic_detail_title_is_not_shown_as_the_product_title() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="商品详情", available_packages=3, quantity=500,
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    assert product.title == "晨光 A4 打印纸 500张"
+    (choice,) = result.choices
+    assert choice.title == "晨光 A4 打印纸 500张"
+
+
+def test_a_generic_detail_title_is_reported_as_not_a_product_title() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="商品详情", attributes={"颜色": "黑色"}, quantity=500,
+    )
+    request = request.model_copy(update={"required_title_terms": ["500张"]})
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (pending,) = result.pending
+    check = pending.checks["sku"]
+    assert "「商品详情」不是商品标题" in check
+    assert "500张" in check
+    assert "详情标题与已选规格" not in check
+
+
+def test_multi_package_purchase_reports_the_insufficient_stock() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="晨光 A4 打印纸 500张", available_packages=2,
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+
+    assert not verified and not result.pending
+    (item,) = excluded
+    assert item.reason == "purchase:stock"
+    assert item.evidence_reasons == {
+        "stock": "详情页显示目标规格可购 2 件，少于一次购买所需 3 件",
+    }
+
+
+def test_multi_package_purchase_verifies_without_a_read_stock_count() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="晨光 A4 打印纸 500张",
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (3, 1500, "张")
+
+
+def test_low_stock_label_reports_the_remaining_packages() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="晨光 A4 打印纸 500张", stock_label="最后2件",
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+
+    assert not verified and not result.pending
+    (item,) = excluded
+    assert item.reason == "purchase:stock"
+    assert item.evidence_reasons == {
+        "stock": "详情页提示「最后2件」，不足以覆盖一次购买所需 3 件",
+    }

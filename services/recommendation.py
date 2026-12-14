@@ -159,14 +159,43 @@ def _contains_title_term(title: str, term: str) -> bool:
 
 
 def _missing_detail_terms(
-    detail: ProductDetail, sku: SKU, request: PurchaseRequirements
+    detail_title: str, sku: SKU, request: PurchaseRequirements
 ) -> list[str]:
     """列表标题之外，已选规格与详情标题也须覆盖必要条件。"""
-    observed = _canonical_attribute(detail.title + " " + " ".join(sku.attributes.values()))
+    observed = _canonical_attribute(detail_title + " " + " ".join(sku.attributes.values()))
     return [
         value for value in request.required_title_terms
         if (term := _canonical_attribute(value)) and not _contains_title_term(observed, term)
     ]
+
+
+_GENERIC_TITLES = {
+    "商品", "商品详情", "商品详情页", "商品介绍", "商品信息", "宝贝", "宝贝详情",
+    "详情", "选择规格", "规格", "购物车", "确认订单", "提交订单", "立即购买",
+}
+_PLATFORM_TITLES = {
+    "淘宝", "淘宝网", "手机淘宝", "天猫", "京东", "拼多多", "抖音", "抖音商城", "唯品会",
+}
+
+
+def _informative_title(title: str) -> bool:
+    """页签、按钮和平台名不能当作商品标题，否则会覆盖已读到的列表标题。"""
+    text = _canonical_attribute(title)
+    return len(text) >= 4 and text not in _GENERIC_TITLES and text not in _PLATFORM_TITLES
+
+
+_LOW_STOCK = re.compile(r"(?:最后|仅剩|只剩|库存仅剩?)\s*(\d{1,6})\s*件")
+
+
+def _low_stock_label(prices: object) -> tuple[str, int] | None:
+    """识别“最后 3 件”这类低库存提示，用于核对一次购买的数量。"""
+    if not isinstance(prices, dict):
+        return None
+    label = prices.get("stock_label")
+    if not isinstance(label, str):
+        return None
+    match = _LOW_STOCK.fullmatch(label.strip())
+    return (label.strip(), int(match[1])) if match else None
 
 
 def _canonical_attribute(value: str) -> str:
@@ -383,7 +412,7 @@ def collect_purchase_evidence(
                 checked_at=detail.collected_at, reason=reason,
             )
     if evidence.get("identity", PurchaseEvidence()).status == "confirmed":
-        if detail.title:
+        if _informative_title(detail.title):
             product.title = detail.title
         product.shop_name = detail.shop_name or product.shop_name
     if any(evidence.get(key, PurchaseEvidence()).status == "rejected"
@@ -427,11 +456,19 @@ def collect_purchase_evidence(
             source=detail.data_source, checked_at=detail.collected_at, reason=reason,
         )
     if sku is not None:
-        missing_terms = _missing_detail_terms(detail, sku, request)
+        title_is_product = _informative_title(detail.title)
+        missing_terms = _missing_detail_terms(
+            detail.title if title_is_product else "", sku, request,
+        )
         if missing_terms:
             terms = "、".join(missing_terms)
-            if detail.title.strip():
+            if title_is_product:
                 reason = f"详情标题与已选规格均未包含必要条件：{terms}"
+            elif detail.title.strip():
+                reason = (
+                    f"详情页标题「{detail.title.strip()}」不是商品标题，"
+                    f"已选规格也未包含必要条件：{terms}；需在详情页选中目标规格后重试"
+                )
             else:
                 reason = (
                     f"详情页未读到商品标题，已选规格也未包含必要条件：{terms}；"
@@ -489,14 +526,25 @@ def collect_purchase_evidence(
             if total and package_price is not None and shipping is not None and package_quantity:
                 packages, _ = total
                 stock = detail.specifications.get("available_packages")
-                if packages > 1 and (type(stock) is not int or stock < packages):
+                low_stock = _low_stock_label(prices)
+                if type(stock) is int and stock < packages:
                     evidence["stock"] = PurchaseEvidence(
-                        status="rejected" if type(stock) is int else "unknown",
+                        status="rejected",
                         source=detail.data_source,
                         checked_at=detail.collected_at,
                         reason=(
-                            None if type(stock) is int
-                            else f"详情页未读到可购数量，无法确认一次购买 {packages} 件"
+                            f"详情页显示目标规格可购 {stock} 件，"
+                            f"少于一次购买所需 {packages} 件"
+                        ),
+                    )
+                elif low_stock is not None and low_stock[1] < packages:
+                    evidence["stock"] = PurchaseEvidence(
+                        status="rejected",
+                        source=detail.data_source,
+                        checked_at=detail.collected_at,
+                        reason=(
+                            f"详情页提示「{low_stock[0]}」，"
+                            f"不足以覆盖一次购买所需 {packages} 件"
                         ),
                     )
                 total_price, breakdown = price_purchase_offer(
