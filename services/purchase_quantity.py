@@ -85,6 +85,10 @@ _TOTAL_PREFIX = re.compile(r"^(?:共|总|合计|总共)\s*")
 _TOTAL_COUNT_TAIL = re.compile(
     rf"^(?P<base>.+?)\s*(?:共|总|合计|总共)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
+_EACH_THEN_TOTAL = re.compile(
+    rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
+    rf"\s*[，,;；]?\s*共\s*(?P<total>{_NUMBER})\s*(?P=per_unit)$"
+)
 _GIFT_TAIL = re.compile(
     r"\s*(?:[+＋]\s*)?(?:送赠品?|赠送|赠品?|附赠|加赠|送)\s*$"
 )
@@ -774,6 +778,20 @@ def _parse_bare_tail_count(text: str, normalized: str) -> _ParsedLabel | None:
     )
 
 
+def _parse_each_then_total(text: str, match: re.Match[str]) -> _ParsedLabel | None:
+    """「每提10卷 共6提」：先写每层内容量，再写一份规格含几层。"""
+    per_unit, unit = match["per_unit"], match["unit"]
+    if not _is_multiplier(per_unit) or not _physical_unit(unit):
+        return None
+    if _same_pack_unit(per_unit, unit):
+        return None
+    count = _positive_integer(match["total"], minimum=1)
+    amount = Fraction(match["amount"])
+    if count is None or amount <= 0:
+        return None
+    return _ParsedLabel(text, amount, unit, count, per_unit)
+
+
 _PREFIX_PERCENT = re.compile(rf"{_NUMBER}\s*%")
 # 前缀里的尺寸（「日用240mm」「夜用420mm」）只是型号说明，不影响后面的包装量。
 _PREFIX_LENGTH = re.compile(
@@ -1149,6 +1167,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     if tail := _parse_bare_tail_count(text, normalized):
         # 「500g×2袋×12」末尾只写数量时按同一包装层继续相乘。
         return tail
+    if each := _EACH_THEN_TOTAL.fullmatch(normalized):
+        # 「每提10卷 共6提」先写每层内容量、再写一份规格含几层。
+        if counted := _parse_each_then_total(text, each):
+            return counted
     if folded := _parse_folded_chain(text, normalized):
         # 「500g/袋，2袋/盒，12盒/箱」按每层件数连乘、整箱收尾读取。
         return folded
