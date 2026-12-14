@@ -72,7 +72,7 @@ def _check_text(
         return f"核对售后条款是否提供「{key.removeprefix('service:')}」"
     if key == "delivery" and request.region is None:
         return "未提供收货地区，无法核验配送和运费；请在 purchase.region 指定"
-    if key in {"total", "identity", "sku"} and key in evidence and evidence[key].reason:
+    if key in {"total", "identity", "sku", "delivery"} and key in evidence and evidence[key].reason:
         return evidence[key].reason
     return _CHECKS[key]
 
@@ -152,14 +152,28 @@ def collect_purchase_evidence(
         evidence.pop("sku", None)
     evidence.pop("stock", None)
     evidence.pop("quantity", None)
-    if request.region is None or detail.specifications.get("delivery_region") != request.region:
+    if request.region is None:
         evidence.pop("delivery", None)
-    elif (
-        (delivery := evidence.get("delivery")) is not None and delivery.status == "confirmed"
-        and _fresh(delivery, datetime.now(UTC), request.evidence_max_age_seconds)
-    ):
-        product.specifications["verified_delivery_region"] = request.region
-        product.shipping = detail.shipping
+    else:
+        observed_region = detail.specifications.get("delivery_region")
+        if observed_region != request.region:
+            evidence.pop("delivery", None)
+            if isinstance(observed_region, str) and observed_region:
+                evidence["delivery"] = PurchaseEvidence(
+                    status="unknown", source=detail.data_source,
+                    checked_at=detail.collected_at,
+                    reason=(
+                        f"详情页配送地区为「{observed_region}」，"
+                        f"与请求的「{request.region}」不一致"
+                    ),
+                )
+        elif (
+            (delivery := evidence.get("delivery")) is not None
+            and delivery.status == "confirmed"
+            and _fresh(delivery, datetime.now(UTC), request.evidence_max_age_seconds)
+        ):
+            product.specifications["verified_delivery_region"] = request.region
+            product.shipping = detail.shipping
     if request.condition:
         condition_evidence = evidence.get("condition")
         observed = detail.specifications.get("condition")

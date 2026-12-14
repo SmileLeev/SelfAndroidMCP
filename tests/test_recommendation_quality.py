@@ -1779,6 +1779,39 @@ def test_purchase_delivery_requires_explicit_region_status_and_shipping(
         assert detail.shipping is None
 
 
+def test_delivery_region_mismatch_names_both_regions() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(sku={"规格": "A4"}, region="上海市浦东新区")
+    detail = ProductDetail(
+        platform="taobao", title="测试商品", product_id="1", shipping=0,
+        product_url="https://item.taobao.com/item.htm?id=1",
+        specifications={"delivery_region": "杭州市"},
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("delivery", "link")
+        },
+    )
+    sku = SKU(
+        sku_id="1", attributes={"规格": "A4"}, selected=True, available=True,
+        price=10, price_verified=True,
+    )
+    product = Product(platform="taobao", title="测试商品", product_id="1")
+    collect_purchase_evidence(product, detail, [sku], request)
+
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+    assert not verified and not excluded
+    (pending,) = result.pending
+    assert pending.missing == ["delivery", "total"]
+    assert pending.checks["delivery"] == (
+        "详情页配送地区为「杭州市」，与请求的「上海市浦东新区」不一致"
+    )
+    assert pending.product.shipping is None and pending.product.actual_price is None
+
+
 def test_purchase_terms_distinguish_conflicting_services_and_expired_links() -> None:
     from adapters.taobao import TaobaoAdapter
     from core.ui_tree import parse_ui_tree
