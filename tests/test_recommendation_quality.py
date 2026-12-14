@@ -745,6 +745,48 @@ def test_required_title_terms_share_sku_normalization(term, title, missing) -> N
     assert bool(missing_title_terms(product, request)) is missing
 
 
+def test_multi_package_purchase_reports_the_bought_quantity() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=501, unit="张", region="测试地区")
+    product = Product(
+        platform="taobao",
+        product_id="1",
+        title="A4 打印纸 500张",
+        product_url="https://example.com/item",
+    )
+    detail = ProductDetail(
+        platform="taobao",
+        product_id="1",
+        title="A4 打印纸 500张",
+        product_url="https://example.com/item",
+        shipping=0,
+        specifications={"delivery_region": "测试地区", "available_packages": 2},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="a4-500",
+        attributes={"数量": "500张"},
+        selected=True,
+        available=True,
+        price=10,
+        price_verified=True,
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 1000, "张")
+    assert (choice.unit_price, choice.total) == (0.02, 20)
+
+
 def test_unread_stock_state_stays_pending_with_a_specific_check() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
