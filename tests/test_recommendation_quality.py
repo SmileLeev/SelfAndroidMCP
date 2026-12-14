@@ -7229,6 +7229,30 @@ def test_purchase_conflicting_per_unit_or_ambiguous_piece_count_stays_pending(
 
 
 @pytest.mark.parametrize(
+    ("label", "target_unit", "first", "second"),
+    [
+        ("500ml/瓶 250ml/瓶", "瓶", "500ml/瓶", "250ml/瓶"),
+        ("500ml/瓶 250ml/瓶", "件", "500ml/瓶", "250ml/瓶"),
+        ("500ml/瓶 250ml/瓶", "ml", "500ml/瓶", "250ml/瓶"),
+        ("500ml/瓶；250ml/瓶", "瓶", "500ml/瓶", "250ml/瓶"),
+        ("0.25g/片 0.5g/片", "片", "0.25g/片", "0.5g/片"),
+    ],
+)
+def test_purchase_conflicting_per_unit_labels_never_fall_back_to_one(
+    label: str, target_unit: str, first: str, second: str
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="conflicting-per-labels", attributes={"规格": label})
+    request = PurchaseRequirements(unit=target_unit)
+    assert package_in_request_units(sku, request, None) is None
+    reason = quantity_gap_reason(sku, request, None)
+    assert reason is not None
+    assert first in reason and second in reason and "对不上" in reason
+
+
+@pytest.mark.parametrize(
     "label",
     ["鸡蛋 30枚 1.5kg", "鸡蛋 1.5kg 30枚", "冻干 3片 500g", "冻干 500g 3片"],
 )

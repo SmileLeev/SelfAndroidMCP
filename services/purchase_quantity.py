@@ -3617,6 +3617,38 @@ def _conflicting_carton_note(sku: SKU) -> str | None:
     return None
 
 
+def _conflicting_per_unit_note(sku: SKU) -> str | None:
+    """同一格对同一容器写了不同的每件量时，不能回退成一件或任选一侧。"""
+    pattern = re.compile(
+        rf"(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
+        rf"\s*[/／]\s*(?P<container>{_UNIT})"
+    )
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw)
+        if _parse_label(text) is not None:
+            # 显式相加等已解析结构允许不同容器容量，不能当成重复标注冲突。
+            continue
+        matches = list(pattern.finditer(text))
+        for index, first in enumerate(matches):
+            first_kind, first_scale = _unit(first["unit"])
+            for second in matches[index + 1:]:
+                second_kind, second_scale = _unit(second["unit"])
+                if (
+                    first_kind != second_kind
+                    or not _same_pack_unit(first["container"], second["container"])
+                    or Fraction(first["amount"]) * first_scale
+                    == Fraction(second["amount"]) * second_scale
+                ):
+                    continue
+                return (
+                    f"规格面板同时写了每件量「{first.group(0)}」与「{second.group(0)}」，"
+                    "两者对不上，读不出一份规格的单件容量；需在规格面板确认"
+                )
+    return None
+
+
 def _conflicting_total_note(sku: SKU) -> str | None:
     """总量与「每件容量×件数」对不上时列出两个数字，避免只说读不出件数。"""
     for raw in sku.attributes.values():
@@ -3912,6 +3944,8 @@ def _package_amount(
     if (bundle := _bundle_promotion_note(sku)) is not None:
         # 促销把件数与赠品写在一起时，页面已标的容量也不能确定一份规格的实发件数。
         return None, bundle
+    if per_conflict := _conflicting_per_unit_note(sku):
+        return None, per_conflict
     if ambiguous_pieces := _ambiguous_total_piece_note(sku, request.unit):
         # 即使商品名前缀让另一侧数量被解析出来，总重与片/枚数并列仍不能按单侧下单。
         return None, ambiguous_pieces
