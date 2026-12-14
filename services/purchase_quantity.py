@@ -48,6 +48,11 @@ _STANDALONE_LAYER = re.compile(
 _COMBO_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
 )
+# 「5盒×100只/盒」「3卷×100只/卷」先写外层件数、再写每件内容，斜杠后又重复外层量词。
+_OUTER_COUNT_THEN_INNER = re.compile(
+    rf"^(?P<outer_count>{_NUMBER})\s*(?P<outer>{_UNIT})\s*[×xX*＊]\s*"
+    rf"(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})\s*[/／]\s*(?P=outer)\s*$"
+)
 _COUNT_FIRST_LABEL = re.compile(rf"\s*({_NUMBER})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*")
 _COUNT_LAST_LABEL = re.compile(rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*")
 _OUTER_INNER_LABEL = re.compile(
@@ -319,6 +324,13 @@ _CONTAINER_RANK = {
     # 「条」既可按件计数的内层（服饰），也可是药品的整条外层（5盒/条）。
     "提": 4, "桶": 4, "条": 4,
     "箱": 5, "件": 5,
+}
+
+# 与包/盒这类包装量词一起出现时，代表商品小件的计数单位，始终在内层。
+_PIECE_COUNT_UNITS = {
+    "个", "只", "支", "条", "根", "颗", "枚", "片", "粒", "丸", "块", "张",
+    "双", "对", "副", "把", "顶", "套", "本", "册", "节", "棵", "株", "束",
+    "串", "床", "辆", "部", "架", "扇",
 }
 
 
@@ -1810,6 +1822,18 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 text, Fraction(match[2]), match[3], count, None, match[4], 1,
             )
         return _ParsedLabel(text, Fraction(match[2]), match[3], count, match[4])
+    if (nested := _OUTER_COUNT_THEN_INNER.fullmatch(normalized)) is not None:
+        count = _positive_integer(nested["outer_count"], minimum=1)
+        if (
+            count is not None
+            and _is_multiplier(nested["outer"])
+            and not _same_pack_unit(nested["outer"], nested["unit"])
+        ):
+            # 「5盒×100只/盒」按每盒 100 只、共 5 盒读取，斜杠后的重复量词是外层。
+            return _ParsedLabel(
+                text, Fraction(nested["amount"]), nested["unit"], count,
+                nested["outer"],
+            )
     if match := _COMBO_LABEL.fullmatch(normalized):
         first = (Fraction(match[1]), match[2])
         second = (Fraction(match[3]), match[4])
@@ -1821,7 +1845,22 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             # 「12瓶×2箱」「2盒×12瓶」：两种量词都按件计数时，外层单位决定顺序。
             if _unit(first[1])[0] == _unit(second[1])[0]:
                 return None
-            if first[1] in _OUTER_UNITS and second[1] not in _OUTER_UNITS:
+            first_piece = _bare_unit(first[1]) in _PIECE_COUNT_UNITS
+            second_piece = _bare_unit(second[1]) in _PIECE_COUNT_UNITS
+            first_rank = _CONTAINER_RANK.get(_bare_unit(first[1]))
+            second_rank = _CONTAINER_RANK.get(_bare_unit(second[1]))
+            if first_piece != second_piece:
+                # 「3包×20只」小件在内层，包在外层，不能按书写顺序把包当内容件数。
+                amount, factor = (first, second) if first_piece else (second, first)
+            elif (
+                first_rank is not None
+                and second_rank is not None
+                and first_rank != second_rank
+            ):
+                amount, factor = (
+                    (second, first) if first_rank > second_rank else (first, second)
+                )
+            elif first[1] in _OUTER_UNITS and second[1] not in _OUTER_UNITS:
                 amount, factor = second, first
             else:
                 amount, factor = first, second
