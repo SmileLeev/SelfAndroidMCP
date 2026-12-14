@@ -630,6 +630,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]?\s*(?=\d)", "", normalized
     )
     normalized = _GIFT_TAIL.sub("", normalized)
+    if "±" in normalized:
+        # 「500g±5g」「500g±5%」里的公差只是误差说明，按标称量读取。
+        normalized = re.sub(
+            rf"\s*[±]\s*{_NUMBER}\s*(?:%|{_UNIT})?\s*[)）]?\s*$", "", normalized
+        )
+        normalized = re.sub(r"[(（]\s*$", "", normalized).strip()
     normalized = re.sub(r"[×xX*＊]\s*(?=[(（])", "", normalized)
     normalized = re.sub(r"(?<=[(（])[×xX*＊]\s*", "", normalized)
     # 「/整箱」本身就是在说整箱，按「/箱」读取，避免外层量词写成「整箱」而核价失败。
@@ -1093,6 +1099,22 @@ def _carton_count_label(label: _ParsedLabel) -> _ParsedLabel | None:
     return _parse_label(f"{label.text}/箱")
 
 
+_WHOLE_BOX_TEXT = {"整箱", "整箱装", "箱装"}
+
+
+def _is_whole_box_text(text: str) -> bool:
+    """「整箱」「整箱装」这类字段值只说明这份规格按整箱出售。"""
+    return unicodedata.normalize("NFKC", text).strip() in _WHOLE_BOX_TEXT
+
+
+def _mark_whole_box(label: _ParsedLabel) -> _ParsedLabel:
+    """已说明整箱时，含多件内层包装的一份规格就是一整箱。"""
+    if label.outer_unit is not None or label.pack_unit is None or label.count <= 1:
+        return label
+    wrapped = label._replace(outer_unit="箱", outer_count=1)
+    return wrapped._replace(layers=_layer_totals(wrapped))
+
+
 def _layer_totals(label: _ParsedLabel) -> tuple[tuple[str, int], ...]:
     """组合标注里每层在一份规格中的件数，从内到外；读不出层数时返回空。"""
     if label.layers:
@@ -1250,11 +1272,17 @@ def _label_text(raw: str, key_unit: str | None) -> str:
 
 def _labels(sku: SKU) -> list[_ParsedLabel]:
     parsed: list[_ParsedLabel] = []
+    whole_box = False
     for key, raw in sku.attributes.items():
         if not isinstance(raw, str) or not raw.strip():
             continue
         base, key_unit = _split_label_key(key)
-        label = _parse_label(_label_text(raw, key_unit))
+        text = _label_text(raw, key_unit)
+        if _is_whole_box_text(text):
+            # 「包装：整箱装」只说这一份规格按整箱卖，箱内件数仍按其他字段读取。
+            whole_box = True
+            continue
+        label = _parse_label(text)
         if label is None:
             continue
         if base == _CARTON_KEY:
@@ -1268,6 +1296,8 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
         parsed = _combined_with_pack_count(sku, parsed[0])
     else:
         parsed = _merge_pack_count_labels(parsed)
+    if whole_box:
+        parsed = [_mark_whole_box(label) for label in parsed]
     unique: dict[
         tuple[Fraction, str, int, str | None, str | None, int], _ParsedLabel
     ] = {}
