@@ -163,6 +163,12 @@ _TOTAL_COUNT_PER = re.compile(
     rf"^(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})\s+(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})"
     rf"\s+(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s*[/／]\s*(?P=cunit)$"
 )
+# 「1kg 500g/袋 2袋」先写总量与每件容量，再写同一容器的件数。
+_TOTAL_PER_COUNT = re.compile(
+    rf"^(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})\s+"
+    rf"(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s*[/／]\s*(?P<cunit>{_UNIT})"
+    rf"\s+(?P<count>{_NUMBER})\s*(?P=cunit)$"
+)
 # 「500g 2袋 1kg」先写每件容量、再写件数与总量，总量一致时按件数换算。
 _PER_COUNT_TOTAL = re.compile(
     rf"^(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s+(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})"
@@ -2453,7 +2459,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         # 「共12包 每包500张」把总件数写在前面时同样按层数换算。
         if counted := _parse_each_then_total(text, each):
             return counted
-    if total_count := _TOTAL_COUNT_PER.fullmatch(normalized):
+    total_count = (
+        _TOTAL_COUNT_PER.fullmatch(normalized)
+        or _TOTAL_PER_COUNT.fullmatch(normalized)
+    )
+    if total_count is not None:
         total_kind, total_scale = _unit(total_count["tunit"])
         per_kind, per_scale = _unit(total_count["punit"])
         count = _positive_integer(total_count["count"], minimum=1)
@@ -3617,7 +3627,9 @@ def _conflicting_total_note(sku: SKU) -> str | None:
             " ",
             unicodedata.normalize("NFKC", raw),
         ).strip()
-        for pattern in (_TOTAL_COUNT_PER, _PER_COUNT_TOTAL, _COMBO_WRITTEN_TOTAL):
+        for pattern in (
+            _TOTAL_COUNT_PER, _TOTAL_PER_COUNT, _PER_COUNT_TOTAL, _COMBO_WRITTEN_TOTAL,
+        ):
             match = pattern.search(text)
             if match is None:
                 continue

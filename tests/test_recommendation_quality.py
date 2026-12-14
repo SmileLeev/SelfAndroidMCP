@@ -7172,6 +7172,9 @@ def test_purchase_count_written_in_chinese_or_before_the_content_is_read(
         # 总量、件数与每件含量的标准三层写法不能被重复标注规则截断。
         ({"规格": "10kg 2袋 5kg/袋"}, "g", "10000"),
         ({"规格": "10kg 2袋 5kg/袋"}, "袋", "2"),
+        # 总量、每件量与件数的顺序调换后，核对一致仍按两件读取。
+        ({"规格": "1kg 500g/袋 2袋"}, "g", "1000"),
+        ({"规格": "1kg 500g/袋 2袋"}, "袋", "2"),
     ],
 )
 def test_purchase_piece_length_and_repeated_per_unit_amount_are_read(
@@ -7185,6 +7188,18 @@ def test_purchase_piece_length_and_repeated_per_unit_amount_are_read(
     sku = SKU(sku_id="repeated-per-unit", attributes=label)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+def test_purchase_total_per_count_conflict_explains_mismatch() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="total-per-count-conflict", attributes={"规格": "1kg 400g/袋 2袋"})
+    request = PurchaseRequirements(unit="g")
+    assert package_in_request_units(sku, request, None) is None
+    reason = quantity_gap_reason(sku, request, None)
+    assert reason is not None
+    assert "1kg" in reason and "2袋×400g" in reason and "对不上" in reason
 
 
 @pytest.mark.parametrize(
