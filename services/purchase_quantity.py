@@ -779,6 +779,8 @@ _PREFIX_PERCENT = re.compile(rf"{_NUMBER}\s*%")
 _PREFIX_LENGTH = re.compile(
     rf"{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|m)(?![a-zA-Z])"
 )
+# 前缀里的「5号」「7号」是电池等商品的型号，不是件数。
+_PREFIX_SIZE = re.compile(rf"(?<!\d){_NUMBER}\s*号")
 _PREFIX_AMOUNT_START = re.compile(rf"{_NUMBER}\s*{_UNIT}")
 
 
@@ -789,6 +791,7 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
             continue
         prefix = normalized[: match.start()].strip()
         remainder = _PREFIX_LENGTH.sub("", _PREFIX_PERCENT.sub("", prefix))
+        remainder = _PREFIX_SIZE.sub("", remainder)
         if (
             not prefix
             or re.search(r"\d", remainder)
@@ -798,7 +801,9 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
             # 前后数量关系读不出，保持待确认。
             continue
         inner = _parse_label(normalized[match.start():].strip())
-        if inner is not None and _physical_unit(inner.unit):
+        if inner is not None and (
+            _physical_unit(inner.unit) or _bare_unit(inner.unit) in _CONTENT_UNITS
+        ):
             return _ParsedLabel(text, *inner[1:])
     return None
 
@@ -1243,7 +1248,20 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
                         (count_label.pack_unit, 1),
                     ),
                 )
-        return None
+        measured = [
+            label for label in (first, second)
+            if _unit(label.unit)[0] in {"mass", "volume", "length"}
+        ]
+        counted = [
+            label for label in (first, second) if _bare_unit(label.unit) in _CONTENT_UNITS
+        ]
+        if len(measured) != 1 or len(counted) != 1:
+            return None
+        # 「0.35g×12片×2板/盒×5盒/中包」：剂量与内容件数各占一段，后面继续按层连乘。
+        base = measured[0]
+        layers = [counted[0]] + [
+            label for label in labels if label is not base and label is not counted[0]
+        ]
     elif not physical:
         # 每层都写斜杠时按斜杠关系还原上下层；否则按容器大小由内到外。
         ordered = _ordered_by_slash_chain(labels)
@@ -1256,7 +1274,11 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
         base, layers = ordered[0], ordered[1:]
     else:
         return None
-    if not layers or any(not _is_multiplier(label.unit) for label in layers):
+    if not layers or any(
+        not _is_multiplier(label.unit)
+        and not (index == 0 and _bare_unit(label.unit) in _CONTENT_UNITS)
+        for index, label in enumerate(layers)
+    ):
         return None
     outermost = layers[-1].pack_unit or layers[-1].unit
     if layers[-1].pack_unit is not None and outermost not in _OUTERMOST_UNITS:
@@ -1815,6 +1837,18 @@ def _unreadable_labels(sku: SKU) -> list[str]:
     return sorted(labels)
 
 
+def _has_count_of(sku: SKU, target: str) -> bool:
+    """页面对该量词写了具体件数（如「4粒/板」）时，读不出结构不能按一份一件猜测。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw)
+        for match in re.finditer(rf"{_NUMBER}\s*({_UNIT})", text):
+            if _unit(match[1])[0] == target:
+                return True
+    return False
+
+
 def _exact_layer_count(label: _ParsedLabel, request_unit: str) -> Fraction | None:
     """量词与请求完全同形的一层优先，避免「包」「袋」同义合并时把内层件数读成外层。"""
     target = _bare_unit(request_unit)
@@ -1857,6 +1891,7 @@ def _package_amount(
             and _unit(detail_unit)[0] == target_unit
         )
         and not any(_mentions_unit(label, target_unit) for label in labels)
+        and not _has_count_of(sku, target_unit)
     ):
         # 按件数采购时，一份规格就是一件，页面标注的净含量或约数不影响件数。
         return Fraction(1), None
