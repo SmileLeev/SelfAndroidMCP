@@ -147,15 +147,26 @@ def _package_amount(
     amount: Fraction
     unit: str
     if sku.quantity is not None and detail_unit:
-        amount, unit = Fraction(sku.quantity), detail_unit
+        quantity = Fraction(sku.quantity)
         if label is not None:
-            kind, scale = _unit(unit)
+            kind, scale = _unit(detail_unit)
             label_kind, label_scale = _unit(label.unit)
-            if kind != label_kind or amount * scale != label.total * label_scale:
+            if label.pack_unit is not None and _unit(label.pack_unit)[0] == kind:
+                consistent = quantity == label.count
+                # 详情数量按外层包装计数时，保留组合包装的内层单件量。
+                amount, unit = label.total, label.unit
+            else:
+                consistent = (
+                    kind == label_kind and quantity * scale == label.total * label_scale
+                )
+                amount, unit = quantity, detail_unit
+            if not consistent:
                 return None, (
-                    f"详情页单件数量「{sku.quantity}{unit}」与规格面板"
+                    f"详情页单件数量「{sku.quantity}{detail_unit}」与规格面板"
                     f"「{label.text}」不一致，需确认单件数量"
                 )
+        else:
+            amount, unit = quantity, detail_unit
     elif label is not None:
         amount, unit = label.total, label.unit
     elif unreadable := _unreadable_labels(sku):
