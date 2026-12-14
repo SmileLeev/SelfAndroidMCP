@@ -1366,6 +1366,64 @@ def test_budget_requiring_unconfirmed_discount_stays_pending() -> None:
     assert result.pending[0].missing == ["promotion_eligibility"]
 
 
+def test_over_budget_offer_explains_observed_and_allowed_totals() -> None:
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="超预算报价",
+        actual_price=12,
+        product_url="https://example.com/item",
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("identity", "sku", "stock", "delivery", "link", "total")
+        },
+    )
+
+    excluded = []
+    verified, result = classify_purchase(
+        [product], PurchaseRequirements(max_total=10), excluded
+    )
+
+    assert not verified and result.status == "empty"
+    (item,) = excluded
+    assert item.reason == "purchase:budget"
+    assert "12.00" in item.evidence_reasons["budget"]
+    assert "10.00" in item.evidence_reasons["budget"]
+
+
+def test_affordable_conditional_price_names_the_promotion_to_confirm() -> None:
+    from models.recommendation import PurchasePriceBreakdown
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="优惠待确认",
+        actual_price=20,
+        product_url="https://example.com/item",
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("identity", "sku", "stock", "delivery", "link", "total")
+        },
+        purchase_price=PurchasePriceBreakdown(
+            packages=1,
+            quantity=1,
+            unit=None,
+            subtotal=20,
+            shipping=0,
+            base_total=20,
+            conditional_totals={"会员价": 10},
+        ),
+    )
+
+    _, result = classify_purchase([product], PurchaseRequirements(max_total=12), [])
+
+    (candidate,) = result.pending
+    assert candidate.missing == ["promotion_eligibility"]
+    assert "会员价" in candidate.checks["promotion_eligibility"]
+    assert "10.00" in candidate.checks["promotion_eligibility"]
+
+
 def test_verified_alternatives_prefer_confirmed_service_only_at_equal_price() -> None:
     from datetime import timedelta
 

@@ -423,37 +423,52 @@ def classify_purchase(
                 valid_link = False
             if not valid_link:
                 missing.append("link")
+        affordable: list[tuple[float, str]] = []
         if "total" not in missing:
             if product.actual_price is None:
                 missing.append("total")
             elif request.max_total is not None and product.actual_price > request.max_total:
                 prices = product.purchase_price
-                if prices and any(
-                    amount <= request.max_total for amount in prices.conditional_totals.values()
-                ):
+                affordable = sorted(
+                    (amount, label)
+                    for label, amount in (prices.conditional_totals.items() if prices else [])
+                    if amount <= request.max_total
+                )
+                if affordable:
                     missing.append("promotion_eligibility")
                 else:
                     rejected.append("budget")
         if rejected:
+            evidence_reasons = {
+                key: evidence[key].reason for key in rejected
+                if key in evidence and evidence[key].reason
+            }
+            if "budget" in rejected:
+                evidence_reasons["budget"] = (
+                    f"已核实总价 ¥{product.actual_price:.2f} 超过预算 ¥{request.max_total:.2f}"
+                )
             excluded.append(
                 ExcludedItem(
                     title=product.title, reason="purchase:" + ",".join(rejected),
-                    evidence_reasons={
-                        key: evidence[key].reason for key in rejected
-                        if key in evidence and evidence[key].reason
-                    },
+                    evidence_reasons=evidence_reasons,
                 )
             )
         elif missing:
             stage = product.specifications.get("verification_stage")
             if product.specifications.get("verification_error"):
                 stage = "verification_error"
+            checks = {key: _check_text(key, stale, evidence, request) for key in missing}
+            if "promotion_eligibility" in missing and affordable:
+                amount, label = affordable[0]
+                checks["promotion_eligibility"] = (
+                    f"确认「{label}」资格后总价为 ¥{amount:.2f}；满足条件后再按该价格下单"
+                )
             pending.append(
                 PurchaseCandidate(
                     product=product,
                     missing=missing,
                     stale=stale,
-                    checks={key: _check_text(key, stale, evidence, request) for key in missing},
+                    checks=checks,
                     verification_stage=stage,
                     next_action=_STAGE_ACTIONS.get(stage),
                 )
