@@ -745,6 +745,17 @@ def test_required_title_terms_share_sku_normalization(term, title, missing) -> N
     assert bool(missing_title_terms(product, request)) is missing
 
 
+def test_blank_list_title_is_not_treated_as_a_title_mismatch() -> None:
+    from services.recommendation import missing_title_terms
+
+    request = PurchaseRequirements(required_title_terms=["12GB"])
+
+    assert missing_title_terms(Product(platform="taobao", title=""), request) == []
+    assert missing_title_terms(
+        Product(platform="taobao", title="RTX3060 8G 显卡"), request
+    ) == ["12GB"]
+
+
 @pytest.mark.parametrize(("term", "title", "missing"), [
     ("RTX 3060", "RTX3060Ti 8G 显卡", True),
     ("RTX 3060", "RTX3060 Super 12G 显卡", True),
