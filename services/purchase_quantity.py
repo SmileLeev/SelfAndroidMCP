@@ -108,6 +108,8 @@ _APPROXIMATE_TAIL = re.compile(
     rf"(?:{_NUMBER}|[一二两三四五六七八九十百]+)\s*[^\d\s]{{0,4}}\s*$"
     rf"|\s*(?:[，,；、,]\s*)?(?:{_NUMBER}|[一二两三四五六七八九十百]+)"
     rf"\s*[^\d\s]{{0,4}}(?:左右|上下)\s*$"
+    rf"|\s*(?:[，,;；、]\s*)?(?:约|大约|大概)?\s*{_NUMBER}"
+    rf"\s*[-~～－—至到]\s*{_NUMBER}\s*[^\d\s]{{0,4}}\s*$"
 )
 # 同一量词同时写了单份件数与整箱件数（「200抽×3盒 12盒/箱」）时，
 # 读不出一份规格到底含多少件，需要说明矛盾点。
@@ -826,6 +828,11 @@ _PREFIX_PERCENT = re.compile(rf"{_NUMBER}\s*%")
 _PREFIX_LENGTH = re.compile(
     rf"{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|m)(?![a-zA-Z])"
 )
+# 「45×50cm」「30cm×40cm」这类尺寸前缀只说明规格大小，后面的包装量照常读取。
+_PREFIX_DIMENSION = re.compile(
+    rf"{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|m)?\s*[×xX*＊]\s*{_NUMBER}\s*"
+    rf"(?:毫米|厘米|公分|mm|cm|m)(?![a-zA-Z])"
+)
 # 前缀里的「5号」「7号」是电池等商品的型号，不是件数。
 _PREFIX_SIZE = re.compile(rf"(?<!\d){_NUMBER}\s*号")
 _PREFIX_AMOUNT_START = re.compile(rf"{_NUMBER}\s*{_UNIT}")
@@ -837,7 +844,8 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         if match.start() == 0:
             continue
         prefix = normalized[: match.start()].strip()
-        remainder = _PREFIX_LENGTH.sub("", _PREFIX_PERCENT.sub("", prefix))
+        remainder = _PREFIX_DIMENSION.sub("", _PREFIX_PERCENT.sub("", prefix))
+        remainder = _PREFIX_LENGTH.sub("", remainder)
         remainder = _PREFIX_SIZE.sub("", remainder)
         if (
             not prefix
