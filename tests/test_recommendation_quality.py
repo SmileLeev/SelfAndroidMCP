@@ -4101,6 +4101,9 @@ def test_purchase_item_units_do_not_depend_on_the_package_label(
         ({"规格": "10片装"}, "片", "10"),
         ({"数量": "3件装"}, "件", "3"),
         ({"规格": "500张*3包装"}, "张", "1500"),
+        ({"规格": "500g 2袋"}, "g", "1000"),
+        ({"规格": "净含量：500g"}, "g", "500"),
+        ({"规格": "100抽×3包"}, "包", "3"),
     ],
 )
 def test_purchase_pack_suffix_labels_are_read(
@@ -4114,6 +4117,16 @@ def test_purchase_pack_suffix_labels_are_read(
     sku = SKU(sku_id="suffix", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+def test_purchase_amount_split_over_bags_is_not_guessed() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="split", attributes={"规格": "500g/2袋"})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="g"), None)
+    assert reason is not None
+    assert "读不出单件数量" in reason
 
 
 def test_purchase_item_unit_with_a_package_label_keeps_a_one_shot_order() -> None:

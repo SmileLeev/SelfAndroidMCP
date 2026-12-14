@@ -133,6 +133,7 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
+    normalized = re.sub(r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]\s*", "", normalized)
     if normalized.endswith("装"):
         # 「10片装」「3件装」「500张*3包装」这类以「装」结尾的规格按去掉该字后的数量读取。
         inner = _parse_label(text[: -1])
@@ -175,16 +176,29 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             return None
         return _ParsedLabel(text, Fraction(match[1]), match[2], count)
     if match := _OUTER_INNER_LABEL.fullmatch(normalized):
-        # 「1件6瓶」「2包500张」把外层件数写在前面、单件数量写在后面。
-        outer_unit = match[2].removesuffix("装")
-        count = _positive_integer(match[1], minimum=1)
-        if outer_unit in _MULTIPLIER_UNITS and _physical_unit(match[4]) and count:
-            return _ParsedLabel(text, Fraction(match[3]), match[4], count, outer_unit)
+        first_unit = match[2].removesuffix("装")
+        second_unit = match[4]
+        first_count = _positive_integer(match[1], minimum=1)
+        second_count = _positive_integer(match[3], minimum=1)
+        if first_unit in _ITEM_UNITS and _physical_unit(second_unit) and first_count:
+            # 「1件6瓶」把外层件数写在前面，单件数量写在后面。
+            return _ParsedLabel(text, Fraction(match[3]), second_unit, first_count, first_unit)
+        if second_unit in _ITEM_UNITS and _physical_unit(first_unit) and second_count:
+            # 「6瓶2件」把单件数量写在前面，外层件数写在后面。
+            return _ParsedLabel(text, Fraction(match[1]), first_unit, second_count, second_unit)
+        if first_unit in _MULTIPLIER_UNITS and _physical_unit(second_unit) and first_count:
+            # 「2包500张」：两个量词都按包装计数时以开头的件数为准。
+            return _ParsedLabel(text, Fraction(match[3]), second_unit, first_count, first_unit)
+        if second_unit in _MULTIPLIER_UNITS and _physical_unit(first_unit) and second_count:
+            # 「500g 2袋」：数量在前、外层件数在后。
+            return _ParsedLabel(text, Fraction(match[1]), first_unit, second_count, second_unit)
     return None
 
 
-def _physical_unit(value: str) -> bool:
+def _physical_unit(value: str | None) -> bool:
     """规格字段只有带计量单位时才当作包装量，避免把「12GB」当成单件数量。"""
+    if value is None:
+        return False
     unit = unicodedata.normalize("NFKC", value).strip().casefold()
     return unit in _UNITS or unit in _COUNT_UNITS
 
@@ -196,12 +210,14 @@ _APPROX_WORDS = (
 )
 _QUANTITY_LIKE = re.compile(
     rf"{_NUMBER}(?:\s*[-–—~～至到]\s*{_NUMBER})?\s*({_UNIT})"
+    rf"(?:\s*[/／×xX*＊]\s*{_NUMBER}\s*{_UNIT})*"
 )
 
 
 def _quantity_like(label: str) -> bool:
     """额外规格字段整段就是在描述数量时，读不出包装量不能按一份一件猜测。"""
     text = unicodedata.normalize("NFKC", label).strip()
+    text = re.sub(r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]\s*", "", text)
     changed = True
     while changed:
         changed = False
@@ -262,7 +278,10 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
         label = _parse_label(raw)
         if label is None:
             continue
-        if key in _LABEL_KEYS or (key in _EXTRA_AMOUNT_KEYS and _physical_unit(label.unit)):
+        if key in _LABEL_KEYS or (
+            key in _EXTRA_AMOUNT_KEYS
+            and (_physical_unit(label.unit) or _physical_unit(label.pack_unit))
+        ):
             parsed.append(label)
     if len(parsed) == 1 and parsed[0].count == 1 and not _pack_count(parsed[0]):
         parsed = _combined_with_pack_count(sku, parsed[0])
