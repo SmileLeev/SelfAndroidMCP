@@ -282,7 +282,7 @@ class TaobaoAdapter(BaseShoppingAdapter):
             return PurchaseEvidence(reason="第二次打开卡片时未取得商品编号或未恢复原列表")
         return PurchaseEvidence(
             status="confirmed" if observed == expected else "rejected",
-            source="ocr", checked_at=now_cn(),
+            source="ocr", checked_at=now_cn(), observed=observed,
             reason="从原搜索页两次唯一定位同一报价卡片，并比较详情商品编号",
         )
 

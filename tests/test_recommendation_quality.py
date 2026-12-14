@@ -904,6 +904,35 @@ def test_sku_matching_still_rejects_a_different_capacity() -> None:
     assert product.purchase_evidence["sku"].status != "confirmed"
 
 
+def test_verified_choice_keeps_the_observed_identity_without_a_link_id() -> None:
+    from services.recommendation import classify_purchase
+
+    now = now_cn()
+    product = Product(
+        platform="douyin",
+        title="耕升 RTX3060 12G 显卡",
+        product_url="https://v.douyin.com/SpecTest/",
+        actual_price=1000,
+        purchase_evidence={
+            "identity": PurchaseEvidence(
+                status="confirmed", source="accessibility", checked_at=now, observed="456",
+            ),
+            **{
+                key: PurchaseEvidence(
+                    status="confirmed", source="accessibility", checked_at=now,
+                )
+                for key in ("sku", "stock", "delivery", "link", "total")
+            },
+        },
+    )
+
+    _, result = classify_purchase([product], PurchaseRequirements(), [])
+
+    (choice,) = result.choices
+    assert choice.product_url == "https://v.douyin.com/SpecTest/"
+    assert choice.product_id == "456"
+
+
 def test_verified_offer_and_wrong_product_use_detail_evidence() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
@@ -2335,6 +2364,7 @@ def test_ocr_listing_without_id_requires_matching_title_and_verified_link() -> N
     detail.purchase_evidence["link"] = PurchaseEvidence(status="confirmed", checked_at=now_cn())
     collect_purchase_evidence(product, detail, [], request)
     assert product.purchase_evidence["identity"].status == "confirmed"
+    assert product.purchase_evidence["identity"].observed == "123"
 
     detail.title = "晨光A4复印打印纸80g500张办公用纸"
     collect_purchase_evidence(product, detail, [], request)

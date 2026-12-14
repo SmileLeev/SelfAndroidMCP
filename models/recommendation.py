@@ -46,6 +46,7 @@ class PurchaseEvidence(BaseModel):
     status: EvidenceStatus = "unknown"
     source: DataSource | None = None
     checked_at: AwareDatetime | None = None
+    observed: str | None = None
     reason: str | None = None
 
 

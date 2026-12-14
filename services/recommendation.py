@@ -243,6 +243,7 @@ def collect_purchase_evidence(
             status="confirmed" if listed_id == detail.product_id else "rejected",
             source=detail.data_source,
             checked_at=detail.collected_at,
+            observed=detail.product_id,
         )
     elif (
         not listed_id and product.data_source == "ocr" and detail.product_id
@@ -253,6 +254,7 @@ def collect_purchase_evidence(
     ):
         evidence["identity"] = PurchaseEvidence(
             status="confirmed", source="ocr", checked_at=detail.collected_at,
+            observed=detail.product_id,
             reason="当前唯一 OCR 卡片的标题与回验商品详情相符",
         )
     elif (
@@ -264,6 +266,7 @@ def collect_purchase_evidence(
     ):
         evidence["identity"] = PurchaseEvidence(
             status="confirmed", source="accessibility", checked_at=detail.collected_at,
+            observed=detail.product_id,
             reason="唯一定位的京东列表卡片与回验商品详情的完整标题一致",
         )
     elif "identity" not in evidence:
@@ -607,16 +610,21 @@ def classify_purchase(
             "base_total": breakdown.base_total if breakdown else None,
         }
 
+    def verified_product_id(product: Product) -> str | None:
+        if product.product_id:
+            return product.product_id
+        if derived := product_id_from_url(product.platform, product.product_url):
+            return derived
+        identity = product.purchase_evidence.get("identity")
+        return identity.observed if identity is not None else None
+
     choices = [
         PurchaseChoice(
             rank=rank,
             role="lowest_verified_price" if rank == 1 else "verified_alternative",
             total=product.actual_price or 0,
             platform=product.platform,
-            product_id=(
-                product.product_id
-                or product_id_from_url(product.platform, product.product_url)
-            ),
+            product_id=verified_product_id(product),
             product_url=product.product_url,
             checked_at=checked_at(product),
             matching_preferences=preferred(product),
