@@ -10,7 +10,7 @@ from core.ui_tree import UiNode, UiTree
 from models.product import Product, ProductDetail, now_cn
 from models.recommendation import PurchaseEvidence
 
-DEFAULT_PRICE_REGEX = r"[¥￥]\s*(\d+(?:\.\d{1,2})?)"
+DEFAULT_PRICE_REGEX = r"[¥￥]\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)"
 DEFAULT_SALES_REGEX = (
     r"(?:已售|销量|月销|付款人数|已拼|已抢|总售|疯抢|热销)"
     r"\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(万)?"
@@ -26,7 +26,10 @@ class TextLineLike(Protocol):
     bounds: list[int] | None
 
 
-_SHIPPING_FEE_RE = re.compile(r"(?:运费|快递费|配送费)\s*[:：]?\s*[¥￥]?\s*(\d+(?:\.\d{1,2})?)")
+_SHIPPING_FEE_RE = re.compile(
+    r"(?:运费|快递费|配送费)\s*[:：]?\s*[¥￥]?\s*"
+    r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)"
+)
 
 _TITLE_EXCLUDE = (
     "热销榜",
@@ -148,7 +151,7 @@ def extract_price(text: str, pattern: str = DEFAULT_PRICE_REGEX) -> float | None
     if not match:
         return None
     try:
-        return round(float(match.group(1)), 2)
+        return round(float(match.group(1).replace(",", "")), 2)
     except (TypeError, ValueError):
         return None
 
@@ -628,7 +631,7 @@ class ProductParser:
             if not match:
                 continue
             try:
-                return round(float(match.group(1)), 2)
+                return round(float(match.group(1).replace(",", "")), 2)
             except ValueError:
                 continue
         return None

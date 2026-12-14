@@ -679,6 +679,7 @@ def test_jd_price_with_thousands_separator_is_verified() -> None:
     )
     adapter = JDAdapter(DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>")))
     detail, skus = adapter.read_purchase_offer()
+    assert detail.display_price == 2699
     assert detail.specifications["observed_sku_prices"]["prominent_price"] == "¥2,699"
     assert detail.shipping == 1008.5
     (sku,) = skus
