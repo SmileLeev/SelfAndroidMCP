@@ -269,6 +269,18 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     if normalized.startswith(("(", "（")) and normalized.endswith((")", "）")):
         # 「(500g×2袋)」这类整体包在括号里的规格，去掉外层括号继续读取。
         normalized = normalized[1:-1].strip()
+    if whole_box := re.fullmatch(rf"({_NUMBER})\s*整箱", normalized):
+        # 「2整箱」按 2 箱读取。
+        normalized = f"{whole_box[1]}箱"
+    elif boxed := re.fullmatch(
+        rf"整箱\s*[×xX*＊]\s*({_NUMBER})", normalized
+    ):
+        normalized = f"{boxed[1]}箱"
+    elif boxed := re.fullmatch(
+        rf"(.+?)\s*整箱\s*[×xX*＊]\s*({_NUMBER})", normalized
+    ):
+        # 「12瓶整箱×2」把整箱数并到组合标注里，按「12瓶×2箱」读取。
+        normalized = f"{boxed[1].strip()}×{boxed[2]}箱"
     if "=" in normalized:
         left, _, right = normalized.partition("=")
         left_label = _parse_label(left.strip())
@@ -295,12 +307,17 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         count = _positive_integer(total["count"], minimum=1)
         if (
             base_label is not None
-            and base_label.count == 1
             and base_label.pack_unit is not None
             and base_label.outer_unit is None
             and not base.startswith("整箱")
             and not base.endswith("整箱")
-            and _same_kind(base_label.pack_unit, total["unit"])
+            and total["unit"] in _MULTIPLIER_UNITS
+            and (
+                base_label.count == 1
+                and _same_kind(base_label.pack_unit, total["unit"])
+                or base_label.count > 1
+                and not _same_kind(base_label.pack_unit, total["unit"])
+            )
             and count is not None
         ):
             normalized = f"{base}×{count}{total['unit']}"
