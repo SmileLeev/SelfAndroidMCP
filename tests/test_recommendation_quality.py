@@ -3100,6 +3100,38 @@ def test_purchase_split_box_pair_becomes_a_one_shot_offer() -> None:
     assert choice.total == 200
 
 
+def test_purchase_outer_first_slash_pair_becomes_a_one_shot_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=20000, unit="张", region="测试地区")
+    product = Product(
+        platform="taobao", title="晨光 A4 打印纸 500张", product_id="671",
+        product_url="https://item.taobao.com/item.htm?id=671",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="晨光 A4 打印纸 500张复印纸", product_id="671",
+        product_url="https://item.taobao.com/item.htm?id=671", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="outer-first-pair", attributes={"包装量": "20包/箱 500张/包"},
+        selected=True, available=True, price=100, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 20000, "张")
+    assert choice.total == 200
+
+
 def test_purchase_separate_pack_and_box_fields_become_a_one_shot_offer() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
@@ -4984,6 +5016,36 @@ def test_purchase_conflicting_pack_amounts_stay_pending() -> None:
     assert "同时标注了不同的包装量" in reason
 
 
+def test_purchase_conflict_reason_names_the_two_pack_labels() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="conflict", attributes={"规格": "500g×2袋", "净含量": "1.2kg"})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="g"), None)
+    assert reason is not None
+    assert "「500g×2袋」与「1.2kg」" in reason
+
+
+def test_purchase_unconvertible_unit_lists_the_page_pack_units() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="unit", attributes={"规格": "500ml/瓶×12瓶/箱"})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="kg"), None)
+    assert reason is not None
+    assert "页面另标「ml」「瓶」「箱」" in reason
+
+
+def test_purchase_dangling_multiplier_is_not_read_as_one_item() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="dangling", attributes={"规格": "500g*2*12"})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="袋"), None)
+    assert reason is not None
+    assert "读不出单件数量" in reason
+
+
 @pytest.mark.parametrize(
     ("attributes", "target_unit", "expected"),
     [
@@ -5158,6 +5220,27 @@ def test_purchase_three_level_pack_labels_are_read(
         ("500g×2袋 真空装", "g", "1000"),
         ("12瓶 整箱", "瓶", "12"),
         ("12瓶 整箱", "箱", "1"),
+        # 外层写在前面、每层都带斜杠时，按量词大小还原箱内件数。
+        ("20包/箱 500张/包", "张", "10000"),
+        ("20包/箱 500张/包", "包", "20"),
+        ("6提/箱×12卷/提", "卷", "72"),
+        ("6提/箱×12卷/提", "提", "6"),
+        ("4提/箱 12卷/提", "卷", "48"),
+        ("8盒/箱 3袋/盒 500g", "g", "12000"),
+        ("2盒/箱×12瓶/盒×500ml", "ml", "12000"),
+        # 中间一层也是容器时按包装大小排列，不因「提」属于外层量词就读不出。
+        ("500ml×6提×4箱", "ml", "12000"),
+        ("500ml×6提×4箱", "提", "24"),
+        ("500g×2箱×12袋", "g", "12000"),
+        ("500g×2箱×12袋", "袋", "24"),
+        # 「整箱装」只是整箱说明，「1箱=…」左侧声明一份规格的容器。
+        ("整箱装12瓶500ml", "ml", "6000"),
+        ("整箱装 12瓶/箱 500ml", "ml", "6000"),
+        ("1箱=500g×2袋", "g", "1000"),
+        ("一箱=12瓶×500ml", "ml", "6000"),
+        # 末尾只写数量时按同一包装层继续相乘。
+        ("500g×2袋×12", "g", "12000"),
+        ("500g×2袋×12", "袋", "24"),
     ],
 )
 def test_purchase_multilayer_spec_labels_are_read(
