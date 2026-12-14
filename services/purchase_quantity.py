@@ -122,6 +122,10 @@ _GIFT_AMOUNT_TAIL = re.compile(
     rf"(?:同款\s*)?{_NUMBER}\s*(?P<unit>{_UNIT})\s*$"
 )
 _DESCRIPTIVE_TAIL = re.compile(r"\s*[(（]([^()（）]*)[)）]\s*$")
+# 「500ml×6瓶（赠1瓶）」「500ml×6瓶（赠品随机）」整段括号只写赠品，不计入成交件数。
+_GIFT_PAREN = re.compile(
+    r"[(（]\s*(?:赠品?|赠送|附赠|加赠|送)(?P<inner>[^()（）]*)[)）]"
+)
 # 「500g 约20小包」「1kg 10袋左右」里的件数带约数，读不出准确件数，
 # 但前面的精确包装量仍可用于换算。
 _APPROXIMATE_TAIL = re.compile(
@@ -1058,9 +1062,27 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         base_unit = (
             base_label.pack_unit or base_label.unit if base_label is not None else None
         )
-        if base_unit is not None and _same_pack_unit(base_unit, gift["unit"]):
-            # 赠品与成交件用同一量词时只是额外赠送，不改变一份规格的件数。
+        # 「赠1袋同款」的量词会被整体读成「袋同款」，按去掉说明后的量词比较。
+        gift_unit = gift["unit"].removesuffix("同款")
+        if base_label is not None and (
+            (base_unit is not None and _same_pack_unit(base_unit, gift_unit))
+            or (
+                _bare_unit(gift_unit) in _COUNT_UNITS
+                and _same_pack_unit(base_label.unit, gift_unit)
+            )
+        ):
+            # 赠品与成交件（含每包内层件）用同一量词时只是额外赠送，不改变一份规格的件数。
             normalized = base
+    # 「500ml×6瓶（赠1瓶）」「500ml×6瓶（赠品随机）」括号里只写赠品时不计入成交件数；
+    # 括号里写了「买」「拍」「满」「第」这类促销规则时仍按待确认处理。
+    normalized = _GIFT_PAREN.sub(
+        lambda match: (
+            ""
+            if not re.search(r"买|拍|满|第|折|减", match["inner"])
+            else match[0]
+        ),
+        normalized,
+    )
     if (
         (electric := _ELECTRIC_TAIL.search(normalized)) is not None
         and normalized[: electric.start()].strip()
