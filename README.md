@@ -919,7 +919,7 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 281 passed（含 OpenCV 模板测试）
+python3 -m pytest      # 282 passed（含 OpenCV 模板测试）
 python3 -m ruff check .  # All checks passed
 ```
 
@@ -968,7 +968,7 @@ python3 -m ruff check .  # All checks passed
 
 京东详情中观察到的会员价、新人价、参考价和换新估价保留在 `specifications.observed_sku_prices`。核实普通商品价格后，工具会采用目标地区配送行明确显示的无条件免邮或运费金额计算总价。配送状态已确认但运费缺失时，待核验项会指出仍需查看运费。
 
-在 `purchase.choices` 中可查看最低已核实价和备选，`rank` 对应 `products` 的顺序。每项会带上 `title`、`shop_name`、`sku`（已核实规格）、`packages`、`quantity`、`unit`、`unit_price`、`shipping` 与 `base_total`，配合 `product_url` 可直接下单。列表卡片未带商品编号但链接已核实时，`product_id` 会从已核实链接解析填充。总价相同的报价可用 `purchase.preferred_service_tags` 指定售后偏好。只有有时效内证据的偏好参与排序。待确认商品的复核动作见 `purchase.pending[].checks`；未完成核价时，`verification_stage` 与 `next_action` 会说明是核价次数耗尽、时间预算耗尽、未启用核价、卡片无法定位还是读取失败，以及下一步怎么做。详情已打开但证据不全时同样返回 `evidence_collected` 阶段和下一步动作。未提供 `purchase.region` 时，配送项会直接提示补充地区；详情页读到的配送地区与请求不一致时，会在 `checks.delivery` 中同时给出两个地区。规格未匹配时会指出页面当前选中的规格，便于一次复核。
+在 `purchase.choices` 中可查看最低已核实价和备选，`rank` 对应 `products` 的顺序。每项会带上 `title`、`shop_name`、`sku`（已核实规格）、`packages`、`quantity`、`unit`、`unit_price`、`shipping` 与 `base_total`，配合 `product_url` 可直接下单。列表卡片未带商品编号但链接已核实时，`product_id` 会从已核实链接解析填充；短链无法解析时使用身份证据中记录的详情商品编号。总价相同的报价可用 `purchase.preferred_service_tags` 指定售后偏好。只有有时效内证据的偏好参与排序。待确认商品的复核动作见 `purchase.pending[].checks`；未完成核价时，`verification_stage` 与 `next_action` 会说明是核价次数耗尽、时间预算耗尽、未启用核价、卡片无法定位还是读取失败，以及下一步怎么做。详情已打开但证据不全时同样返回 `evidence_collected` 阶段和下一步动作。未提供 `purchase.region` 时，配送项会直接提示补充地区；详情页读到的配送地区与请求不一致时，会在 `checks.delivery` 中同时给出两个地区。规格未匹配时会指出页面当前选中的规格，便于一次复核。
 
 提供 `purchase.quantity` 和 `purchase.unit` 后，系统会根据明确的包装量向上取整，并按实际购入数量计算单位价。质量和容量在同类单位间换算；缺少包装量或单位不兼容的商品需复核。`purchase.sku` 的键值比对忽略全半角、空白、连字符和大小写，并把 `12G` 与 `12GB` 视为同一容量；型号写成 `RTX 3060` 或 `RTX3060` 均可匹配页面已选规格。
 
