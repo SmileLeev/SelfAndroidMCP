@@ -2885,6 +2885,7 @@ def test_purchase_combo_package_conflicts_with_detail_quantity_as_pending() -> N
     assert "quantity" in pending.missing
     assert "500张×3包" in pending.checks["quantity"]
     assert "不一致" in pending.checks["quantity"]
+    assert "按整份规格购买" in pending.checks["quantity"]
 
 
 def test_purchase_price_reports_total_quantity_and_unit_cost_after_rounding_packs() -> None:

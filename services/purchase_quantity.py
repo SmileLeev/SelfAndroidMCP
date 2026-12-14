@@ -272,7 +272,8 @@ def _package_amount(
             if not consistent:
                 return None, (
                     f"详情页单件数量「{sku.quantity}{detail_unit}」与规格面板"
-                    f"「{label.text}」不一致，需确认单件数量"
+                    f"「{label.text}」不一致，需确认单件数量；"
+                    "也可省略 purchase.unit 按整份规格购买"
                 )
         else:
             amount, unit = quantity, detail_unit
