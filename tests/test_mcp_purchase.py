@@ -75,7 +75,11 @@ def test_verify_price_url_rejects_a_different_native_item(monkeypatch):
     })
     assert opened == [("com.taobao.taobao", "https://item.taobao.com/item.htm?id=123")]
     assert not result["products"] and not result["purchase"]["pending"]
-    assert result["excluded"][0]["reason"] == "purchase:identity"
+    (excluded,) = result["excluded"]
+    assert excluded["reason"] == "purchase:identity"
+    assert excluded["evidence_reasons"] == {
+        "identity": "输入链接的商品编号「123」与详情页编号「456」不同，无法确认打开的是同一商品"
+    }
 
 
 def test_verify_price_returns_one_shot_verified_offer(monkeypatch):

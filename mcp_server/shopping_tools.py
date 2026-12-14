@@ -271,6 +271,21 @@ def tool_specs(
             collect_purchase_evidence(product, detail, skus, request)
             product.specifications["verification_stage"] = "evidence_collected"
             product.shop_name = detail.shop_name or product.shop_name
+            identity = product.purchase_evidence.get("identity")
+            if (
+                identity is not None
+                and identity.status == "rejected"
+                and not identity.reason
+                and product.product_id
+                and detail.product_id
+                and product.product_id != detail.product_id
+            ):
+                product.purchase_evidence["identity"] = identity.model_copy(update={
+                    "reason": (
+                        f"输入链接的商品编号「{product.product_id}」"
+                        f"与详情页编号「{detail.product_id}」不同，无法确认打开的是同一商品"
+                    )
+                })
             url = urlsplit(product.product_url or "")
             if (
                 product.product_id
