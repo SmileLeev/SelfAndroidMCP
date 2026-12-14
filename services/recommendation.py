@@ -224,7 +224,9 @@ def orderable_title(title: str) -> str:
     return title if _informative_title(title) else ""
 
 
-_LOW_STOCK_MODIFIERS = ("库存", "仅剩", "只剩", "还剩", "剩余", "最后", "剩", "余")
+_LOW_STOCK_MODIFIERS = (
+    "库存量", "剩余量", "库存", "仅剩", "只剩", "还剩", "剩余", "余量", "最后", "剩", "余",
+)
 _LOW_STOCK_SUFFIXES = ("左右", "上下", "以内", "以上", "起", "库存", "余量")
 _STOCK_SUFFIX_WORDS = {"库存", "余量"}
 _LOW_STOCK_TAIL = re.compile(

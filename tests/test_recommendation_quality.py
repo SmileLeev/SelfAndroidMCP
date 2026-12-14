@@ -4601,6 +4601,9 @@ def test_purchase_three_level_label_matches_detail_box_count() -> None:
         ("仅剩3件库存", 3),
         ("剩余库存：3件", 3),
         ("库存紧张，余5件", 5),
+        ("库存量3件", 3),
+        ("剩余量3件", 3),
+        ("余量3件", 3),
     ],
 )
 def test_low_stock_labels_with_remaining_stock_wording(label: str, count: int) -> None:
