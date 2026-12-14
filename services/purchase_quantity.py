@@ -245,6 +245,7 @@ _AMOUNT_DESCRIPTOR = re.compile(
 )
 # 「白色【2件装】」括号前只是款式说明，规格仍按括号里读取。
 _PREFIXED_BRACKET = re.compile(r"[^【\[][^【\[]*?[【\[](?P<inner>[^】\]]*)[】\]]")
+_PREFIXED_ROUND_BRACKET = re.compile(r"^[^()（）\d]+[(（](?P<inner>[^()（）]*)[)）]$")
 # 「12片装×4盒」里紧跟乘号的「装」只是包装说明，件数在前、盒数在后。
 _PACKAGING_SUFFIX_BEFORE_TIMES = re.compile(
     rf"({_NUMBER}\s*(?:{_CONTAINER_SUFFIX_UNITS}|片|抽|只|张|块|颗|粒|枚|件|个|双|对|副))"
@@ -394,7 +395,7 @@ _EACH_CN_COUNT = re.compile(
 _ITEM_UNITS = {"件", "个", "套", "台", "只", "副", "支", "根", "条", "颗", "枚"}
 
 # 「1.2g×100片」「6g×10丸」这类按每片计量再乘片数的写法，片数按件数读取。
-_ITEM_FACTOR_UNITS = {"片", "颗", "枚", "块", "粒", "丸"}
+_ITEM_FACTOR_UNITS = {"片", "颗", "枚", "块", "粒", "丸", "张"}
 
 # 页面写了包装件数（如「24瓶」「2双装」「两件装」）却读不出包装层级时，不能按一份一件猜测。
 # 「4件套」里的件数是套装内容，不是包装件数，不在此列。
@@ -727,8 +728,17 @@ def _parse_slash_pair(text: str, match: re.Match[str]) -> _ParsedLabel | None:
 
 
 def _parse_outer_inner_box(text: str, match: re.Match[str]) -> _ParsedLabel | None:
-    """解析「500张 20包/箱」：单件数量、箱内件数与整箱之间用空格分隔。"""
+    """解析「500张 20包/箱」与反序的「3张 2.4m/张」。"""
     amount, unit, count_text, pack_unit, box_unit = match.groups()
+    if (
+        _bare_unit(unit) in _CONTENT_UNITS
+        and _unit(pack_unit)[0] in {"mass", "volume", "length", "area"}
+        and _same_pack_unit(unit, box_unit)
+    ):
+        count = _positive_integer(amount, minimum=1)
+        if count is not None:
+            # 斜杠后的量词明确说明每件含量，不存在总重与片数的猜测。
+            return _ParsedLabel(text, Fraction(count_text), pack_unit, count, unit)
     if _is_multiplier(unit):
         return None
     if not _is_multiplier(pack_unit) or not _is_multiplier(box_unit):
@@ -1362,9 +1372,13 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             ),
             normalized,
         )
-    # 「白色【2件装】」「升级款【500ml×2】」括号前只是款式说明，按括号里的规格读取。
+    # 「白色【2件装】」「黑色（2件装）」括号前只是款式说明，按括号里的规格读取。
     if (
-        (bracket := _PREFIXED_BRACKET.fullmatch(normalized)) is not None
+        (
+            bracket := _PREFIXED_BRACKET.fullmatch(normalized)
+            or _PREFIXED_ROUND_BRACKET.fullmatch(normalized)
+        )
+        is not None
         and re.search(r"\d", bracket["inner"])
     ):
         normalized = bracket["inner"].strip()
@@ -1797,6 +1811,34 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             ) / first_scale
             # 「50ml正装+15ml×2」一份规格含正装与按件数计的加购，成交容量是两者之和。
             return _ParsedLabel(text, total, first_label.unit)
+    if re.search(r"[+＋]", normalized):
+        parts = re.split(r"\s*[+＋]\s*", normalized)
+        if len(parts) == 2 and all(parts):
+            first = _parse_label(parts[0])
+            second = _parse_label(parts[1])
+            if (
+                first is not None
+                and second is not None
+                and first.pack_unit is not None
+                and second.pack_unit is not None
+                and first.outer_unit is None
+                and second.outer_unit is None
+                and not first.layers
+                and not second.layers
+                and _same_pack_unit(first.pack_unit, second.pack_unit)
+                and _unit(first.unit)[0] == _unit(second.unit)[0]
+                and _unit(first.unit)[0] in {"mass", "volume", "length"}
+            ):
+                first_scale = _unit(first.unit)[1]
+                second_scale = _unit(second.unit)[1]
+                total = (
+                    first.total * first_scale + second.total * second_scale
+                ) / first_scale
+                count = first.count + second.count
+                # 不同单件容量不能伪写成平均每件量；保留总量和明确的容器总件数。
+                return _ParsedLabel(
+                    text, total, first.unit, layers=((first.pack_unit, count),)
+                )
     if (repeat := _LAYERED_REPEAT.fullmatch(normalized)) is not None:
         # 「6瓶/箱 500ml×6」箱内件数与容量乘数一致时按整箱读取。
         if Fraction(repeat["count"]) == Fraction(repeat["again"]):
@@ -2208,7 +2250,7 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             amount, factor = first, second
         else:
             return None
-        count = _positive_integer(str(factor[0]))
+        count = _positive_integer(str(factor[0]), minimum=1)
         if count is None:
             return None
         return _ParsedLabel(text, amount[0], amount[1], count, factor[1])
@@ -3144,22 +3186,32 @@ def _base_rank(label: _ParsedLabel) -> tuple[int, int, int, Fraction]:
     )
 
 
+def _has_pack_structure(label: _ParsedLabel) -> bool:
+    """是否带有不能被同总量标注覆盖的包装层或件数层信息。"""
+    return (
+        bool(label.layers)
+        or label.count > 1
+        or label.pack_unit is not None
+        or label.outer_unit is not None
+    )
+
+
 def _drop_shadowed_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
     """同一包装量用不同字段重复标注（如「净含量：750ml」与「规格：750ml/瓶」）时只留详细的一处。"""
     detailed = {
         _canonical_total(label)
         for label in labels
-        if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
+        if _has_pack_structure(label)
     }
     per_unit = {
         (label.amount * _unit(label.unit)[1], _unit(label.unit)[0])
         for label in labels
-        if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
+        if _has_pack_structure(label)
     }
     return [
         label
         for label in labels
-        if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
+        if _has_pack_structure(label)
         or (
             _canonical_total(label) not in detailed
             and _canonical_total(label) not in per_unit
@@ -3205,6 +3257,23 @@ def _merge_pack_count_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
     """规格面板把容量与件数拆成多个字段时，按「容量×内层件数×整箱数」合并。"""
     if len(labels) < 2 or len(labels) > 3:
         return labels
+    if len(labels) == 3:
+        for total in labels:
+            if (
+                total.count != 1
+                or total.pack_unit is not None
+                or total.outer_unit is not None
+                or _unit(total.unit)[0] not in {"mass", "volume", "length", "area"}
+            ):
+                continue
+            remaining = [label for label in labels if label is not total]
+            merged = _merge_pack_count_labels(remaining)
+            if (
+                len(merged) == 1
+                and _canonical_total(merged[0]) == _canonical_total(total)
+            ):
+                # 单件量与件数合并后正好等于另一字段的总量，总量只是复核。
+                return merged
     base = _inner_label(labels)
     if base is None:
         # 没有可换算的内容量时，多个包装件数字段读不出上下层关系。
@@ -3310,25 +3379,31 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
     if whole_box:
         parsed = [_mark_whole_box(label) for label in parsed]
     unique: dict[
-        tuple[Fraction, str, int, str | None, str | None, int], _ParsedLabel
+        tuple[
+            Fraction, str, int, str | None, str | None, int,
+            tuple[tuple[str, int], ...],
+        ],
+        _ParsedLabel,
     ] = {}
     for label in parsed:
         unique.setdefault(
-            (*_canonical_total(label), label.count, label.pack_unit,
-             label.outer_unit, label.outer_count),
+            (
+                *_canonical_total(label), label.count, label.pack_unit,
+                label.outer_unit, label.outer_count, label.layers,
+            ),
             label,
         )
     labels = list(unique.values())
     detailed: set[tuple[Fraction, str]] = set()
     for label in labels:
-        if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None:
+        if _has_pack_structure(label):
             total, kind = _canonical_total(label)
             # 组合标注既覆盖单件量相同的写法，也覆盖总量相同的换算写法（如 1kg）。
             detailed.update({(total, kind), (label.amount * _unit(label.unit)[1], kind)})
     return [
         label
         for label in labels
-        if label.count > 1 or label.pack_unit is not None or label.outer_unit is not None
+        if _has_pack_structure(label)
         or _canonical_total(label) not in detailed
     ]
 
@@ -3630,6 +3705,29 @@ def _mentions_unit(label: _ParsedLabel, target: str) -> bool:
     )
 
 
+def _specific_item_unit_conflict(label: _ParsedLabel, request_unit: str) -> bool:
+    """按支/只等具体小件采购时，不能把页面另标的瓶/张等层当成同一单位。"""
+    bare_target = _bare_unit(request_unit)
+    if bare_target in _WHOLE_SPEC_UNITS:
+        return False
+    target_name = _UNIT_ALIASES.get(bare_target, bare_target)
+    if target_name not in _ITEM_UNITS:
+        return False
+    target = _unit(target_name)[0]
+    units = (
+        label.unit,
+        label.pack_unit,
+        label.outer_unit,
+        *(unit for unit, _ in label.layers),
+    )
+    return any(
+        unit is not None
+        and _bare_unit(unit) in _COUNT_UNITS
+        and _unit(unit)[0] != target
+        for unit in units
+    )
+
+
 def _known_amount_unit(unit: str) -> bool:
     """标注单位是已知计量或件数量词时，整份规格才好按一件读取。"""
     text = unicodedata.normalize("NFKC", unit).strip().casefold()
@@ -3685,6 +3783,7 @@ def _package_amount(
         and all(_known_amount_unit(label.unit) for label in labels)
         and not _has_unreadable_count_structure(sku)
         and not _pair_variant_blocks_single(labels, target_unit)
+        and not any(_specific_item_unit_conflict(label, request.unit) for label in labels)
     ):
         # 按件数采购时，一份规格就是一件，页面标注的净含量或约数不影响件数。
         return Fraction(1), None
@@ -3799,10 +3898,13 @@ def _package_amount(
     elif label is not None and (layer := _layer_count(label, request.unit)) is not None:
         # 多层包装按中间一层采购时，取该层在一份规格中的件数。
         converted = layer
-    elif target in _ITEM_UNITS and all(
-        _known_amount_unit(label.unit) for label in labels
-    ) and not _pair_variant_blocks_single(labels, target):
-        # 按件数采购时，一份规格就是一件，规格里标注的净含量不改变件数。
+    elif (
+        target in _ITEM_UNITS
+        and all(_known_amount_unit(label.unit) for label in labels)
+        and not _pair_variant_blocks_single(labels, target)
+        and not any(_specific_item_unit_conflict(label, request.unit) for label in labels)
+    ):
+        # 整份单位或没有另标小件层时按一件；瓶/张与支/只等具体量词不能互换。
         converted = Fraction(1)
     elif whole_box_only and _unit(request.unit)[0] in _WHOLE_CARTON_UNIT_COUNTS:
         # 页面只写「整箱装」时，一份规格就是一整箱。

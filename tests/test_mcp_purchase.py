@@ -1084,6 +1084,9 @@ def test_stdio_purchase_returns_one_shot_offer_for_whole_packages_without_a_unit
         ({"规格": "500g×2袋 500g/袋"}, "g", 1500, 30, 2, 2000),
         # 商品名紧跟「副」时仍按标出的副数给出一次下单建议。
         ({"规格": "2副手套"}, "副", 3, 20, 2, 4),
+        # 显式长度组合与相加组合的总量、总件数同样进入一次报价。
+        ({"规格": "2.4m×3张"}, "米", 29, 30, 5, 36),
+        ({"规格": "50ml×1支+15ml×2支"}, "支", 4, 30, 2, 6),
     ],
 )
 def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(

@@ -6747,6 +6747,12 @@ def test_purchase_parenthetical_pack_count_gives_a_one_shot_order() -> None:
         ({"规格": "500g", "净含量": "500克"}, "g", "500"),
         ({"规格": "500g×2袋", "净含量": "1kg"}, "g", "1000"),
         ({"规格": "500ml", "容量": "0.5L"}, "ml", "500"),
+        # 单件容量、件数与总量拆成三个字段时，总量一致只作复核。
+        ({"规格": "500ml/瓶", "容量": "3L", "数量": "6瓶"}, "ml", "3000"),
+        ({"规格": "500ml/瓶", "容量": "3L", "数量": "6瓶"}, "瓶", "6"),
+        ({"规格": "500g/袋", "净重": "1kg", "数量": "2袋"}, "g", "1000"),
+        # 相加组合的件数层不能被另一字段的总量复核覆盖。
+        ({"净含量": "80ml", "规格": "50ml×1支+15ml×2支"}, "支", "3"),
     ],
 )
 def test_purchase_consistent_labels_in_different_units_are_merged(
@@ -6762,6 +6768,26 @@ def test_purchase_consistent_labels_in_different_units_are_merged(
     assert amount == Fraction(expected)
 
 
+@pytest.mark.parametrize(
+    ("attributes", "unit"),
+    [
+        ({"规格": "500ml/瓶", "容量": "4L", "数量": "6瓶"}, "ml"),
+        ({"规格": "500g/袋", "净重": "1.5kg", "数量": "2袋"}, "g"),
+    ],
+)
+def test_purchase_conflicting_total_in_separate_fields_stays_pending(
+    attributes: dict[str, str], unit: str
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="separate-total-conflict", attributes=attributes)
+    request = PurchaseRequirements(unit=unit)
+    assert package_in_request_units(sku, request, None) is None
+    reason = quantity_gap_reason(sku, request, None)
+    assert reason is not None and "不同的包装量" in reason
+
+
 def test_purchase_conflicting_pack_amounts_stay_pending() -> None:
     from models.sku import SKU
     from services.purchase_quantity import quantity_gap_reason
@@ -6770,6 +6796,38 @@ def test_purchase_conflicting_pack_amounts_stay_pending() -> None:
     reason = quantity_gap_reason(sku, PurchaseRequirements(unit="g"), None)
     assert reason is not None
     assert "同时标注了不同的包装量" in reason
+
+
+@pytest.mark.parametrize(
+    ("label", "unit"),
+    [
+        ("500ml×2瓶", "支"),
+        ("500ml×1瓶", "枚"),
+        ("500ml×1瓶", "粒"),
+        ("500ml×1瓶", "根"),
+        ("2.4m×3张", "只"),
+        ("50ml×1支+15ml×2支", "条"),
+    ],
+)
+def test_purchase_specific_item_unit_does_not_reuse_another_count_layer(
+    label: str, unit: str
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="specific-item-conflict", attributes={"规格": label})
+    assert package_in_request_units(sku, PurchaseRequirements(unit=unit), None) is None
+
+
+@pytest.mark.parametrize("unit", ["件", "个", "套", "台"])
+def test_purchase_whole_spec_unit_still_reads_one_package(unit: str) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="whole-spec", attributes={"规格": "500ml×1瓶"})
+    assert package_in_request_units(sku, PurchaseRequirements(unit=unit), None) == Fraction(1)
 
 
 def test_purchase_conflict_reason_names_the_two_pack_labels() -> None:
@@ -7070,6 +7128,18 @@ def test_purchase_count_written_in_chinese_or_before_the_content_is_read(
         ({"规格": "2.4m 3张"}, "米", "7.2"),
         ({"规格": "1.2米 2片"}, "片", "2"),
         ({"规格": "1.2米 2片"}, "米", "2.4"),
+        # 显式乘号与件数在前的写法同样按每件长度读取，包括明确的一件。
+        ({"规格": "2.4m×3张"}, "张", "3"),
+        ({"规格": "2.4m×3张"}, "米", "7.2"),
+        ({"规格": "3张×2.4m"}, "张", "3"),
+        ({"规格": "3张×2.4m"}, "米", "7.2"),
+        ({"规格": "500ml×1瓶"}, "瓶", "1"),
+        ({"规格": "500ml×1瓶"}, "ml", "500"),
+        # 件数在前、斜杠明确每件含量时，不区分质量与长度。
+        ({"规格": "3张 2.4m/张"}, "张", "3"),
+        ({"规格": "3张 2.4m/张"}, "米", "7.2"),
+        ({"规格": "3片 0.25g/片"}, "片", "3"),
+        ({"规格": "3片 0.25g/片"}, "g", "0.75"),
         # 末尾重复每件含量只是复核，一致时仍按组合件数换算。
         ({"规格": "500g×2袋 500g/袋"}, "g", "1000"),
         ({"规格": "500g×2袋 500g/袋"}, "袋", "2"),
@@ -7166,9 +7236,18 @@ def test_purchase_total_conflicting_with_the_combo_stays_pending(label: str) -> 
         ({"尺码": "XL 2件装"}, "件", "2"),
         ({"尺码": "5双装 男袜"}, "只", "10"),
         ({"颜色分类": "白色【2件装】"}, "件", "2"),
+        ({"颜色分类": "黑色（2件装）"}, "件", "2"),
+        ({"规格": "升级款(500ml×2)"}, "ml", "1000"),
         # 「50ml正装+15ml×2」把正装容量与按件数计的小样写在同一格相加。
         ({"规格": "50ml正装+15ml×2"}, "毫升", "80"),
         ({"规格": "1kg+500g×2"}, "g", "2000"),
+        # 两侧都写清单件容量与同一容器件数时，同时保留总量和总件数。
+        ({"规格": "50ml×1支+15ml×2支"}, "ml", "80"),
+        ({"规格": "50ml×1支+15ml×2支"}, "支", "3"),
+        ({"规格": "50ml/瓶+15ml/瓶×2瓶"}, "ml", "80"),
+        ({"规格": "50ml/瓶+15ml/瓶×2瓶"}, "瓶", "3"),
+        ({"规格": "50ml×2支+15ml×2支"}, "ml", "130"),
+        ({"规格": "50ml×2支+15ml×2支"}, "支", "4"),
     ],
 )
 def test_purchase_variant_pack_and_added_combo_are_read(
@@ -7182,6 +7261,17 @@ def test_purchase_variant_pack_and_added_combo_are_read(
     sku = SKU(sku_id="variant-pack", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize("label", ["50ml×1支+0.5g×2支", "50ml/瓶+0.5g/瓶×2瓶"])
+def test_purchase_added_combo_with_different_measurement_kinds_stays_pending(
+    label: str,
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="mixed-added-combo", attributes={"规格": label})
+    assert package_in_request_units(sku, PurchaseRequirements(unit="ml"), None) is None
 
 
 @pytest.mark.parametrize("label", ["500g×2袋(含赠品200g)", "500g×2袋+赠品200g"])
