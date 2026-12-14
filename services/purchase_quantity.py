@@ -4004,6 +4004,7 @@ def _ambiguous_total_piece_note(sku: SKU, request_unit: str) -> str | None:
             continue
         text = unicodedata.normalize("NFKC", raw).strip()
         parsed = _parse_label(text)
+        written_total = False
         if parsed is not None and parsed.pack_unit is not None:
             total_kind = _unit(parsed.unit)[0]
             piece_unit = _bare_unit(parsed.pack_unit)
@@ -4038,6 +4039,15 @@ def _ambiguous_total_piece_note(sku: SKU, request_unit: str) -> str | None:
                             f"但未写明每{piece_unit}含量，读不出是每{piece_unit}含量还是合计计量；"
                             "需在规格面板确认单件数量"
                         )
+        if parsed is None:
+            if (lead := _TOTAL_LEAD_AMOUNT.fullmatch(text)) is not None:
+                # 「共1kg 500g 3片」的总量前缀不能消除每件含量与合计量的歧义。
+                text = lead["spec"].strip()
+                written_total = True
+            elif (tail := _TOTAL_AMOUNT_TAIL.fullmatch(text)) is not None:
+                # 「500g 3片 总1kg」换序书写也不能由详情数量任选一侧。
+                text = tail["base"].strip()
+                written_total = True
         match = _TWO_AMOUNTS.search(text)
         if match is None or match.end() != len(text):
             # 只判断完整的「总量 + 件数」关系，不能截到「70g 500张/包」或公差的一段。
@@ -4059,7 +4069,11 @@ def _ambiguous_total_piece_note(sku: SKU, request_unit: str) -> str | None:
             # 「每片1.2g 100片」已明确每片含量，不是总量歧义。
             continue
         if (
-            (target == piece_name or target_kind == total_kind)
+            (
+                target == piece_name
+                or target_kind == total_kind
+                or (written_total and target not in _WHOLE_SPEC_UNITS)
+            )
             and _positive_integer(piece_amount, minimum=1) is not None
         ):
             return (

@@ -4767,6 +4767,10 @@ def test_purchase_combo_package_conflicts_with_detail_quantity_as_pending() -> N
         ("每盒12袋 每瓶500g", 12, "袋", "袋", None),
         ("每箱6瓶 2箱 3盒", 12, "瓶", "瓶", None),
         # 总量与片/枚数没有写明每件关系，详情数量不能只选总量或件数一侧。
+        ("共1kg 500g 3片", 1000, "g", "g", None),
+        ("共1kg 500g 3片", 3, "片", "片", None),
+        ("500g 3片 总1kg", 1000, "g", "g", None),
+        ("500g 3片 总1kg", 3, "片", "片", None),
         ("500g 3片", 500, "g", "g", None),
         ("500g 3片", 3, "片", "片", None),
         ("冻干 3片 500g", 500, "g", "g", None),
@@ -4781,6 +4785,10 @@ def test_purchase_combo_package_conflicts_with_detail_quantity_as_pending() -> N
         # 明确乘号、每件含量、同维度求和和独立计数单位不属于上述真歧义。
         ("500g×3片", 3, "片", "片", 3),
         ("500g×3片", 1500, "g", "g", 1500),
+        ("共1500g 500g×3片", 3, "片", "片", 3),
+        ("共1500g 500g×3片", 1500, "g", "g", 1500),
+        ("每片500g 3片 共1500g", 3, "片", "片", 3),
+        ("每片500g 3片 共1500g", 1500, "g", "g", 1500),
         ("每片500g 3片", 1500, "g", "g", 1500),
         ("50ml+15ml+10ml", 75, "ml", "ml", 75),
         ("1kg+500g+250g", 1750, "g", "g", 1750),
@@ -7517,6 +7525,21 @@ def test_purchase_prefixed_total_and_piece_count_stay_pending(label: str) -> Non
     reason = quantity_gap_reason(sku, request, None)
     assert reason is not None
     assert "合计计量" in reason and "确认" in reason
+
+
+@pytest.mark.parametrize("label", ["共1kg 500g 3片", "500g 3片 总1kg"])
+@pytest.mark.parametrize("target_unit", ["g", "片", "盒"])
+def test_purchase_written_total_with_ambiguous_pieces_stays_pending(
+    label: str, target_unit: str
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="written-total-pieces", attributes={"规格": label})
+    request = PurchaseRequirements(unit=target_unit)
+    assert package_in_request_units(sku, request, None) is None
+    reason = quantity_gap_reason(sku, request, None)
+    assert reason is not None and "确认" in reason
 
 
 @pytest.mark.parametrize(
