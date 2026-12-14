@@ -4830,3 +4830,25 @@ def test_purchase_whole_box_notations_are_read(
     sku = SKU(sku_id="whole-box", attributes={"规格": label})
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "整箱12瓶", "净含量": "500ml"}, "ml", "6000"),
+        ({"规格": "整箱12瓶", "净含量": "500ml"}, "瓶", "12"),
+        ({"规格": "整箱12瓶", "净含量": "500ml"}, "箱", "1"),
+        ({"规格": "12瓶", "净含量": "500ml"}, "瓶", "12"),
+    ],
+)
+def test_purchase_whole_box_merges_with_the_bottle_size(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="box-and-size", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)

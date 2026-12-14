@@ -523,9 +523,13 @@ def _combine_pack_count(
 ) -> _ParsedLabel | None:
     if base.pack_unit is not None and not _same_kind(base.pack_unit, extra.unit):
         return None
+    pack_unit, outer_unit, outer_count = extra.unit, extra.outer_unit, extra.outer_count
+    if extra.outer_unit is None and extra.pack_unit is not None:
+        # 「整箱12瓶」与净含量合并后仍要保留整箱单位，避免按箱核价时丢失。
+        outer_unit, outer_count = extra.pack_unit, 1
     return _ParsedLabel(
         f"{base.text}×{extra.text}", base.amount, base.unit,
-        int(extra.amount), extra.unit,
+        int(extra.amount), pack_unit, outer_unit, outer_count,
     )
 
 
