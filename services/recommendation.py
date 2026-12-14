@@ -37,6 +37,7 @@ _STAGE_ACTIONS = {
     "not_attempted": "本轮未进入核价，可重试或提高核价预算",
     "verification_error": "核价读取失败，可重试该商品或改用商品链接核价",
     "evidence_collected": "详情已打开但证据不完整，请按 checks 补齐后重试",
+    "evidence_stale": "证据已过期，请重新检索该商品，或用商品链接调用 verifyPrice 复核",
 }
 
 
@@ -555,7 +556,22 @@ def classify_purchase(
             stage = product.specifications.get("verification_stage")
             if product.specifications.get("verification_error"):
                 stage = "verification_error"
+            elif stale and all(key in stale or key == "total" for key in missing):
+                stage = "evidence_stale"
             checks = {key: _check_text(key, stale, evidence, request) for key in missing}
+            observed_total = evidence.get("total")
+            if (
+                "total" in missing and "total" not in stale
+                and observed_total is not None and observed_total.status == "confirmed"
+            ):
+                labels = [
+                    label for key, label in (("sku", "所选规格"), ("delivery", "配送信息"))
+                    if key in stale
+                ]
+                if labels:
+                    checks["total"] = (
+                        f"{'、'.join(labels)}的证据已过期，原已核实总价需重新核定"
+                    )
             if "promotion_eligibility" in missing and affordable:
                 amount, label = affordable[0]
                 checks["promotion_eligibility"] = (

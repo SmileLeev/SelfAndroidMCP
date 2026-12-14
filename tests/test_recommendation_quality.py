@@ -1525,6 +1525,64 @@ def test_stale_evidence_check_explains_revalidation() -> None:
     assert candidate.checks["total"] == "证据已过期，需重新核验"
 
 
+def test_fully_stale_evidence_asks_for_a_fresh_verification() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    old = now_cn() - timedelta(seconds=60)
+    evidence = {
+        key: PurchaseEvidence(status="confirmed", checked_at=old)
+        for key in ("identity", "sku", "stock", "delivery", "link", "total")
+    }
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_url="https://example.com/item",
+        actual_price=5,
+        purchase_evidence=evidence,
+    )
+
+    _, result = classify_purchase(
+        [product], PurchaseRequirements(evidence_max_age_seconds=30), []
+    )
+
+    (candidate,) = result.pending
+    assert set(candidate.missing) == set(candidate.stale)
+    assert candidate.verification_stage == "evidence_stale"
+    assert "verifyPrice" in candidate.next_action
+
+
+def test_stale_sku_explains_the_invalidated_total() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    now = now_cn()
+    evidence = {
+        key: PurchaseEvidence(status="confirmed", checked_at=now)
+        for key in ("identity", "sku", "stock", "delivery", "link", "total")
+    }
+    evidence["sku"].checked_at = now - timedelta(seconds=60)
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_url="https://example.com/item",
+        actual_price=5,
+        purchase_evidence=evidence,
+    )
+
+    _, result = classify_purchase(
+        [product], PurchaseRequirements(evidence_max_age_seconds=30), []
+    )
+
+    (candidate,) = result.pending
+    assert candidate.stale == ["sku"]
+    assert candidate.checks["sku"] == "证据已过期，需重新核验"
+    assert candidate.checks["total"] == "所选规格的证据已过期，原已核实总价需重新核定"
+    assert candidate.verification_stage == "evidence_stale"
+
+
 @pytest.mark.parametrize(("detail_id", "needle"), [
     ("123", "列表卡片未带商品编号"),
     (None, "详情页未读到商品编号"),
