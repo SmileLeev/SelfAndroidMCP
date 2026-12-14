@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import re
 from fractions import Fraction
+from typing import NamedTuple
 
 from models.recommendation import PurchaseRequirements
 from models.sku import SKU
 
+_NUMBER = r"[0-9]{1,9}(?:\.[0-9]{1,3})?"
+_UNIT = r"[a-zA-Z\u4e00-\u9fff]+"
 _QUANTITY_LABEL = re.compile(
-    r"\s*([0-9]{1,9}(?:\.[0-9]{1,3})?)\s*([a-zA-Z\u4e00-\u9fff]+)"
-    r"(?:\s*[/／]\s*[a-zA-Z\u4e00-\u9fff]+)?\s*"
+    rf"\s*({_NUMBER})\s*({_UNIT})(?:\s*[/／]\s*({_UNIT}))?\s*"
 )
+_COMBO_LABEL = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
+)
+_COUNT_FIRST_LABEL = re.compile(rf"\s*({_NUMBER})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*")
+_COUNT_LAST_LABEL = re.compile(rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*")
 _LABEL_KEYS = ("数量", "包装量", "净含量")
 
 _UNITS: dict[str, tuple[str, int]] = {
@@ -34,28 +41,94 @@ _COUNT_UNITS = {
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷",
 }
 
+# 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
+_MULTIPLIER_UNITS = {
+    "件", "个", "套", "只", "包", "袋", "盒", "箱", "罐", "瓶", "桶", "提",
+    "条", "支", "卷", "组", "捆", "筒", "板", "排",
+}
+
+
+class _ParsedLabel(NamedTuple):
+    """一份规格标注的单件量，以及可选的组合包装件数。"""
+
+    text: str
+    amount: Fraction
+    unit: str
+    count: int = 1
+    pack_unit: str | None = None
+
+    @property
+    def total(self) -> Fraction:
+        return self.amount * self.count
+
 
 def _unit(value: str) -> tuple[str, int]:
     normalized = value.strip().casefold()
     return _UNITS.get(normalized, (normalized, 1))
 
 
-def _labels(sku: SKU) -> set[tuple[str, str]]:
-    return {
-        match.groups()
+def _is_multiplier(value: str) -> bool:
+    return value.strip() in _MULTIPLIER_UNITS
+
+
+def _positive_integer(value: str) -> int | None:
+    amount = Fraction(value)
+    if amount.denominator != 1 or amount < 2:
+        return None
+    return int(amount)
+
+
+def _parse_label(label: str) -> _ParsedLabel | None:
+    """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
+    text = label.strip()
+    if match := _QUANTITY_LABEL.fullmatch(text):
+        return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
+    if match := _COMBO_LABEL.fullmatch(text):
+        first = (Fraction(match[1]), match[2])
+        second = (Fraction(match[3]), match[4])
+        if _is_multiplier(first[1]) and not _is_multiplier(second[1]):
+            amount, factor = second, first
+        elif _is_multiplier(second[1]) and not _is_multiplier(first[1]):
+            amount, factor = first, second
+        else:
+            return None
+        count = _positive_integer(str(factor[0]))
+        if count is None:
+            return None
+        return _ParsedLabel(text, amount[0], amount[1], count, factor[1])
+    if match := _COUNT_FIRST_LABEL.fullmatch(text):
+        count = _positive_integer(match[1])
+        if count is None:
+            return None
+        return _ParsedLabel(text, Fraction(match[2]), match[3], count)
+    if match := _COUNT_LAST_LABEL.fullmatch(text):
+        count = _positive_integer(match[3])
+        if count is None:
+            return None
+        return _ParsedLabel(text, Fraction(match[1]), match[2], count)
+    return None
+
+
+def _labels(sku: SKU) -> list[_ParsedLabel]:
+    parsed = [
+        label
         for key in _LABEL_KEYS
-        if (label := sku.attributes.get(key)) and (match := _QUANTITY_LABEL.fullmatch(label))
-    }
+        if (raw := sku.attributes.get(key)) and (label := _parse_label(raw))
+    ]
+    unique: dict[tuple[Fraction, str, int, str | None], _ParsedLabel] = {}
+    for label in parsed:
+        unique.setdefault((label.amount, label.unit, label.count, label.pack_unit), label)
+    return list(unique.values())
 
 
 def _unreadable_labels(sku: SKU) -> list[str]:
-    """有包装量字段但读不出单件数量时不能按一份一件猜测，例如「500张×3包」。"""
+    """有包装量字段但读不出单件数量时不能按一份一件猜测。"""
     return sorted(
         label.strip()
         for key in _LABEL_KEYS
         if (label := sku.attributes.get(key))
         and label.strip()
-        and not _QUANTITY_LABEL.fullmatch(label)
+        and not _parse_label(label)
     )
 
 
@@ -69,20 +142,22 @@ def _package_amount(
     labels = _labels(sku)
     if len(labels) > 1:
         return None, "规格面板同时标注了不同的包装量，需在规格面板确认单件数量"
+    label = labels[0] if labels else None
+
+    amount: Fraction
+    unit: str
     if sku.quantity is not None and detail_unit:
         amount, unit = Fraction(sku.quantity), detail_unit
-        if labels:
-            label_amount, label_unit = next(iter(labels))
+        if label is not None:
             kind, scale = _unit(unit)
-            label_kind, label_scale = _unit(label_unit)
-            if kind != label_kind or amount * scale != Fraction(label_amount) * label_scale:
+            label_kind, label_scale = _unit(label.unit)
+            if kind != label_kind or amount * scale != label.total * label_scale:
                 return None, (
                     f"详情页单件数量「{sku.quantity}{unit}」与规格面板"
-                    f"「{label_amount}{label_unit}」不一致，需确认单件数量"
+                    f"「{label.text}」不一致，需确认单件数量"
                 )
-    elif labels:
-        label_amount, unit = next(iter(labels))
-        amount = Fraction(label_amount)
+    elif label is not None:
+        amount, unit = label.total, label.unit
     elif unreadable := _unreadable_labels(sku):
         return None, (
             f"规格面板包装量「{unreadable[0]}」读不出单件数量，需在规格面板确认"
@@ -98,14 +173,19 @@ def _package_amount(
 
     source, source_scale = _unit(unit)
     target, target_scale = _unit(request.unit)
-    if source != target:
+    if source == target:
+        converted = amount * source_scale / target_scale
+    elif label is not None and label.pack_unit is not None and _unit(label.pack_unit)[0] == target:
+        # 按包装个数采购时，一份规格就是标注的包装件数。
+        converted = Fraction(label.count)
+    else:
         return None, (
             f"页面包装单位为「{unit}」，与 purchase.unit「{request.unit}」不能换算；"
             "可改用页面标注的单位"
         )
-    if amount <= 0:
+    if converted <= 0:
         return None, "页面标注的包装量不是正数，需在规格面板重新确认单件数量"
-    return amount * source_scale / target_scale, None
+    return converted, None
 
 
 def package_in_request_units(
