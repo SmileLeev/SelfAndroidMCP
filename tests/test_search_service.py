@@ -288,6 +288,8 @@ def test_purchase_identity_recheck_receives_original_list_card(status, option_pr
     elif status == "confirmed":
         assert len(result.products) == 1 and result.products[0].actual_price == 2080
         assert result.products[0].price_verified
+        assert result.purchase is not None
+        assert result.purchase.choices[0].product_id == "123"
         assert result.products[0].specifications["verified_sku_attributes"] == {
             "型号": "RTX 3060", "显存": "12GB",
         }

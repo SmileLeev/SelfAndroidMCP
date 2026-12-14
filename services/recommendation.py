@@ -613,7 +613,10 @@ def classify_purchase(
             role="lowest_verified_price" if rank == 1 else "verified_alternative",
             total=product.actual_price or 0,
             platform=product.platform,
-            product_id=product.product_id,
+            product_id=(
+                product.product_id
+                or product_id_from_url(product.platform, product.product_url)
+            ),
             product_url=product.product_url,
             checked_at=checked_at(product),
             matching_preferences=preferred(product),
