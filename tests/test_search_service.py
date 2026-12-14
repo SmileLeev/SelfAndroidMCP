@@ -473,6 +473,66 @@ def test_brand_filter_requires_evidence() -> None:
     assert [item.reason for item in result.excluded] == ["brand_unverified", "brand_mismatch"]
 
 
+def test_scan_limit_backfills_filtered_candidates() -> None:
+    class Adapter(FakeAdapter):
+        page = 1
+
+        def get_product_list(self) -> list[Product]:
+            if self.page == 1:
+                return [
+                    Product(
+                        platform="taobao",
+                        title="A4打印纸 80g 超预算",
+                        display_price=120,
+                        source_ref="page1",
+                    )
+                ]
+            if self.page == 2:
+                return [
+                    Product(
+                        platform="taobao",
+                        title="A4打印纸 80g 合格",
+                        display_price=80,
+                        source_ref="page2",
+                    )
+                ]
+            return []
+
+        def scroll_next(self) -> bool:
+            if self.page >= 2:
+                return False
+            self.page += 1
+            return True
+
+    service, _, _ = _service(Adapter("<hierarchy />"))
+
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            filters={"price_max": 100},
+            limit=1,
+            scan_limit=2,
+            verify_sku=False,
+        )
+    )
+
+    assert [product.title for product in result.products] == ["A4打印纸 80g 合格"]
+    assert [item.reason for item in result.excluded] == ["price_above_max"]
+
+
+def test_scan_limit_defaults_to_limit() -> None:
+    params = SearchParams(platforms=["taobao"], keyword="A4打印纸", limit=3)
+
+    assert params.scan_limit == 3
+    assert (
+        SearchParams(
+            platforms=["taobao"], keyword="A4打印纸", limit=3, scan_limit=5
+        ).scan_limit
+        == 5
+    )
+
+
 def test_search_enters_manual_state_on_captcha() -> None:
     adapter = FakeAdapter(MANUAL_XML)
     service, _, _ = _service(adapter)
