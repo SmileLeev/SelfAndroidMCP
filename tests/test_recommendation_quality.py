@@ -3137,6 +3137,19 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         ({"规格": "1.5m×2m 2条"}, "条", "2"),
         ({"规格": "200×230cm 2条/套"}, "条", "2"),
         ({"规格": "1.5m床 4件套"}, "套", "1"),
+        # 套装件数只是套装内容，按整份规格采购时仍是一件。
+        ({"包装量": "200×230cm 4件套"}, "套", "1"),
+        ({"包装量": "200×230cm 4件套"}, "件", "1"),
+        # 抽纸、湿巾常把「每包张数」与「每袋包数」「每箱袋数」分段写。
+        ({"规格": "100只/包 10包/袋 5袋/箱"}, "只", "5000"),
+        ({"规格": "100只/包 10包/袋 5袋/箱"}, "包", "50"),
+        ({"规格": "100只/包 10包/袋 5袋/箱"}, "袋", "5"),
+        ({"规格": "100只/包 10包/袋 5袋/箱"}, "箱", "1"),
+        # 「每袋容量 × 件数 = 总重」写在同格时按件数换算。
+        ({"规格": "500g 2袋 1kg"}, "g", "1000"),
+        ({"规格": "500g 2袋 1kg"}, "袋", "2"),
+        ({"规格": "500张 5包 2500张"}, "张", "2500"),
+        ({"规格": "500张 5包 2500张"}, "包", "5"),
         # 医药：片数分板时按板数连乘。
         ({"规格": "0.25g×24粒/盒 5盒/条"}, "盒", "5"),
         ({"规格": "0.5g×12片×2板/盒"}, "片", "24"),
@@ -6018,6 +6031,31 @@ def test_purchase_conflicting_pack_and_carton_counts_explain_the_choice() -> Non
     assert "3盒" in reason and "12盒/箱" in reason
     assert "还是整箱12盒" in reason
     assert "确认" in reason
+
+
+def test_purchase_space_separated_pack_counts_explain_the_conflict() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="space-conflict", attributes={"规格": "100抽 6包 4包/提"})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="包"), None)
+    assert reason is not None
+    assert "6包" in reason and "4包/提" in reason
+    assert "还是整箱4包" in reason
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["1kg 4桶 1kg/桶", "10kg 2袋 3kg/袋", "500g 2袋 2kg"],
+)
+def test_purchase_mismatched_total_and_per_pack_explain_the_numbers(label: str) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="total-conflict", attributes={"包装量": label})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="g"), None)
+    assert reason is not None
+    assert "对不上" in reason and "确认" in reason
 
 
 @pytest.mark.parametrize(

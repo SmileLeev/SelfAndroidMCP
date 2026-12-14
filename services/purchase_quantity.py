@@ -146,6 +146,11 @@ _TOTAL_COUNT_PER = re.compile(
     rf"^(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})\s+(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})"
     rf"\s+(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s*[/／]\s*(?P=cunit)$"
 )
+# 「500g 2袋 1kg」先写每件容量、再写件数与总量，总量一致时按件数换算。
+_PER_COUNT_TOTAL = re.compile(
+    rf"^(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s+(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})"
+    rf"\s+(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})$"
+)
 # 「500g+500g」「1kg+500g」这类把两份数量相加写在同一个字段里。
 _PLUS_AMOUNTS = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[+＋]\s*({_NUMBER})\s*({_UNIT})\s*"
@@ -177,7 +182,7 @@ _APPROXIMATE_TAIL = re.compile(
 # 同一量词同时写了单份件数与整箱件数（「200抽×3盒 12盒/箱」）时，
 # 读不出一份规格到底含多少件，需要说明矛盾点。
 _PACK_CARTON_CONFLICT = re.compile(
-    rf"[×xX*＊]\s*(?P<inner>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
+    rf"(?:[×xX*＊]|\s)\s*(?P<inner>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
     rf"(?P<carton>{_NUMBER})\s*(?P=unit)\s*[/／]\s*(?P<box>箱|件|提|桶)"
 )
 # 「900g 罐装」「750ml 瓶装」里的容器说明就是一份规格的一件容器；
@@ -1144,6 +1149,22 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
     return None
 
 
+def _written_total_matches(chain: re.Match[str]) -> bool:
+    """「500g 2袋 1kg」末尾写的是总量，与每件容量乘件数一致时不再当成第三层。"""
+    count = _positive_integer(chain[3], minimum=1)
+    if count is None:
+        return False
+    per_kind, per_scale = _unit(chain[2])
+    total_kind, total_scale = _unit(chain[6])
+    return (
+        per_kind == total_kind
+        and _known_amount_unit(chain[2])
+        and _known_amount_unit(chain[6])
+        and Fraction(chain[1]) * per_scale * count
+        == Fraction(chain[5]) * total_scale
+    )
+
+
 def _roll_length_label(text: str, normalized: str) -> _ParsedLabel | None:
     """「30cm×100m 3卷」里的 100m 是每卷长度，按「3卷×100m」读取。"""
     match = _ROLL_DIMENSION.match(normalized)
@@ -1453,8 +1474,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         ):
             # 「500g 2袋 12盒」这类用空格分隔的三级包装，按「×」组合标注读取；
             # 「220V 5米 2卷」里的电压不是数量，交给型号前缀处理。
+            written_total = _written_total_matches(space_chain)
+            indexes = (1, 3) if written_total else (1, 3, 5)
             normalized = "×".join(
-                f"{space_chain[index]}{space_chain[index + 1]}" for index in (1, 3, 5)
+                f"{space_chain[index]}{space_chain[index + 1]}" for index in indexes
             )
     if "=" in normalized:
         left, _, right = normalized.partition("=")
@@ -1762,6 +1785,9 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 text, Fraction(area["amount"]) / count, area["area"], count,
                 area["cunit"], boxes.pop() if boxes else None, 1,
             )
+    if _SET_COUNT.fullmatch(normalized) is not None:
+        # 「4件套」「十件套」里的件数是套装内容，一份规格仍是一套。
+        return _ParsedLabel(text, Fraction(1), "套")
     if match := _QUANTITY_LABEL.fullmatch(normalized):
         return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
     if match := _CHAIN_LABEL.fullmatch(normalized):
@@ -2009,6 +2035,22 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 text, Fraction(total_count["per"]), total_count["punit"],
                 count, total_count["cunit"],
             )
+    if per_total := _PER_COUNT_TOTAL.fullmatch(normalized):
+        per_kind, per_scale = _unit(per_total["punit"])
+        total_kind, total_scale = _unit(per_total["tunit"])
+        count = _positive_integer(per_total["count"], minimum=1)
+        if (
+            per_kind == total_kind
+            and _known_amount_unit(per_total["punit"])
+            and count is not None
+            and Fraction(per_total["per"]) * per_scale * count
+            == Fraction(per_total["total"]) * total_scale
+        ):
+            # 「500g 2袋 1kg」每件容量乘件数与末尾总量一致时按两袋读取。
+            return _ParsedLabel(
+                text, Fraction(per_total["per"]), per_total["punit"],
+                count, per_total["cunit"],
+            )
     if folded := _parse_folded_chain(text, normalized):
         # 「500g/袋，2袋/盒，12盒/箱」按每层件数连乘、整箱收尾读取。
         return folded
@@ -2059,6 +2101,8 @@ _LAYER_PAREN_CHECK = re.compile(
 )
 # 「1斤半」「两斤半」按 1.5 斤、2.5 斤读取。
 _HALF_JIN = re.compile(rf"(?P<jin>{_NUMBER})\s*斤半")
+# 「4件套」「十件套」里的件数是套装内容，一份规格仍是一套。
+_SET_COUNT = re.compile(rf"^(?:{_NUMBER}|[一二两三四五六七八九十]+)\s*件套$")
 
 
 def _parse_folded_chain(text: str, normalized: str) -> _ParsedLabel | None:
@@ -2100,6 +2144,14 @@ def _ordered_by_slash_chain(labels: list[_ParsedLabel]) -> list[_ParsedLabel] | 
         matched = [
             label for label in remaining if _same_pack_unit(current.pack_unit, label.unit)
         ]
+        if len(matched) > 1:
+            # 「包」「袋」同义时，优先选与斜杠后量词写法完全一致的那一层。
+            exact = [
+                label for label in matched
+                if _bare_unit(label.unit) == _bare_unit(current.pack_unit)
+            ]
+            if len(exact) == 1:
+                matched = exact
         if len(matched) != 1:
             return None
         ordered.append(matched[0])
@@ -3026,6 +3078,38 @@ def _conflicting_carton_note(sku: SKU) -> str | None:
     return None
 
 
+def _conflicting_total_note(sku: SKU) -> str | None:
+    """总量与「每件容量×件数」对不上时列出两个数字，避免只说读不出件数。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = re.sub(
+            r"(?:净含量|含量|规格|重量|净重|毛重|包装量|包装|容量|数量|装箱)\s*[:：]?",
+            " ",
+            unicodedata.normalize("NFKC", raw),
+        ).strip()
+        for pattern in (_TOTAL_COUNT_PER, _PER_COUNT_TOTAL):
+            match = pattern.search(text)
+            if match is None:
+                continue
+            count = _positive_integer(match["count"], minimum=1)
+            per_kind, per_scale = _unit(match["punit"])
+            total_kind, total_scale = _unit(match["tunit"])
+            if count is None or per_kind != total_kind:
+                continue
+            if (
+                Fraction(match["per"]) * per_scale * count
+                == Fraction(match["total"]) * total_scale
+            ):
+                continue
+            return (
+                f"规格面板同时写了总量「{match['total']}{match['tunit']}」与"
+                f"「{match['count']}{match['cunit']}×{match['per']}{match['punit']}」，"
+                "两者对不上，读不出一份规格的件数与容量；需在规格面板确认"
+            )
+    return None
+
+
 def _bundle_promotion_note(sku: SKU) -> str | None:
     """件数与赠品写在一起时，说明读不出一份规格的实发件数。"""
     for raw in sku.attributes.values():
@@ -3242,6 +3326,8 @@ def _package_amount(
         amount, unit = label.total, label.unit
     elif (conflict := _conflicting_carton_note(sku)):
         return None, conflict
+    elif (total_conflict := _conflicting_total_note(sku)):
+        return None, total_conflict
     elif unreadable := _unreadable_labels(sku):
         return None, (
             f"规格面板包装量「{unreadable[0]}」读不出单件数量，需在规格面板确认"
