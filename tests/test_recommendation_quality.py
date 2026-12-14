@@ -2474,6 +2474,16 @@ def test_purchase_parser_reads_the_selected_sku_stock_count() -> None:
         ("500张/包", "包", "1"),
         ("1.5L/瓶", "毫升", "1500"),
         ("1.5L/瓶", "瓶", "1"),
+        ("500张/包×3包", "张", "1500"),
+        ("500张/包×3包", "包", "3"),
+        ("500张／包＊3", "张", "1500"),
+        ("3包×500张/包", "张", "1500"),
+        ("3包×500张/包", "包", "3"),
+        ("500张/包×1包", "张", "500"),
+        ("500张/包×1包", "包", "1"),
+        ("500张/包×0包", "张", None),
+        ("500张/盒×3包", "张", None),
+        ("3箱×500张/包", "张", None),
     ],
 )
 def test_purchase_size_converts_only_compatible_units(
@@ -2543,6 +2553,38 @@ def test_purchase_combo_package_becomes_a_one_shot_orderable_offer() -> None:
     sku = SKU(
         sku_id="combo", attributes={"包装量": "500张×3包"}, selected=True,
         available=True, price=30, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 3000, "张")
+    assert (choice.unit_price, choice.total) == (0.02, 60)
+
+
+def test_purchase_slash_combo_package_matches_packs_and_stays_orderable() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=3000, unit="张", region="测试地区")
+    product = Product(
+        platform="taobao", title="晨光 A4 打印纸 500张", product_id="656",
+        product_url="https://item.taobao.com/item.htm?id=656",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="晨光 A4 打印纸 500张复印纸", product_id="656",
+        product_url="https://item.taobao.com/item.htm?id=656", shipping=0,
+        specifications={"delivery_region": "测试地区", "quantity_unit": "包"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="slash", attributes={"包装量": "500张/包×3包"}, quantity=3,
+        selected=True, available=True, price=30, price_verified=True,
     )
     collect_purchase_evidence(product, detail, [sku], request)
     verified, result = classify_purchase([product], request, [])

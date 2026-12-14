@@ -13,6 +13,12 @@ _UNIT = r"[a-zA-Z\u4e00-\u9fff]+"
 _QUANTITY_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})(?:\s*[/／]\s*({_UNIT}))?\s*"
 )
+_SLASH_COMBO_LABEL = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})?\s*"
+)
+_COUNT_SLASH_LABEL = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*"
+)
 _COMBO_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
 )
@@ -72,11 +78,15 @@ def _is_multiplier(value: str) -> bool:
     return value.strip() in _MULTIPLIER_UNITS
 
 
-def _positive_integer(value: str) -> int | None:
+def _positive_integer(value: str, minimum: int = 2) -> int | None:
     amount = Fraction(value)
-    if amount.denominator != 1 or amount < 2:
+    if amount.denominator != 1 or amount < minimum:
         return None
     return int(amount)
+
+
+def _same_kind(first: str, second: str) -> bool:
+    return _unit(first)[0] == _unit(second)[0]
 
 
 def _parse_label(label: str) -> _ParsedLabel | None:
@@ -85,6 +95,24 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = unicodedata.normalize("NFKC", text)
     if match := _QUANTITY_LABEL.fullmatch(normalized):
         return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
+    if match := _SLASH_COMBO_LABEL.fullmatch(normalized):
+        # 「500张/包×3包」按每包数量乘包装件数换算。
+        pack_unit, outer_unit = match[3], match[5]
+        if outer_unit is not None and not _same_kind(pack_unit, outer_unit):
+            return None
+        count = _positive_integer(match[4], minimum=1)
+        if count is None:
+            return None
+        return _ParsedLabel(text, Fraction(match[1]), match[2], count, pack_unit)
+    if match := _COUNT_SLASH_LABEL.fullmatch(normalized):
+        # 「3包×500张/包」把件数写在前面，每件数量仍按斜杠后的包装单位标注。
+        count_unit, pack_unit = match[2], match[5]
+        if not _same_kind(count_unit, pack_unit):
+            return None
+        count = _positive_integer(match[1], minimum=1)
+        if count is None:
+            return None
+        return _ParsedLabel(text, Fraction(match[3]), match[4], count, pack_unit)
     if match := _COMBO_LABEL.fullmatch(normalized):
         first = (Fraction(match[1]), match[2])
         second = (Fraction(match[3]), match[4])
