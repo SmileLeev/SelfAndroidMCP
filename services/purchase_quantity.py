@@ -52,7 +52,11 @@ _COUNT_CHAIN_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*({_NUMBER})\s*({_UNIT})\s*({_NUMBER})\s*({_UNIT})\s*"
 )
 _COUNT_THEN_BOX_LABEL = re.compile(
-    rf"\s*({_NUMBER})\s*({_UNIT})\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*"
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]?\s*({_NUMBER})\s*({_UNIT})"
+    rf"\s*[/／]\s*({_UNIT})\s*"
+)
+_INNER_BOX_FIRST_LABEL = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
 )
 _CHAIN_BOX_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})"
@@ -447,8 +451,29 @@ def _parse_chain_box(text: str, match: re.Match[str]) -> _ParsedLabel | None:
 
 
 def _parse_count_then_box(text: str, match: re.Match[str]) -> _ParsedLabel | None:
-    """解析「12瓶500ml/箱」：箱内件数、单件容量写在整箱单位之前。"""
-    count_text, inner_unit, amount, unit, box_unit = match.groups()
+    """解析「12瓶500ml/箱」「500ml/12瓶/箱」：箱内件数与单件容量写在整箱单位之前。"""
+    first, first_unit, second, second_unit, box_unit = match.groups()
+    if not _is_multiplier(box_unit):
+        return None
+    first_is_pack = _is_multiplier(first_unit)
+    second_is_pack = _is_multiplier(second_unit)
+    if first_is_pack and not second_is_pack and _physical_unit(second_unit):
+        count_text, inner_unit, amount, unit = first, first_unit, second, second_unit
+    elif second_is_pack and not first_is_pack and _physical_unit(first_unit):
+        amount, unit, count_text, inner_unit = first, first_unit, second, second_unit
+    else:
+        return None
+    if _same_pack_unit(inner_unit, box_unit):
+        return None
+    count = _positive_integer(count_text, minimum=1)
+    if count is None:
+        return None
+    return _ParsedLabel(text, Fraction(amount), unit, count, inner_unit, box_unit)
+
+
+def _parse_inner_box_first(text: str, match: re.Match[str]) -> _ParsedLabel | None:
+    """解析「12袋/箱×500g」：先写箱内件数与整箱，再写单件容量。"""
+    count_text, inner_unit, box_unit, amount, unit = match.groups()
     if not _is_multiplier(inner_unit) or not _is_multiplier(box_unit):
         return None
     if _is_multiplier(unit) or not _physical_unit(unit):
@@ -628,9 +653,13 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if counted := _parse_count_chain(text, match):
             return counted
     if match := _COUNT_THEN_BOX_LABEL.fullmatch(normalized):
-        # 「12瓶500ml/箱」把箱内件数与单件容量写在整箱单位之前。
+        # 「12瓶500ml/箱」「500ml/12瓶/箱」把箱内件数与单件容量写在整箱单位之前。
         if counted := _parse_count_then_box(text, match):
             return counted
+    if match := _INNER_BOX_FIRST_LABEL.fullmatch(normalized):
+        # 「12袋/箱×500g」先写箱内件数与整箱，再写单件容量。
+        if boxed := _parse_inner_box_first(text, match):
+            return boxed
     if match := _SLASH_COMBO_LABEL.fullmatch(normalized):
         # 「500张/包×3包」按每包数量乘包装件数换算。
         pack_unit, outer_unit = match[3], match[5]

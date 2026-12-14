@@ -231,7 +231,7 @@ _LOW_STOCK_MODIFIERS = (
 _LOW_STOCK_SUFFIXES = ("左右", "上下", "以内", "以上", "起", "库存", "余量")
 _STOCK_SUFFIX_WORDS = {"库存", "余量"}
 _LOW_STOCK_TAIL = re.compile(
-    r"(\d{1,6})\s*([件个套台份包箱盒瓶条张枚袋罐桶提卷支根块片本组听坛])"
+    r"(\d{1,6})\s*([件个套台份包箱盒瓶条张枚袋罐桶提卷支根块片本组听坛板排副筒捆])"
 )
 
 

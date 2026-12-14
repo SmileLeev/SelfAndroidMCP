@@ -2569,6 +2569,18 @@ def test_purchase_parser_reads_the_selected_sku_stock_count() -> None:
         ("净含量500g×12袋/箱", "g", "6000"),
         ("500g×2袋*整箱", "g", "1000"),
         ("500g×2袋*整箱", "箱", "1"),
+        ("500ml/12瓶/箱", "毫升", "6000"),
+        ("500ml/12瓶/箱", "瓶", "12"),
+        ("500ml/12瓶/箱", "箱", "1"),
+        ("500张/20包/箱", "张", "10000"),
+        ("500张/20包/箱", "包", "20"),
+        ("500张/20包/箱", "箱", "1"),
+        ("12袋/箱×500g", "g", "6000"),
+        ("12袋/箱×500g", "袋", "12"),
+        ("12袋/箱×500g", "箱", "1"),
+        ("12瓶/箱*500ml", "毫升", "6000"),
+        ("12瓶/箱*500ml", "瓶", "12"),
+        ("500g/袋/箱", "g", None),
     ],
 )
 def test_purchase_size_converts_only_compatible_units(
@@ -4536,6 +4548,25 @@ def test_low_stock_label_with_an_approximate_suffix_keeps_the_count(label: str) 
     assert pending.checks["stock"] == (
         f"详情页提示「{label}」，需确认所选规格库存能否覆盖一次购买所需 3 件"
     )
+
+
+@pytest.mark.parametrize(
+    ("label", "count", "unit"),
+    [
+        ("最后2板", 2, "板"),
+        ("仅剩3排", 3, "排"),
+        ("余5捆", 5, "捆"),
+        ("库存量2筒", 2, "筒"),
+        ("最后1副", 1, "副"),
+    ],
+)
+def test_low_stock_label_reads_board_and_roll_units(
+    label: str, count: int, unit: str
+) -> None:
+    from services.recommendation import _low_stock_label
+
+    hint = _low_stock_label({"stock_label": label})
+    assert hint == (label, count, unit)
 
 
 @pytest.mark.parametrize("label", ["库存不足", "仅剩几件", "库存不多，数量有限"])
