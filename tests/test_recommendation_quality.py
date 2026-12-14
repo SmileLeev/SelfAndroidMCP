@@ -3112,6 +3112,11 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         ({"规格": "双装 5包"}, "包", "5"),
         ({"规格": "对装 4包"}, "对", "4"),
         ({"规格": "对装 4包"}, "只", "8"),
+        # 「6副 2副装」按副读取；按整份规格采购时一份仍是一件。
+        ({"规格": "6副 2副装"}, "副", "12"),
+        ({"规格": "6副 2副装"}, "件", "1"),
+        ({"规格": "副装 3包"}, "副", "3"),
+        ({"规格": "副装 3包"}, "包", "3"),
         ({"规格": "40×40cm 4片装"}, "片", "4"),
         ({"规格": "1.5m×2m 2条"}, "条", "2"),
         ({"规格": "200×230cm 2条/套"}, "条", "2"),
@@ -6814,6 +6819,17 @@ def test_purchase_pairs_without_a_readable_layer_stay_pending(
     reason = quantity_gap_reason(sku, PurchaseRequirements(unit=unit), None)
     assert reason is not None
     assert "读不出单件数量" in reason
+
+
+@pytest.mark.parametrize("label", ["6副 2副装", "1副 手套", "副装 3包"])
+def test_purchase_pair_variant_unit_does_not_collapse_to_one_piece(label: str) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="fu-pending", attributes={"规格": label})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="只"), None)
+    assert reason is not None
+    assert "不能换算" in reason
 
 
 @pytest.mark.parametrize(

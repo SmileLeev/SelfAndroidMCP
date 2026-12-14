@@ -347,6 +347,10 @@ _UNIT_ALIASES = {
 }
 # 「双」「对」按两只/两个计，按单只采购时不能少算一半。
 _PAIR_UNITS = {"双": 2, "对": 2}
+# 「副」可以是一双（手套），也可能是一整套（眼镜），按单只采购时不能直接乘二。
+_PAIR_VARIANT_UNITS = {"副"}
+# 按这些量词采购时，一份规格本身就是一件，页面写的其他件数不改变件数。
+_WHOLE_SPEC_UNITS = {"件", "个", "套", "台"}
 
 
 def _unit(value: str) -> tuple[str, int]:
@@ -1685,7 +1689,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 # 「袋装500g×2袋」前缀只是重复说明，按已标注读取。
                 return _ParsedLabel(text, *inner[1:])
             if (
-                _bare_unit(packed_unit) in _PAIR_UNITS
+                (
+                    _bare_unit(packed_unit) in _PAIR_UNITS
+                    or _bare_unit(packed_unit) in _PAIR_VARIANT_UNITS
+                )
                 and _pack_count(inner)
                 and _bare_unit(inner.unit) in _COUNT_UNITS
             ):
@@ -2922,6 +2929,17 @@ def _has_unreadable_count_structure(sku: SKU) -> bool:
     return False
 
 
+def _pair_variant_blocks_single(labels: list[_ParsedLabel], target: str) -> bool:
+    """页面按「副」计数、采购量词又不是副或整份单位时，读不出单件件数。"""
+    if target in _PAIR_VARIANT_UNITS or target in _WHOLE_SPEC_UNITS:
+        return False
+    return any(
+        unit is not None and _bare_unit(unit) in _PAIR_VARIANT_UNITS
+        for label in labels
+        for unit in (label.unit, label.pack_unit, label.outer_unit)
+    )
+
+
 def _conflicting_carton_note(sku: SKU) -> str | None:
     """同一量词同时写了单份件数与整箱件数时，说明读不出一份规格含多少件。"""
     for raw in sku.attributes.values():
@@ -3084,6 +3102,7 @@ def _package_amount(
         and not any(_bare_unit(label.unit) in _PAIR_UNITS for label in labels)
         and all(_known_amount_unit(label.unit) for label in labels)
         and not _has_unreadable_count_structure(sku)
+        and not _pair_variant_blocks_single(labels, target_unit)
     ):
         # 按件数采购时，一份规格就是一件，页面标注的净含量或约数不影响件数。
         return Fraction(1), None
@@ -3196,7 +3215,7 @@ def _package_amount(
         converted = layer
     elif target in _ITEM_UNITS and all(
         _known_amount_unit(label.unit) for label in labels
-    ):
+    ) and not _pair_variant_blocks_single(labels, target):
         # 按件数采购时，一份规格就是一件，规格里标注的净含量不改变件数。
         converted = Fraction(1)
     elif whole_box_only and _unit(request.unit)[0] in _WHOLE_CARTON_UNIT_COUNTS:
