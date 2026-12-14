@@ -1426,6 +1426,31 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 )
             ]
 
+    class TrailingModelAdapter(PurchaseAdapter):
+        """按张采购末尾写型号的复印纸时回放真实 stdio 结果。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="复印纸 A4",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="trailing-model",
+                    attributes={"规格": "500张/包 5包/箱 A4纸"},
+                    selected=True,
+                    available=True,
+                    price=100,
+                    price_verified=True,
+                )
+            ]
+
     def run(request: dict, adapter_type: type[FakeAdapter] = PurchaseAdapter) -> Run:
         adapter = adapter_type(load_fixture("taobao_list.xml"))
         service, _, _ = _service(adapter)
@@ -1520,6 +1545,15 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
         },
         SandpaperMeshAdapter,
     )
+    trailing_model_request = {"platforms": ["taobao"], "keyword": "复印纸"}
+    trailing_model_baseline = run(trailing_model_request, TrailingModelAdapter)
+    trailing_model_candidate = run(
+        {
+            **trailing_model_request,
+            "purchase": {"region": "测试地区", "unit": "张", "quantity": 6000},
+        },
+        TrailingModelAdapter,
+    )
     comparison = Comparison(
         budget=Budget(
             platforms={"taobao"},
@@ -1578,16 +1612,22 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 baseline=sandpaper_baseline,
                 candidate=sandpaper_candidate,
             ),
+            # 型号写在规格末尾的复印纸按张采购时，首条建议就是三整箱的成交价。
+            "末尾写型号的复印纸按张采购": Sample(
+                offers={"verified": OfferLabel(status="purchasable", total=Decimal("302"))},
+                baseline=trailing_model_baseline,
+                candidate=trailing_model_candidate,
+            ),
         },
     )
     old, new = score(comparison, "baseline"), score(comparison, "candidate")
     assert old["unverified_recommendations"]["numerator"] == 1
     assert new["unverified_recommendations"]["numerator"] == 0
     assert old["top3_purchasable_hits"] == new["top3_purchasable_hits"]
-    # 首条建议在八条任务上都是可购买报价。
-    assert new["top1_purchasable_hits"] == {"numerator": 8, "denominator": 8, "rate": 1.0}
+    # 首条建议在九条任务上都是可购买报价。
+    assert new["top1_purchasable_hits"] == {"numerator": 9, "denominator": 9, "rate": 1.0}
     # 各面板换算后的成交总价与人工标注一致，简化检索的原价不算命中最低价。
-    assert new["confirmed_price_accuracy"]["numerator"] == 8
+    assert new["confirmed_price_accuracy"]["numerator"] == 9
     assert old["confirmed_price_accuracy"]["numerator"] == 1
-    assert new["lowest_verified_price_hits"]["numerator"] == 8
+    assert new["lowest_verified_price_hits"]["numerator"] == 9
     assert old["lowest_verified_price_hits"]["numerator"] == 1

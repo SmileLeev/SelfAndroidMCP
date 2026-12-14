@@ -210,6 +210,7 @@ _COUNT_UNITS = {
     "件", "个", "台", "套", "只", "张", "块", "条", "根", "支", "颗", "枚",
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷", "箱", "提", "桶", "捆",
     "组", "筒", "板", "排", "听", "坛", "抽", "中包", "双", "对", "粒", "杯",
+    "顶",
 }
 
 # 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
@@ -959,6 +960,8 @@ _PREFIX_PAGES = re.compile(rf"(?<!\d){_NUMBER}\s*页")
 _PREFIX_STAGE = re.compile(rf"(?<!\d){_NUMBER}\s*段")
 # 「4.8级 200个/盒」里的强度等级不是件数。
 _PREFIX_GRADE = re.compile(rf"(?<!\d){_NUMBER}\s*级")
+# 「2人 1顶 帐篷」里的人数是容量说明，不是件数。
+_PREFIX_CAPACITY = re.compile(rf"(?<!\d){_NUMBER}\s*人")
 # 「304不锈钢 M6×30 50个/盒」里的材质牌号不是件数。
 _PREFIX_MATERIAL = re.compile(
     rf"(?<!\d){_NUMBER}\s*(?:不锈钢|碳钢|黄铜|锰钢|合金钢|钛钢)"
@@ -999,6 +1002,7 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         remainder = _PREFIX_SIZE.sub("", remainder)
         remainder = _PREFIX_STAGE.sub("", remainder)
         remainder = _PREFIX_GRADE.sub("", remainder)
+        remainder = _PREFIX_CAPACITY.sub("", remainder)
         remainder = _PREFIX_MATERIAL.sub("", remainder)
         # 「120目」「4寸」「16K 40页」「12色」只是规格参数，件数仍按后面的标注读取。
         remainder = _PREFIX_MESH.sub("", remainder)
@@ -1043,6 +1047,15 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = unicodedata.normalize("NFKC", text)
     # 「500g 双袋装」「双瓶装 500ml」是两件装，按「2袋装」读取。
     normalized = _DOUBLE_CONTAINER.sub("2", normalized)
+    # 「10kg 装 1袋」把「装」单独成词时只是包装说明，前面的容量照常读取。
+    normalized = re.sub(
+        rf"({_NUMBER}\s*{_UNIT})\s+装(?=\s|\d|$)", r"\1装", normalized
+    )
+    if (stage := _TRAILING_STAGE.search(normalized)) is not None:
+        inner = _parse_label(normalized[: stage.start()])
+        if inner is not None and _physical_unit(inner.unit):
+            # 「400g 1罐 1段」「900g 罐装 3段」末尾的段数是奶粉适用阶段，不是件数。
+            return _ParsedLabel(text, *inner[1:])
     if (spec := _TRAILING_SPEC_AMOUNT.search(normalized)) is not None:
         if (
             _physical_unit(spec["unit"])
@@ -1692,6 +1705,10 @@ _TRAILING_MODEL = re.compile(
 # 「1L 单瓶」「5kg 单袋」里的「单X」说明一份规格就是一件容器。
 _SINGLE_CONTAINER_TAIL = re.compile(
     rf"^(?P<base>.+?)\s*单(?P<unit>{_CONTAINER_SUFFIX_UNITS})$"
+)
+# 「400g 1罐 1段」「900g 罐装 3段」末尾的段数是奶粉的适用阶段，不是件数。
+_TRAILING_STAGE = re.compile(
+    rf"\s*(?:适用|适合)?\s*(?:{_NUMBER}|[一二三四五六七八九十]+)\s*段(?:奶粉|装)?$"
 )
 # 「500张/包 5包/箱 70g」末尾的克重是纸张规格，不是整包重量。
 _TRAILING_SPEC_AMOUNT = re.compile(rf"\s+(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})$")
