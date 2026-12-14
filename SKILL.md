@@ -28,7 +28,7 @@ description: 通过 ADB 操作 Android 电商 App，按结构化控件树检索�
 采购模式输出约定
 
 - `products` 为已核实推荐。`purchase.choices` 的 `rank` 对应商品顺序，第一项是扫描范围内最低已核实价。可展示备选的价格明细、所选规格与链接，并说明已确认的售后偏好。
-- `purchase.pending` 为待确认项，根据 `checks` 指出要复核的内容，并按 `verification_stage` 与 `next_action` 说明阻塞原因和下一步操作。展示价和 `conditional_totals` 应标明适用条件。待确认项不要混入已核实推荐或最低价排名。
+- `purchase.pending` 为待确认项，根据 `checks` 指出要复核的内容，并按 `verification_stage` 与 `next_action` 说明阻塞原因和下一步操作。展示价和 `conditional_totals` 应标明适用条件。待确认项不要混入已核实推荐或最低价排名。若某项 `checks` 指向 `verifyPrice` 且商品带有 `product_url`，用同一 `purchase` 调用 `verifyPrice` 复核该链接后再给出建议。
 - 结果为空或只有待确认项时，说明当前缺少的证据。通过 `purchase.coverage` 和 `stats` 交代已覆盖的平台、时间或扫描预算、平台失败及待续采状态；`verify_budget_exhausted` 为 `true` 时说明有候选因核价额度不足而未核价。
 
 ## 安全约束
