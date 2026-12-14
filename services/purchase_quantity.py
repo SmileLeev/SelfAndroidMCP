@@ -1208,6 +1208,21 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 text, base_label.amount, base_label.unit, base_label.count,
                 base_label.pack_unit,
             )
+        elif (
+            base_label is not None
+            and base_label.pack_unit is not None
+            and base_label.outer_unit is not None
+            and count is not None
+            and _same_pack_unit(base_label.pack_unit, total["unit"])
+            and (per_case := base_label.count * base_label.outer_count) > 0
+            and count % per_case == 0
+        ):
+            # 「24包/箱 共120包」一份规格含 5 箱时，按箱内件数乘箱数读取。
+            return _ParsedLabel(
+                text, base_label.amount, base_label.unit, base_label.count,
+                base_label.pack_unit, base_label.outer_unit,
+                base_label.outer_count * (count // per_case),
+            )
     if (total_amount := _TOTAL_AMOUNT_TAIL.fullmatch(normalized)) is not None:
         # 「500g×12袋 共6000g」末尾补的总量与标注换算一致时按标注读取。
         base_label = _parse_label(total_amount["base"].strip())
