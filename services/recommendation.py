@@ -191,11 +191,11 @@ def _region_covers(requested: str, observed: object) -> bool:
     """详情页地址比请求更具体时，可用该页面地址的运费作为请求地区的证据。"""
     if not isinstance(observed, str):
         return False
-    if observed == requested:
-        return True
     asked = re.sub(r"[\s\u3000]+", "", unicodedata.normalize("NFKC", requested))
     shown = re.sub(r"[\s\u3000]+", "", unicodedata.normalize("NFKC", observed))
-    return bool(asked) and len(shown) > len(asked) and shown.startswith(asked)
+    return bool(asked) and (
+        shown == asked or (len(shown) > len(asked) and shown.startswith(asked))
+    )
 
 
 def _low_stock_label(prices: object) -> tuple[str, int] | None:
@@ -336,7 +336,7 @@ def collect_purchase_evidence(
             and delivery.status == "confirmed"
             and _fresh(delivery, datetime.now(UTC), request.evidence_max_age_seconds)
         ):
-            product.specifications["verified_delivery_region"] = matched_region
+            product.specifications["verified_delivery_region"] = matched_region.strip()
             product.shipping = detail.shipping
     if request.condition:
         condition_evidence = evidence.get("condition")

@@ -2631,6 +2631,22 @@ def test_a_vaguer_delivery_region_stays_pending_with_the_observed_one() -> None:
     assert "purchase.region 设为「上海」" in pending.checks["delivery"]
 
 
+@pytest.mark.parametrize(("observed", "requested"), [
+    ("上海市浦东新区 ", "上海市浦东新区"),
+    (" 上海市浦东新区", "上海 市 浦东新区"),
+])
+def test_delivery_region_ignores_width_and_padding(observed, requested) -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _region_probe(observed, requested)
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert choice.delivery_region == observed.strip()
+
+
 def test_purchase_terms_distinguish_conflicting_services_and_expired_links() -> None:
     from adapters.taobao import TaobaoAdapter
     from core.ui_tree import parse_ui_tree
