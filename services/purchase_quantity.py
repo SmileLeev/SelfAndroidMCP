@@ -127,11 +127,11 @@ _EACH_THEN_TOTAL = re.compile(
     rf"\s*[，,;；]?\s*(?:共\s*)?(?P<total>{_NUMBER})\s*(?P=per_unit)$"
 )
 # 「每箱6瓶 2箱」「每片1.2g 100片」先写每件含量、再写同一量词的件数；
-# 末尾还可继续写外层件数，如「每片0.25g 24片 5盒」。
+# 「共」只是总件数说明；末尾还可继续写外层件数，如「每片0.25g 24片 5盒」。
 _EACH_THEN_COUNT = re.compile(
     rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
-    rf"\s*(?P<count>{_NUMBER})\s*(?P=per_unit)"
-    rf"(?:\s+(?P<outer_count>{_NUMBER})\s*(?P<outer_unit>{_UNIT}))?$"
+    rf"\s*(?:共\s*)?(?P<count>{_NUMBER})\s*(?P=per_unit)"
+    rf"(?:\s+(?:共\s*)?(?P<outer_count>{_NUMBER})\s*(?P<outer_unit>{_UNIT}))?$"
 )
 # 「每袋20g 每盒10袋」「每袋20g 每盒10袋 每箱6盒」逐层说明每层内容量。
 _EACH_CHAIN = re.compile(
