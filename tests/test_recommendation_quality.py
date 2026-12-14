@@ -2516,10 +2516,10 @@ def test_purchase_parser_reads_the_selected_sku_stock_count() -> None:
         ("500张 20包/箱", "张", "10000"),
         ("500张 20包/箱", "包", "20"),
         ("500张 20包/箱", "箱", "1"),
-        ("2袋×500g×3箱", "g", None),
-        ("2袋×500g×3箱", "箱", None),
+        ("2袋×500g×3箱", "g", "3000"),
+        ("2袋×500g×3箱", "箱", "3"),
         ("3箱×2袋×500g", "箱", "3"),
-        ("3箱×500g×2袋", "g", None),
+        ("3箱×500g×2袋", "g", "3000"),
         ("500ml；12瓶/箱", "毫升", "6000"),
         ("500ml;12瓶", "瓶", "12"),
         ("500ml，12瓶/箱", "箱", "1"),
@@ -2935,6 +2935,38 @@ def test_purchase_three_level_slash_box_becomes_a_one_shot_orderable_offer() -> 
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (2, 2, "箱")
     assert choice.total == 240
+
+
+def test_purchase_multilayer_carton_panel_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=24, unit="袋", region="测试地区")
+    product = Product(
+        platform="taobao", title="东北大米 500g", product_id="661",
+        product_url="https://item.taobao.com/item.htm?id=661",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="东北大米 500g 真空袋装", product_id="661",
+        product_url="https://item.taobao.com/item.htm?id=661", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="multilayer-carton", attributes={"包装量": "500g/袋，2袋/盒，12盒/箱"},
+        selected=True, available=True, price=120, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 24, "袋")
+    assert choice.total == 120
 
 
 def test_purchase_bag_wording_reads_as_the_same_package() -> None:
@@ -5059,7 +5091,8 @@ def test_purchase_half_jin_labels_are_read(
         ("10片×3包×2盒", "片", "60"),
         ("10片×3包×2盒", "盒", "2"),
         ("500g×0包×3箱", "g", None),
-        ("2包×500g×3箱", "g", None),
+        ("2包×500g×3箱", "g", "3000"),
+        ("2包×500g×3箱", "包", "6"),
     ],
 )
 def test_purchase_three_level_pack_labels_are_read(
@@ -5073,6 +5106,54 @@ def test_purchase_three_level_pack_labels_are_read(
     sku = SKU(sku_id="chain", attributes={"规格": label})
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == (Fraction(expected) if expected is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        # 已标整箱的字段再用括号写购买箱数，按多整箱换算。
+        ("500ml×12瓶/箱（2箱）", "毫升", "12000"),
+        ("500ml×12瓶/箱（2箱）", "瓶", "24"),
+        ("500ml×12瓶/箱（2箱）", "箱", "2"),
+        # 单件容量按斜杠标注后再用「×N箱」补整箱数。
+        ("2.5kg/袋*4袋*5箱", "g", "50000"),
+        ("2.5kg/袋*4袋*5箱", "袋", "20"),
+        ("2.5kg/袋*4袋*5箱", "箱", "5"),
+        # 包、袋是相邻两层时把内层件数折进单件量，箱内袋数仍按页面标注。
+        ("10片×3包×20袋/箱", "片", "600"),
+        ("10片×3包×20袋/箱", "袋", "20"),
+        ("10片×3包×20袋/箱", "箱", "1"),
+        # 抽纸的层数只是纸张说明，不参与件数换算。
+        ("3层×100抽×6包", "抽", "600"),
+        ("100抽×3层×6包", "抽", "600"),
+        ("3层×100抽×6包", "包", "6"),
+        # 先写箱内件数与整箱、再写单件容量。
+        ("12瓶/箱 500ml", "毫升", "6000"),
+        ("12瓶/箱 500ml", "瓶", "12"),
+        ("12瓶/箱 500ml", "箱", "1"),
+        # 多层标注逐层连乘，整箱收尾时按箱内件数与总容量换算。
+        ("500g/袋，2袋/盒，12盒/箱", "g", "12000"),
+        ("500g/袋，2袋/盒，12盒/箱", "袋", "24"),
+        ("500g/袋，2袋/盒，12盒/箱", "箱", "1"),
+        ("100抽/包×6包/提×4提/箱", "抽", "2400"),
+        ("500g×6袋/提×4提/箱", "g", "12000"),
+        ("500g×2袋/盒×12盒/箱", "g", "12000"),
+        # 总量写在括号外、包装组成写在括号内且换算一致时按组成读取。
+        ("共2kg（500g×2袋×2盒）", "g", "2000"),
+        ("共2kg（500g×2袋×2盒）", "袋", "4"),
+    ],
+)
+def test_purchase_multilayer_spec_labels_are_read(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="multilayer", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
 
 
 @pytest.mark.parametrize(

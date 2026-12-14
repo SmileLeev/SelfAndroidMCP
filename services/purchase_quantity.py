@@ -30,6 +30,12 @@ _SPLIT_SLASH_PAIR_LABEL = re.compile(
 _OUTER_INNER_BOX_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s+({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*"
 )
+_BOX_FIRST_AMOUNT_LABEL = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s+({_NUMBER})\s*({_UNIT})\s*"
+)
+_LAYER_SPEC = re.compile(
+    rf"^\s*{_NUMBER}\s*层\s*[×xX*＊]\s*|\s*[×xX*＊]\s*{_NUMBER}\s*层(?=\s*[×xX*＊]|$)"
+)
 _COMBO_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
 )
@@ -178,6 +184,11 @@ def _same_kind(first: str, second: str) -> bool:
 _BAG_UNITS = {"包", "袋"}
 
 
+def _bare_unit(value: str) -> str:
+    """去掉全半角与空白差异后再比较量词写法。"""
+    return unicodedata.normalize("NFKC", value).strip()
+
+
 def _same_pack_unit(first: str, second: str) -> bool:
     """「包」「袋」在规格面板里通常指同一层包装，可按同一量词换算。"""
     if _same_kind(first, second):
@@ -193,7 +204,7 @@ def _expand_tail_parens(text: str) -> str | None:
     match = _PAREN_TAIL_LABEL.fullmatch(text)
     if match is None:
         return None
-    outer = match["outer"].strip()
+    outer = _TOTAL_PREFIX.sub("", match["outer"].strip()).strip()
     inner = _TOTAL_PREFIX.sub("", match["inner"].strip()).removesuffix("装")
     amount = _QUANTITY_LABEL.fullmatch(outer)
     if not outer or not inner:
@@ -237,6 +248,14 @@ def _expand_tail_parens(text: str) -> str | None:
         # 「500g×2袋(共1.2kg)」总量对不上时保持待确认，不能静默按一侧读取。
         if _pack_count(inner_label) and outer_label.count > 1 and outer_label.outer_unit is None:
             # 「500ml×12瓶（2箱）」括号里是整箱数，按组合包装继续读取。
+            return f"{outer}×{inner}"
+        if (
+            _pack_count(inner_label)
+            and outer_label.outer_unit is not None
+            and outer_label.outer_count == 1
+            and _same_kind(outer_label.outer_unit, inner_label.unit)
+        ):
+            # 「500ml×12瓶/箱（2箱）」括号里的箱数与已标整箱同类，按两箱读取。
             return f"{outer}×{inner}"
         return None
     if inner_label.count > 1 or inner_label.outer_unit is not None:
@@ -312,6 +331,21 @@ def _parse_outer_inner_box(text: str, match: re.Match[str]) -> _ParsedLabel | No
     return _ParsedLabel(text, Fraction(amount), unit, count, pack_unit, box_unit)
 
 
+def _parse_box_first_amount(text: str, match: re.Match[str]) -> _ParsedLabel | None:
+    """解析「12瓶/箱 500ml」：先写箱内件数与整箱，再用空格补单件容量。"""
+    count_text, inner_unit, box_unit, amount, unit = match.groups()
+    if not _is_multiplier(inner_unit) or not _is_multiplier(box_unit):
+        return None
+    if _is_multiplier(unit) or not _physical_unit(unit):
+        return None
+    if _same_pack_unit(inner_unit, box_unit):
+        return None
+    count = _positive_integer(count_text, minimum=1)
+    if count is None:
+        return None
+    return _ParsedLabel(text, Fraction(amount), unit, count, inner_unit, box_unit)
+
+
 def _small_count(text: str) -> int | None:
     """读取「一」「两」「12」这类个位数量，用于斤两组合标注。"""
     value = text.strip()
@@ -366,7 +400,13 @@ def _chain_order(
         if parts[1][1] in _OUTER_UNITS and parts[0][1] not in _OUTER_UNITS:
             return 0, 1
         return None, None
-    # 含量写在中间时读不出内层包装与外箱的对应关系，保持待确认。
+    # 含量写在中间时按书写顺序判断：外层量词在后，靠前的件数是内层包装。
+    if parts[0][1] in _OUTER_UNITS and parts[2][1] not in _OUTER_UNITS:
+        return 2, 0
+    if parts[2][1] in _OUTER_UNITS and parts[0][1] not in _OUTER_UNITS:
+        return 0, 2
+    if parts[0][1] not in _OUTER_UNITS and parts[2][1] not in _OUTER_UNITS:
+        return 0, 2
     return None, None
 
 
@@ -433,15 +473,22 @@ def _parse_chain_box(text: str, match: re.Match[str]) -> _ParsedLabel | None:
         return None
     if not _is_multiplier(box_unit):
         return None
-    if (
-        _same_pack_unit(inner_unit, middle_unit)
-        or _same_pack_unit(inner_unit, box_unit)
-        or _same_pack_unit(middle_unit, box_unit)
-    ):
-        return None
     inner_count = _positive_integer(inner_text, minimum=1)
     middle_count = _positive_integer(middle_text, minimum=1)
     if inner_count is None or middle_count is None:
+        return None
+    if (
+        _same_pack_unit(inner_unit, box_unit)
+        or _same_pack_unit(middle_unit, box_unit)
+    ):
+        return None
+    if _same_pack_unit(inner_unit, middle_unit):
+        if _bare_unit(inner_unit) != _bare_unit(middle_unit):
+            # 「10片×3包×20袋/箱」里包、袋是相邻两层，把内层件数折进单件量。
+            return _ParsedLabel(
+                text, Fraction(amount) * inner_count, unit, middle_count,
+                middle_unit, box_unit, 1,
+            )
         return None
     # 中间一层折进内层件数，整箱仍按页面标注的箱读取。
     return _ParsedLabel(
@@ -492,16 +539,28 @@ def _parse_carton_tail(text: str, normalized: str) -> _ParsedLabel | None:
     if match is None:
         return None
     base = _parse_label(match["base"].strip())
-    if base is None or base.outer_unit is None:
-        return None
-    if not _same_kind(base.outer_unit, match["unit"]):
+    if base is None:
         return None
     count = _positive_integer(match["count"], minimum=1)
     if count is None:
         return None
+    if base.outer_unit is not None:
+        if not _same_kind(base.outer_unit, match["unit"]):
+            return None
+        return _ParsedLabel(
+            text, base.amount, base.unit, base.count, base.pack_unit,
+            base.outer_unit, base.outer_count * count,
+        )
+    if (
+        base.pack_unit is None
+        or match["unit"] not in _CARTON_UNITS
+        or _same_pack_unit(base.pack_unit, match["unit"])
+    ):
+        return None
+    # 「2.5kg/袋*4袋*5箱」：已标内层件数，末尾再写整箱数时作为外层包装。
     return _ParsedLabel(
         text, base.amount, base.unit, base.count, base.pack_unit,
-        base.outer_unit, base.outer_count * count,
+        match["unit"], count,
     )
 
 
@@ -521,6 +580,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = re.sub(r"[×xX*＊]\s*整箱$", "整箱", normalized)
     # 「2袋装×3箱」里的「装」只是包装说明，不影响件数。
     normalized = re.sub(r"(?<=[袋包盒瓶罐桶提箱件])装(?=[×xX*＊])", "", normalized)
+    if "层" in normalized:
+        stripped = _LAYER_SPEC.sub("", normalized).strip()
+        if stripped != normalized and re.search(r"[×xX*＊]", stripped):
+            # 「3层×100抽×6包」里的层数只是纸张说明，件数仍按其余标注换算。
+            normalized = stripped
     if normalized.startswith(("(", "（")) and normalized.endswith((")", "）")):
         # 「(500g×2袋)」这类整体包在括号里的规格，去掉外层括号继续读取。
         normalized = normalized[1:-1].strip()
@@ -677,6 +741,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         return _parse_slash_pair(text, match)
     if match := _OUTER_INNER_BOX_LABEL.fullmatch(normalized):
         return _parse_outer_inner_box(text, match)
+    if match := _BOX_FIRST_AMOUNT_LABEL.fullmatch(normalized):
+        # 「12瓶/箱 500ml」先写箱内件数与整箱，再用空格补单件容量。
+        if boxed := _parse_box_first_amount(text, match):
+            return boxed
     if match := _COUNT_FIRST_SLASH_LABEL.fullmatch(normalized):
         # 「2×500g/袋」：件数在前，单件容量与包装单位写在后面。
         count = _positive_integer(match[1], minimum=1)
@@ -736,10 +804,63 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     if carton := _parse_carton_tail(text, normalized):
         # 「500ml×12瓶/箱 2箱」按每箱标注再乘购买箱数读取。
         return carton
+    if folded := _parse_folded_chain(text, normalized):
+        # 「500g/袋，2袋/盒，12盒/箱」按每层件数连乘、整箱收尾读取。
+        return folded
     return None
 
 
 _JOINED_SEPARATOR = re.compile(r"\s*[；;，,]\s*")
+_CHAIN_SEPARATOR = re.compile(r"\s*[×xX*＊]\s*")
+
+
+def _parse_folded_chain(text: str, normalized: str) -> _ParsedLabel | None:
+    """「500g/袋，2袋/盒，12盒/箱」这类多层标注按每层件数连乘，整箱收尾。"""
+    segments: list[str] = []
+    for part in _JOINED_SEPARATOR.split(normalized):
+        segments.extend(segment for segment in _CHAIN_SEPARATOR.split(part) if segment.strip())
+    if not 3 <= len(segments) <= 5:
+        return None
+    labels: list[_ParsedLabel] = []
+    for segment in segments:
+        match = _QUANTITY_LABEL.fullmatch(segment.strip())
+        if match is None:
+            return None
+        labels.append(
+            _ParsedLabel(segment.strip(), Fraction(match[1]), match[2], 1, match[3])
+        )
+    physical = [index for index, label in enumerate(labels) if not _is_multiplier(label.unit)]
+    if len(physical) != 1 or not _physical_unit(labels[physical[0]].unit):
+        return None
+    base = labels[physical[0]]
+    layers = [label for index, label in enumerate(labels) if index != physical[0]]
+    if (
+        not layers
+        or any(not _is_multiplier(label.unit) for label in layers)
+        or layers[-1].pack_unit not in _CARTON_UNITS
+        or any(label.pack_unit is None for label in layers)
+        or _same_pack_unit(layers[0].unit, layers[-1].pack_unit)
+    ):
+        # 只有整箱收尾、且每层都写明了下一层单位时才能确定一份规格的层数。
+        return None
+    units = [_bare_unit(label.unit) for label in layers]
+    if len(set(units)) != len(units):
+        return None
+    if base.pack_unit is not None and not _same_pack_unit(base.pack_unit, layers[0].unit):
+        return None
+    for previous, current in zip(layers, layers[1:], strict=False):
+        if not _same_pack_unit(previous.pack_unit, current.unit):
+            return None
+    count = 1
+    for layer in layers:
+        factor = _positive_integer(str(layer.amount), minimum=1)
+        if factor is None:
+            return None
+        count *= factor
+    return _ParsedLabel(
+        text, base.amount, base.unit, count, layers[0].unit,
+        layers[-1].pack_unit, 1,
+    )
 
 
 def _parse_joined_labels(text: str, normalized: str) -> _ParsedLabel | None:
