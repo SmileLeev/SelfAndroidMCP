@@ -3466,6 +3466,48 @@ def test_purchase_split_middle_box_chain_becomes_a_one_shot_orderable_offer() ->
     assert (choice.unit_price, choice.total) == (20, 240)
 
 
+@pytest.mark.parametrize(
+    ("attributes", "quantity", "unit", "price", "packages", "per_pack", "unit_price"),
+    [
+        ("0.35g×12片×2板/盒×5盒/中包", 5, "盒", 50, 1, 5, 10),
+        ("每提10卷 共6提", 100, "卷", 30, 2, 120, 0.5),
+    ],
+)
+def test_purchase_four_layer_chain_and_each_total_are_one_shot_orderable_offers(
+    attributes: str, quantity: int, unit: str, price: int, packages: int,
+    per_pack: int, unit_price: float,
+) -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=quantity, unit=unit, region="测试地区")
+    product = Product(
+        platform="taobao", title="示例商品", product_id="679",
+        product_url="https://item.taobao.com/item.htm?id=679",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="示例商品 整箱", product_id="679",
+        product_url="https://item.taobao.com/item.htm?id=679", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="four-layer", attributes={"规格": attributes},
+        selected=True, available=True, price=price, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (packages, per_pack, unit)
+    assert (choice.unit_price, choice.total) == (unit_price, price * packages)
+
+
 def test_purchase_folded_bag_layer_becomes_a_one_shot_orderable_offer() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
