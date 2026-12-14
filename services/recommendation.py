@@ -467,7 +467,8 @@ def collect_purchase_evidence(
                     status="unknown", source=detail.data_source, checked_at=detail.collected_at,
                     reason="；".join(checks),
                 )
-    product.product_url = detail.product_url
+    if detail.product_url:
+        product.product_url = detail.product_url
     if sku is None and isinstance(prices, dict) and prices.get("price_label") == "发起拼单":
         evidence["total"] = PurchaseEvidence(
             status="unknown", source=detail.data_source, checked_at=detail.collected_at,
