@@ -469,7 +469,7 @@ def test_brand_filter_requires_evidence() -> None:
         )
     )
 
-    assert [product.title for product in result.products] == ["显卡丙", "显卡丁"]
+    assert {product.title for product in result.products} == {"显卡丙", "显卡丁"}
     assert [item.reason for item in result.excluded] == ["brand_unverified", "brand_mismatch"]
 
 

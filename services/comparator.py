@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import unicodedata
+
 from models.product import Product
 from models.result import CompareResult, ExcludedItem
 
@@ -27,14 +29,44 @@ class Comparator:
         if getter is None:
             raise ValueError(f"unsupported sort_by: {sort_by}")
 
-        descending = sort_by in {"sales", "confidence"}
+        def stable_key(product: Product) -> tuple[str, str, str, str]:
+            title = "".join(
+                unicodedata.normalize("NFKC", product.title).casefold().split()
+            )
+            return (
+                product.platform,
+                product.product_id or "",
+                product.product_url or "",
+                title,
+            )
+
+        price_sorts = {"unit_price", "actual_price", "display_price"}
 
         def sort_key(product: Product) -> tuple:
             value = getter(product)
             missing = value is None
-            if descending:
-                return (missing, -(value or 0), -(product.confidence))
-            return (missing, value or 0.0, -(product.sales or 0), -(product.confidence))
+            if sort_by in price_sorts:
+                return (
+                    missing,
+                    not product.price_verified,
+                    value or 0.0,
+                    -(product.sales or 0),
+                    -(product.confidence),
+                    stable_key(product),
+                )
+            if sort_by == "sales":
+                return (
+                    missing,
+                    -(value or 0),
+                    -(product.confidence),
+                    stable_key(product),
+                )
+            return (
+                missing,
+                -(value or 0),
+                -(product.sales or 0),
+                stable_key(product),
+            )
 
         ordered = sorted(products, key=sort_key)
         if limit is not None:
