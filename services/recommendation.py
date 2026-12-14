@@ -552,6 +552,16 @@ def collect_purchase_evidence(
                             f"少于一次购买所需 {packages} 件"
                         ),
                     )
+                elif sku.stock_count is not None and sku.stock_count < packages:
+                    evidence["stock"] = PurchaseEvidence(
+                        status="rejected",
+                        source=detail.data_source,
+                        checked_at=detail.collected_at,
+                        reason=(
+                            f"详情页显示目标规格库存 {sku.stock_count} 件，"
+                            f"少于一次购买所需 {packages} 件"
+                        ),
+                    )
                 elif low_stock is not None and low_stock[1] < packages:
                     evidence["stock"] = PurchaseEvidence(
                         status="unknown",

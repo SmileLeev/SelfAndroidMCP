@@ -67,13 +67,15 @@ class SkuParser:
             json.dumps(attributes, ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()[:8]
         notes.append("仅解析当前选中规格组合，其余组合需逐项点击验证")
+        available, stock_count = self._purchase_stock(tree) if strict else (True, None)
         return (
             [
                 SKU(
                     sku_id=sku_id,
                     attributes=attributes,
                     price=price,
-                    available=self._purchase_stock(tree) if strict else True,
+                    available=available,
+                    stock_count=stock_count,
                     selected=True,
                     price_verified=price is not None,
                 )
@@ -81,19 +83,23 @@ class SkuParser:
             notes,
         )
 
-    def _purchase_stock(self, tree: UiTree) -> bool | None:
+    def _purchase_stock(self, tree: UiTree) -> tuple[bool | None, int | None]:
         """仅接受明确的规格库存字段，排除页面宣传中的库存文字。"""
-        observations = set()
+        availability = set()
+        counts = set()
         for node in tree.iter_nodes():
             if node.resource_id != f"{self.profile.package_name}:id/sku_stock":
                 continue
             text = (node.text or node.description).strip()
             match = re.fullmatch(r"库存[：:]?\s*(\d+)\s*件?", text)
             if match:
-                observations.add(int(match.group(1)) > 0)
+                counts.add(int(match.group(1)))
+                availability.add(int(match.group(1)) > 0)
             elif text in {"有货", "无货", "缺货", "售罄"}:
-                observations.add(text == "有货")
-        return next(iter(observations)) if len(observations) == 1 else None
+                availability.add(text == "有货")
+        available = next(iter(availability)) if len(availability) == 1 else None
+        count = next(iter(counts)) if len(counts) == 1 else None
+        return available, count
 
     def parse_text_lines(
         self, lines: list[TextLineLike], price: float | None = None

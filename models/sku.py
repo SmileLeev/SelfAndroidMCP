@@ -24,6 +24,7 @@ class SKU(BaseModel):
     quantity: int | None = None
     price: float | None = None
     available: bool | None = None
+    stock_count: int | None = None
     selected: bool | None = None
     promotion: Promotion | None = None
     purchase_promotions: list[PurchasePromotion] = Field(default_factory=list, exclude=True)

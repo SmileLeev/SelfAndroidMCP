@@ -2331,6 +2331,32 @@ def test_purchase_parser_accepts_only_unambiguous_sku_fields() -> None:
     assert products.parse_detail(tree).product_id is None
 
 
+def test_purchase_parser_reads_the_selected_sku_stock_count() -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+    from services.sku_parser import SkuParser
+    from tests.helpers import load_fixture
+
+    parser = SkuParser(TaobaoAdapter.profile)
+    xml = load_fixture("taobao_detail.xml").replace(
+        "</hierarchy>",
+        '<node text="库存：2件" resource-id="com.taobao.taobao:id/sku_stock"'
+        ' bounds="[0,930][10,940]" /></hierarchy>',
+    )
+    (sku,) = parser.parse(parse_ui_tree(xml), strict=True)[0]
+    assert (sku.available, sku.stock_count) == (True, 2)
+
+    conflicting = load_fixture("taobao_detail.xml").replace(
+        "</hierarchy>",
+        '<node text="库存：2件" resource-id="com.taobao.taobao:id/sku_stock"'
+        ' bounds="[0,930][10,940]" />'
+        '<node text="库存：5件" resource-id="com.taobao.taobao:id/sku_stock"'
+        ' bounds="[0,950][10,960]" /></hierarchy>',
+    )
+    (sku,) = parser.parse(parse_ui_tree(conflicting), strict=True)[0]
+    assert (sku.available, sku.stock_count) == (True, None)
+
+
 @pytest.mark.parametrize(
     ("package_label", "target_unit", "expected"),
     [
@@ -2963,7 +2989,7 @@ def test_ocr_listing_without_id_requires_matching_title_and_verified_link() -> N
 
 def _purchase_probe(*, detail_title: str, available_packages: int | None = None,
                     stock_label: str | None = None, attributes: dict[str, str] | None = None,
-                    quantity: int = 1500):
+                    quantity: int = 1500, stock_count: int | None = None):
     from models.product import ProductDetail
     from models.sku import SKU
 
@@ -2990,7 +3016,7 @@ def _purchase_probe(*, detail_title: str, available_packages: int | None = None,
     )
     sku = SKU(
         sku_id="500张", attributes=attributes or {"数量": "500张"}, selected=True,
-        available=True, price=10, price_verified=True,
+        available=True, stock_count=stock_count, price=10, price_verified=True,
     )
     return product, detail, [sku], request
 
@@ -3044,6 +3070,34 @@ def test_multi_package_purchase_reports_the_insufficient_stock() -> None:
     assert item.evidence_reasons == {
         "stock": "详情页显示目标规格可购 2 件，少于一次购买所需 3 件",
     }
+
+
+def test_a_read_sku_stock_count_limits_a_multi_package_order() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="晨光 A4 打印纸 500张", stock_count=2,
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+
+    assert not verified and not result.pending
+    (item,) = excluded
+    assert item.reason == "purchase:stock"
+    assert item.evidence_reasons == {
+        "stock": "详情页显示目标规格库存 2 件，少于一次购买所需 3 件",
+    }
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="晨光 A4 打印纸 500张", stock_count=3,
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.total) == (3, 30)
 
 
 def test_multi_package_purchase_verifies_without_a_read_stock_count() -> None:
