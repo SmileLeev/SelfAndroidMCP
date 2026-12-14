@@ -790,11 +790,14 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 # 「整箱装 12瓶/箱 500ml」已标整箱，前缀只是重复说明。
                 if _same_pack_unit(inner.outer_unit, "箱"):
                     return _ParsedLabel(text, *inner[1:])
-                return None
-            return _ParsedLabel(
-                text, inner.amount, inner.unit, inner.count,
-                inner.pack_unit or "箱", "箱" if inner.pack_unit is not None else None,
-            )
+                # 「500g×2袋×6盒 整箱」在已标中层外再套一整箱。
+                layers = _layer_totals(inner)
+                return _ParsedLabel(
+                    text, inner.amount, inner.unit,
+                    inner.count * inner.outer_count, inner.pack_unit,
+                    "箱", 1, (*layers, ("箱", 1)),
+                )
+            return _wrap_whole(text, inner, "箱")
     if (packed := _PACKAGING_PREFIX.match(normalized)) is not None:
         # 「盒装500ml×12瓶」前缀写的是整份规格的容器，一份规格就是一整盒，
         # 盒内件数与单件容量仍按后面的标注读取，不能少算成一瓶。
@@ -804,13 +807,7 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             if inner.pack_unit is not None and _same_pack_unit(inner.pack_unit, packed_unit):
                 # 「袋装500g×2袋」前缀只是重复说明，按已标注读取。
                 return _ParsedLabel(text, *inner[1:])
-            has_inner_pack = inner.pack_unit is not None
-            wrapped = _ParsedLabel(
-                text, inner.amount, inner.unit, inner.count,
-                inner.pack_unit or packed_unit,
-                packed_unit if has_inner_pack else None,
-            )
-            return wrapped._replace(layers=_layer_totals(wrapped))
+            return _wrap_whole(text, inner, packed_unit)
     if match := _QUANTITY_LABEL.fullmatch(normalized):
         return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
     if match := _CHAIN_LABEL.fullmatch(normalized):
@@ -1134,6 +1131,22 @@ def _mark_whole_box(label: _ParsedLabel) -> _ParsedLabel:
         # 「装箱：2箱」写的是购买箱数，不是箱内件数，保持按箱计数。
         return label
     wrapped = label._replace(outer_unit="箱", outer_count=1)
+    return wrapped._replace(layers=_layer_totals(wrapped))
+
+
+def _wrap_whole(text: str, label: _ParsedLabel, unit: str) -> _ParsedLabel:
+    """把「整箱」「盒装」这类整份容器说明套在已解析的标注外。"""
+    if label.pack_unit is not None:
+        pack_unit, count, outer_unit = label.pack_unit, label.count, unit
+    elif label.count > 1:
+        # 「24×500ml」只写件数、容器量词未知时按「件」计数，
+        # 不能把件数当成外层容器数。
+        pack_unit, count, outer_unit = "件", label.count, unit
+    else:
+        pack_unit, count, outer_unit = unit, label.count, None
+    wrapped = _ParsedLabel(
+        text, label.amount, label.unit, count, pack_unit, outer_unit,
+    )
     return wrapped._replace(layers=_layer_totals(wrapped))
 
 
