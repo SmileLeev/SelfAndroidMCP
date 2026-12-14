@@ -281,6 +281,8 @@ class SearchService:
             for product in prior_products:
                 if record_id(product) not in persisted_ids or not product.purchase_evidence:
                     self._clear_purchase_evidence(product)
+                    # 续采不会回到已保存卡片重新核价，需说明该候选的真实缺口。
+                    product.specifications["verification_stage"] = "resume_pending"
                 if excluded_item := purchase_filtered(product):
                     excluded.append(excluded_item)
                 elif (reason := verified_filter_reason(product)) is not None:

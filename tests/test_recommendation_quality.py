@@ -1326,6 +1326,48 @@ def test_purchase_resume_keeps_the_verified_offer_when_its_sku_proves_the_terms(
     assert "万丽 RTX3060 显卡" not in excluded_titles
 
 
+def test_purchases_saved_without_evidence_report_the_resume_gap() -> None:
+    from models.result import SearchParams
+    from models.task import TaskContext, TaskStatus
+    from storage.repository import purchase_offer_storage_id
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, repository, tasks = _service(adapter)
+    params = SearchParams(
+        platforms=["taobao"],
+        keyword="打印纸",
+        verify_sku=False,
+        purchase=PurchaseRequirements(region="测试地区", scan_limit=1),
+    )
+    product = Product(
+        platform="taobao",
+        title="已保存待核价报价",
+        product_id="999",
+        product_url="https://item.taobao.com/item.htm?id=999",
+    )
+    task = TaskContext(
+        platform="taobao",
+        keyword=params.keyword,
+        params=params.model_dump(mode="json"),
+        status=TaskStatus.PAUSED,
+        page=1,
+    )
+    key = purchase_offer_storage_id(task.task_id, product)
+    repository.upsert(product, record_id=key)
+    task.collected_ids.append(key)
+    tasks.save(task)
+
+    result = service.resume(task.task_id)
+    assert result.purchase is not None
+    (saved,) = [
+        item for item in result.purchase.pending if item.product.product_id == "999"
+    ]
+    assert saved.verification_stage == "resume_pending"
+    assert "verifyPrice" in saved.next_action
+
+
 def test_same_named_purchase_offers_survive_resume() -> None:
     from models.result import SearchParams
     from models.task import TaskContext, TaskStatus
