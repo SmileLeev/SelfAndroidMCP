@@ -156,6 +156,8 @@ def test_paused_purchase_candidates_point_to_resume() -> None:
     ]
     assert len(interrupted) == 1
     assert "resumeSearch" in interrupted[0].next_action
+    assert "verifyPrice" in interrupted[0].next_action
+    assert "继续采集其余商品" in interrupted[0].next_action
 
 
 def test_cancel_is_terminal_and_blocks_resume() -> None:

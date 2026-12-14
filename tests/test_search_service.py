@@ -224,6 +224,7 @@ def test_purchase_manual_takeover_points_at_resume_instead_of_retry() -> None:
     assert pending.verification_stage == "reading_detail"
     assert "resumeSearch" in (pending.next_action or "")
     assert "验证码" in (pending.next_action or "")
+    assert "verifyPrice" in (pending.next_action or "")
     assert "resumeSearch" in (result.purchase.next_action or "")
 
 

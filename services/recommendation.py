@@ -42,7 +42,10 @@ _STAGE_ACTIONS = {
     "missing_card_reference": "列表卡片缺少可定位引用，可用 verifyPrice 打开商品链接核价",
     "card_not_relocated": "未能重新定位列表卡片，请重试或改用商品链接核价",
     "not_attempted": "本轮未进入核价，可重试或提高核价预算",
-    "interrupted": "任务在核价过程中被暂停，调用 resumeSearch 续采后重新核价",
+    "interrupted": (
+        "任务在核价过程中被暂停；可调用 resumeSearch 继续采集其余商品，"
+        "该候选需重新检索或用 verifyPrice 复核"
+    ),
     "resume_pending": (
         "该候选在暂停前未完成核价，续采不会重新打开已保存的卡片；"
         "有商品链接时可用 verifyPrice 复核，或重新检索后再核价"
@@ -50,11 +53,13 @@ _STAGE_ACTIONS = {
     "verification_error": "核价读取失败，可重试该商品或改用商品链接核价",
     "opening_detail": (
         "详情页未能打开；若设备上出现验证码或安全验证，"
-        "完成验证后调用 resumeSearch 续采并重新核价"
+        "完成验证后可调用 resumeSearch 继续采集其余商品，"
+        "该候选需重新检索或用 verifyPrice 复核"
     ),
     "reading_detail": (
         "详情页读取中断；若设备上出现验证码或安全验证，"
-        "完成验证后调用 resumeSearch 续采并重新核价"
+        "完成验证后可调用 resumeSearch 继续采集其余商品，"
+        "该候选需重新检索或用 verifyPrice 复核"
     ),
     "evidence_collected": "详情已打开但证据不完整，请按 checks 补齐后重新核价",
     "evidence_stale": "证据已过期，请重新检索该商品，或用商品链接调用 verifyPrice 复核",
@@ -202,6 +207,11 @@ def _page_label_title(title: str) -> bool:
     """页签、按钮和平台名不是商品名，不能作为下单建议的标题。"""
     text = _canonical_attribute(title)
     return text in _GENERIC_TITLES or text in _PLATFORM_TITLES
+
+
+def orderable_title(title: str) -> str:
+    """直链核价没有列表标题时，不把页签文案当作待确认商品名。"""
+    return title if _informative_title(title) else ""
 
 
 _LOW_STOCK = re.compile(r"(?:最后|仅剩|只剩|库存仅剩?)\s*(\d{1,6})\s*件")
@@ -993,8 +1003,9 @@ def classify_purchase(
 
     def order_details(product: Product) -> dict:
         breakdown = product.purchase_price
+        title = None if not product.title or _page_label_title(product.title) else product.title
         return {
-            "title": None if _page_label_title(product.title) else product.title,
+            "title": title,
             "shop_name": product.shop_name,
             "condition": product.specifications.get("verified_condition"),
             "delivery_region": product.specifications.get("verified_delivery_region"),

@@ -23,6 +23,7 @@ from services.recommendation import (
     collect_purchase_evidence,
     missing_title_terms,
     note_option_selection,
+    orderable_title,
     result_next_action,
 )
 from services.search import SearchService
@@ -268,7 +269,8 @@ def tool_specs(
             else:
                 detail, skus = adapter.read_purchase_offer()
             product = Product(
-                platform=platform, product_id=item_id, product_url=launch_url, title=detail.title,
+                platform=platform, product_id=item_id, product_url=launch_url,
+                title=orderable_title(detail.title),
             )
             collect_purchase_evidence(product, detail, skus, request)
             note_option_selection(
