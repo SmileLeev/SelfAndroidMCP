@@ -4741,7 +4741,12 @@ def test_purchase_combo_package_conflicts_with_detail_quantity_as_pending() -> N
         ("500ml 6瓶/箱 12瓶", 12, "瓶", "瓶", None),
         ("500ml/瓶 6瓶/箱 12瓶", 12, "瓶", "瓶", None),
         ("500ml 6瓶/箱 12瓶", 2, "箱", "箱", None),
-        # 一致的详情数量、同单位赠品与明确箱数仍可用于报价。
+        ("2.5kg 4斤", 2500, "g", "g", None),
+        ("500g 5斤", 500, "g", "g", None),
+        ("1.5L 1000ml", 1500, "ml", "ml", None),
+        # 一致的详情数量、等价计量、同单位赠品与明确箱数仍可用于报价。
+        ("2.5kg 5斤", 2500, "g", "g", 2500),
+        ("1.5L 1500ml", 1500, "ml", "ml", 1500),
         ("500ml 6瓶/箱 2箱", 2, "箱", "箱", 2),
         ("500ml 6瓶/箱 2箱", 12, "瓶", "瓶", 12),
         ("500g×2袋 赠1袋", 2, "袋", "袋", 2),
@@ -6171,7 +6176,9 @@ def test_purchase_mismatched_total_and_per_pack_explain_the_numbers(label: str) 
         ({"规格": "1.5L 1500ml"}, "ml", "1500"),
         # 两个计量对不上时保持待确认。
         ({"规格": "2.5kg 4斤"}, "g", None),
+        ({"规格": "2.5kg 4斤"}, "件", None),
         ({"规格": "500g 5斤"}, "g", None),
+        ({"规格": "1.5L 1000ml"}, "ml", None),
     ],
 )
 def test_purchase_equivalent_amounts_in_one_cell(

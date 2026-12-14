@@ -3684,6 +3684,31 @@ def _conflicting_carton_note(sku: SKU) -> str | None:
     return None
 
 
+def _conflicting_amounts_note(sku: SKU) -> str | None:
+    """同一格写了两个同维度计量时，只有换算相等才能作为等价复核。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw).strip()
+        match = _TWO_AMOUNTS.fullmatch(text)
+        if match is None:
+            continue
+        first_kind, first_scale = _unit(match[2])
+        second_kind, second_scale = _unit(match[4])
+        if first_kind != second_kind:
+            continue
+        first = Fraction(match[1]) * first_scale
+        second = Fraction(match[3]) * second_scale
+        if first == second:
+            continue
+        return (
+            f"规格面板同时写了两种计量「{match[1]}{match[2]}」与"
+            f"「{match[3]}{match[4]}」，两者对不上，读不出一份规格的数量；"
+            "需在规格面板确认"
+        )
+    return None
+
+
 def _conflicting_per_unit_note(sku: SKU) -> str | None:
     """同一格对同一容器写了不同的每件量时，不能回退成一件或任选一侧。"""
     pattern = re.compile(
@@ -4067,6 +4092,8 @@ def _package_amount(
         return None, gift_conflict
     if per_conflict := _conflicting_per_unit_note(sku):
         return None, per_conflict
+    if amounts_conflict := _conflicting_amounts_note(sku):
+        return None, amounts_conflict
     if bracket_conflict := _conflicting_bracket_note(sku):
         return None, bracket_conflict
     if ambiguous_pieces := _ambiguous_total_piece_note(sku, request.unit):
