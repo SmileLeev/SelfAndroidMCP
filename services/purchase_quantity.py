@@ -199,13 +199,13 @@ _UNITS: dict[str, tuple[str, int]] = {
 _COUNT_UNITS = {
     "件", "个", "台", "套", "只", "张", "块", "条", "根", "支", "颗", "枚",
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷", "箱", "提", "桶", "捆",
-    "组", "筒", "板", "排", "听", "坛", "抽", "中包", "双", "对", "粒",
+    "组", "筒", "板", "排", "听", "坛", "抽", "中包", "双", "对", "粒", "杯",
 }
 
 # 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
 _MULTIPLIER_UNITS = {
     "件", "个", "套", "只", "包", "袋", "盒", "箱", "罐", "瓶", "桶", "提",
-    "条", "支", "卷", "组", "捆", "筒", "板", "排", "听", "坛", "中包",
+    "条", "支", "卷", "组", "捆", "筒", "板", "排", "听", "坛", "中包", "杯",
 }
 
 # 「12盒/箱（每盒500g）」括号里补的是每盒内容量。
@@ -249,7 +249,7 @@ _CARTON_KEY = "装箱"
 # 包装容器由小到大的顺序，用于在多个件数字段同时出现时还原上下层。
 _CONTAINER_RANK = {
     "片": 0, "颗": 0, "粒": 0, "丸": 0, "枚": 0, "抽": 0,
-    "包": 1, "袋": 1, "瓶": 1, "罐": 1, "听": 1, "坛": 1, "卷": 1,
+    "包": 1, "袋": 1, "瓶": 1, "罐": 1, "听": 1, "坛": 1, "卷": 1, "杯": 1,
     "支": 1, "筒": 1, "个": 1, "只": 1, "套": 1,
     "板": 2, "排": 2, "组": 2, "捆": 2, "中包": 2,
     "盒": 3,
@@ -932,12 +932,18 @@ _SUFFIX_SIZE = re.compile(
     rf"\s*{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|寸|码|号)"
     rf"(?:\s*[+＋]\s*{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|寸|码|号))*\s*$"
 )
-# 前缀里的「5号」「7号」「4寸」是电池、五金等商品的型号大小，不是件数。
-_PREFIX_SIZE = re.compile(rf"(?<!\d){_NUMBER}\s*(?:号|寸)")
+# 前缀里的「5号」「7号」「4寸」「1/2寸」是电池、五金等商品的型号大小，不是件数。
+_PREFIX_SIZE = re.compile(
+    rf"(?<![\d/／]){_NUMBER}\s*(?:[/／]\s*{_NUMBER}\s*)?(?:号|寸)"
+)
 # 「120目 10张/包」里的砂纸目数只是型号参数，不是件数。
 _PREFIX_MESH = re.compile(rf"(?<!\d){_NUMBER}\s*目")
-# 「16K 40页 10本/包」里的开本与每本页数不是整包件数。
-_PREFIX_PAPER_FORMAT = re.compile(rf"(?<![A-Za-z0-9]){_NUMBER}\s*[Kk](?![A-Za-z])")
+# 「16K 40页 10本/包」「16开 40页 10本」里的开本与每本页数不是整包件数。
+_PREFIX_PAPER_FORMAT = re.compile(
+    rf"(?<![A-Za-z0-9]){_NUMBER}\s*(?:[Kk](?![A-Za-z])|开)"
+)
+# 「4B 30块/盒」里的铅笔硬度只是型号参数。
+_PREFIX_LEAD_GRADE = re.compile(rf"(?<![\dA-Za-z]){_NUMBER}\s*[BbHh]{{1,2}}(?![A-Za-z])")
 _PREFIX_PAGES = re.compile(rf"(?<!\d){_NUMBER}\s*页")
 # 「1段 400g」「2段 900g」里的段数是奶粉的适用阶段，不是件数。
 _PREFIX_STAGE = re.compile(rf"(?<!\d){_NUMBER}\s*段")
@@ -987,6 +993,7 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         # 「120目」「4寸」「16K 40页」「12色」只是规格参数，件数仍按后面的标注读取。
         remainder = _PREFIX_MESH.sub("", remainder)
         remainder = _PREFIX_PAGES.sub("", remainder)
+        remainder = _PREFIX_LEAD_GRADE.sub("", remainder)
         remainder = _PREFIX_PAPER_FORMAT.sub("", remainder)
         remainder = _PREFIX_COLOR.sub("", remainder)
         # 只去掉单独成词的克重说明，「500g×」这类接包装层的数量仍算数字前缀。
