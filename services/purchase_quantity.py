@@ -302,6 +302,15 @@ _GLUED_LAYER = re.compile(
     rf"(?<=[\u4e00-\u9fff0-9a-zA-Z])\s*(?:{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*"
     rf"层(?:加厚|压花)?(?=\s|$)"
 )
+# 空格或乘号后面的汉语件数（「500g×2袋 两提」「0.5g×12片 两板」）按阿拉伯数字读取。
+_CN_TAIL_COUNT = re.compile(
+    rf"(?<=[\s×xX*＊/／])(?P<count>[{_CN_NUMBER_CHARS}]+)\s*(?P<unit>{_UNIT})\s*$"
+)
+# 「3件套 两套」先写套装内容件数、再写套数。
+_SET_MULTIPLE = re.compile(
+    rf"^(?:{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*件套\s*"
+    rf"(?P<count>{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*套$"
+)
 _JIN_LIANG = re.compile(
     rf"^(?P<jin>{_NUMBER}|[一二两三四五六七八九十]+)\s*斤\s*"
     rf"(?P<liang>{_NUMBER}|[一二三四五六七八九十两]+)\s*两\s*(?:装)?$"
@@ -374,10 +383,10 @@ _ITEM_UNITS = {"件", "个", "套", "台", "只", "副", "支", "根", "条", "�
 # 「1.2g×100片」「6g×10丸」这类按每片计量再乘片数的写法，片数按件数读取。
 _ITEM_FACTOR_UNITS = {"片", "颗", "枚", "块", "粒", "丸"}
 
-# 页面写了包装件数（如「24瓶」「2双装」）却读不出包装层级时，不能按一份一件猜测。
+# 页面写了包装件数（如「24瓶」「2双装」「两件装」）却读不出包装层级时，不能按一份一件猜测。
 # 「4件套」里的件数是套装内容，不是包装件数，不在此列。
 _COUNT_STRUCTURE = re.compile(
-    rf"{_NUMBER}\s*(?:"
+    rf"(?:{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*(?:"
     rf"{'|'.join(sorted(_MULTIPLIER_UNITS | {'双', '对'}, key=len, reverse=True))}"
     rf")(?!套)"
 )
@@ -1870,6 +1879,20 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             return _ParsedLabel(
                 text, Fraction(jin * 10 + liang, 10), "斤", count, jin_count["unit"],
             )
+    if (set_multiple := _SET_MULTIPLE.fullmatch(normalized)) is not None:
+        count = (
+            _positive_integer(set_multiple["count"], minimum=1)
+            if re.fullmatch(_NUMBER, set_multiple["count"])
+            else _chinese_number(set_multiple["count"])
+        )
+        if count is not None and count >= 1:
+            # 「3件套 两套」写的是两套每套三件的规格，一份规格就是这两套。
+            return _ParsedLabel(text, Fraction(count), "套")
+    if (cn_tail := _CN_TAIL_COUNT.search(normalized)) is not None:
+        count = _chinese_number(cn_tail["count"])
+        if count is not None and count >= 1:
+            # 「500g×2袋 两提」「0.5g×12片 两板」里的汉语件数按阿拉伯数字读取。
+            normalized = normalized[: cn_tail.start()] + f"{count}{cn_tail['unit']}"
     if (cn_count := _CN_COUNT_AFTER_AMOUNT.fullmatch(normalized)) is not None:
         count = _chinese_number(cn_count["count"])
         if (
