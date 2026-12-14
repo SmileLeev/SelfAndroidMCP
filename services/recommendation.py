@@ -77,8 +77,37 @@ _STAGE_ACTIONS = {
 }
 
 
-def _missing_action(missing: set[str], request: PurchaseRequirements) -> str | None:
+def _revalidatable_link(product: Product) -> bool:
+    """只有有效的 https 商品链接才能直接交给 verifyPrice 回验。"""
+    if not product.product_url:
+        return False
+    try:
+        url = urlsplit(product.product_url)
+    except ValueError:
+        return False
+    return url.scheme == "https" and bool(url.hostname)
+
+
+def _missing_action(
+    missing: set[str], request: PurchaseRequirements, product: Product
+) -> str | None:
     """只缺某一类证据时给出可直接执行的下一步，而不是笼统要求补齐。"""
+    link_keys = missing - {"total"}
+    if link_keys and link_keys <= {"link", "identity"}:
+        if "link" in link_keys and not _revalidatable_link(product):
+            if product.product_url:
+                problem = f"商品链接「{product.product_url}」不是有效的 https 商品链接"
+            else:
+                problem = "列表未读到商品链接"
+            if "identity" in link_keys:
+                return f"{problem}，无法回验是否为同一商品；请重新检索该商品定位卡片后再核价"
+            return (
+                f"{problem}，请重新检索该商品定位卡片后再核价，"
+                "或补充商品链接后用 verifyPrice 复核"
+            )
+        if "identity" in link_keys:
+            return "用商品链接调用 verifyPrice 复核是否为同一商品"
+        return "用商品链接调用 verifyPrice 复核该商品"
     if missing == {"delivery", "total"}:
         if request.region is None:
             return "在 purchase.region 指定收货地区后重试"
@@ -87,10 +116,6 @@ def _missing_action(missing: set[str], request: PurchaseRequirements) -> str | N
         return "在详情页选择要求的规格后重新核价，或调整 purchase.sku 后重试"
     if missing == {"stock"}:
         return "在规格面板确认目标规格有货，或减少 purchase.quantity 后重试"
-    if missing == {"link"}:
-        return "用商品链接调用 verifyPrice 复核该商品"
-    if missing == {"identity"}:
-        return "用商品链接调用 verifyPrice 复核是否为同一商品"
     if missing == {"condition"}:
         return "在详情页确认商品新旧状态，或调整 purchase.condition 后重试"
     if missing == {"promotion_eligibility"}:
@@ -148,7 +173,7 @@ def _check_text(
 def _link_check_hint(product: Product) -> str | None:
     """链接缺失时说明是没读到链接，还是读到的链接本身不可回验。"""
     if not product.product_url:
-        return "列表未读到商品链接，需重新核价定位卡片，或用商品链接调用 verifyPrice"
+        return "列表未读到商品链接，需重新检索该商品并定位卡片后核价"
     try:
         url = urlsplit(product.product_url)
         valid = url.scheme == "https" and bool(url.hostname)
@@ -1002,14 +1027,8 @@ def classify_purchase(
             product.unit_price = None
             if "total" not in missing:
                 missing.append("total")
-        if "link" not in missing:
-            try:
-                url = urlsplit(product.product_url or "")
-                valid_link = url.scheme == "https" and bool(url.hostname)
-            except ValueError:
-                valid_link = False
-            if not valid_link:
-                missing.append("link")
+        if "link" not in missing and not _revalidatable_link(product):
+            missing.append("link")
         affordable: list[tuple[float, str]] = []
         if "total" not in missing:
             if product.actual_price is None:
@@ -1073,7 +1092,7 @@ def classify_purchase(
                 )
             next_action = _STAGE_ACTIONS.get(stage)
             if next_action is None:
-                next_action = _missing_action(set(missing), request)
+                next_action = _missing_action(set(missing), request, product)
             if missing == ["quantity"] or set(missing) == {"quantity", "total"}:
                 # 只缺单件数量时给出可直接执行的下一步，而不是笼统的补齐证据。
                 next_action = (

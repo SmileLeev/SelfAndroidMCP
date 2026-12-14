@@ -1918,6 +1918,53 @@ def test_pending_items_name_the_next_concrete_step(
     assert needles[0] in (result.next_action or "")
 
 
+def test_missing_link_action_only_offers_verify_price_when_the_link_is_usable() -> None:
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_id="1",
+        actual_price=5,
+        purchase_evidence=_confirmed_purchase_evidence(
+            "identity", "sku", "stock", "delivery", "total"
+        ),
+    )
+
+    _, without_link = classify_purchase([product], PurchaseRequirements(), [])
+    action = without_link.pending[0].next_action or ""
+    assert "未读到商品链接" in action
+    assert "重新检索" in action
+    assert "用商品链接调用 verifyPrice" not in action
+
+    product.product_url = "http://example.com/item"
+    _, invalid = classify_purchase([product], PurchaseRequirements(), [])
+    action = invalid.pending[0].next_action or ""
+    assert "http://example.com/item" in action
+    assert "重新检索" in action
+    assert "用商品链接调用 verifyPrice" not in action
+
+
+def test_missing_identity_action_without_a_link_asks_for_a_new_scan() -> None:
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_id="1",
+        actual_price=5,
+        purchase_evidence=_confirmed_purchase_evidence(
+            "sku", "stock", "delivery", "total"
+        ),
+    )
+
+    _, result = classify_purchase([product], PurchaseRequirements(), [])
+
+    action = result.pending[0].next_action or ""
+    assert "重新检索" in action
+    assert "用商品链接调用 verifyPrice" not in action
+
+
 def test_purchase_offer_adopts_the_detail_title_and_shop() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
