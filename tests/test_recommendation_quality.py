@@ -1849,6 +1849,75 @@ def test_missing_link_check_names_the_revalidation_step() -> None:
     assert "不是有效的 https 商品链接" in check and "http://example.com/item" in check
 
 
+def _confirmed_purchase_evidence(*keys: str) -> dict[str, PurchaseEvidence]:
+    return {
+        key: PurchaseEvidence(status="confirmed", checked_at=now_cn()) for key in keys
+    }
+
+
+@pytest.mark.parametrize(
+    ("evidence_keys", "purchase", "needles"),
+    [
+        (
+            ("identity", "sku", "stock", "link", "total"),
+            {},
+            ("purchase.region",),
+        ),
+        (
+            ("identity", "sku", "stock", "link", "total"),
+            {"region": "测试地区"},
+            ("运费",),
+        ),
+        (
+            ("identity", "sku", "delivery", "link", "total"),
+            {},
+            ("有货",),
+        ),
+        (
+            ("identity", "sku", "stock", "delivery", "total"),
+            {},
+            ("verifyPrice",),
+        ),
+        (
+            ("sku", "stock", "delivery", "link", "total"),
+            {},
+            ("同一商品",),
+        ),
+        (
+            ("identity", "stock", "delivery", "link", "total"),
+            {},
+            ("purchase.sku",),
+        ),
+        (
+            ("identity", "sku", "stock", "delivery", "link", "total"),
+            {"condition": "new"},
+            ("purchase.condition",),
+        ),
+    ],
+)
+def test_pending_items_name_the_next_concrete_step(
+    evidence_keys: tuple[str, ...], purchase: dict, needles: tuple[str, ...]
+) -> None:
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+        actual_price=10,
+        purchase_evidence=_confirmed_purchase_evidence(*evidence_keys),
+    )
+
+    _, result = classify_purchase([product], PurchaseRequirements(**purchase), [])
+
+    (candidate,) = result.pending
+    action = candidate.next_action or ""
+    for needle in needles:
+        assert needle in action
+    assert needles[0] in (result.next_action or "")
+
+
 def test_purchase_offer_adopts_the_detail_title_and_shop() -> None:
     from models.product import ProductDetail
     from models.sku import SKU

@@ -77,6 +77,27 @@ _STAGE_ACTIONS = {
 }
 
 
+def _missing_action(missing: set[str], request: PurchaseRequirements) -> str | None:
+    """只缺某一类证据时给出可直接执行的下一步，而不是笼统要求补齐。"""
+    if missing == {"delivery", "total"}:
+        if request.region is None:
+            return "在 purchase.region 指定收货地区后重试"
+        return "确认目标地区可配送并读取运费后重试，或更换 purchase.region"
+    if missing == {"sku", "total"}:
+        return "在详情页选择要求的规格后重新核价，或调整 purchase.sku 后重试"
+    if missing == {"stock"}:
+        return "在规格面板确认目标规格有货，或减少 purchase.quantity 后重试"
+    if missing == {"link"}:
+        return "用商品链接调用 verifyPrice 复核该商品"
+    if missing == {"identity"}:
+        return "用商品链接调用 verifyPrice 复核是否为同一商品"
+    if missing == {"condition"}:
+        return "在详情页确认商品新旧状态，或调整 purchase.condition 后重试"
+    if missing == {"promotion_eligibility"}:
+        return "确认账户满足优惠条件后重试核价"
+    return None
+
+
 _REJECTION_DEFAULTS = {
     "identity": "列表商品与详情商品的编号不同",
     "sku": "当前所选规格与采购条件不符",
@@ -1051,6 +1072,8 @@ def classify_purchase(
                     f"确认「{label}」资格后总价为 ¥{amount:.2f}；满足条件后再按该价格下单"
                 )
             next_action = _STAGE_ACTIONS.get(stage)
+            if next_action is None:
+                next_action = _missing_action(set(missing), request)
             if missing == ["quantity"] or set(missing) == {"quantity", "total"}:
                 # 只缺单件数量时给出可直接执行的下一步，而不是笼统的补齐证据。
                 next_action = (
