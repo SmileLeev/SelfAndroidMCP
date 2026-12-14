@@ -964,7 +964,7 @@ python3 -m ruff check .  # All checks passed
 
 采购模式的证据默认有效 900 秒，可通过 `purchase.evidence_max_age_seconds` 调整。缺少核验时间的证据需要复核，过期字段见 `purchase.pending[].stale`。
 
-报价的 `purchase_price` 记录基础总价、运费、购买数量和实际采用的优惠。资格未确认或证据过期的更低价格列在 `conditional_totals`，需要核实适用条件后再用于推荐。因预算被排除的报价在 `excluded[].evidence_reasons.budget` 中给出已核实总价与预算；若存在预算内的条件价，待确认项会指出需确认的优惠名称和金额。
+报价的 `purchase_price` 记录基础总价、运费、购买数量和实际采用的优惠。资格未确认或证据过期的更低价格列在 `conditional_totals`，需要核实适用条件后再用于推荐。因预算被排除的报价在 `excluded[].evidence_reasons.budget` 中给出已核实总价与预算；若存在预算内的条件价，待确认项会指出需确认的优惠名称和金额。其他采购排除项的 `evidence_reasons` 会说明具体原因，例如编号不一致、目标规格无货或目标地区不配送。
 
 京东详情中观察到的会员价、新人价、参考价和换新估价保留在 `specifications.observed_sku_prices`。核实普通商品价格后，工具会采用目标地区配送行明确显示的无条件免邮或运费金额计算总价。配送状态已确认但运费缺失时，待核验项会指出仍需查看运费。
 

@@ -38,6 +38,26 @@ _STAGE_ACTIONS = {
 }
 
 
+_REJECTION_DEFAULTS = {
+    "identity": "列表商品与详情商品的编号不同",
+    "sku": "当前所选规格与采购条件不符",
+    "stock": "目标规格在详情页显示无货",
+    "delivery": "详情页显示目标地区当前无货或不配送",
+    "link": "详情页或链接回验显示无法打开同一商品",
+    "quantity": "无法确认目标规格的单件数量和单位",
+    "condition": "详情页商品状态与采购条件不符",
+}
+
+
+def _rejection_text(key: str, evidence: dict[str, PurchaseEvidence]) -> str:
+    observed = evidence.get(key)
+    if observed is not None and observed.reason:
+        return observed.reason
+    if key.startswith("service:"):
+        return f"详情页未确认支持「{key.removeprefix('service:')}」"
+    return _REJECTION_DEFAULTS.get(key, "该证据不满足采购条件")
+
+
 def _check_text(
     key: str,
     stale: list[str],
@@ -441,8 +461,7 @@ def classify_purchase(
                     rejected.append("budget")
         if rejected:
             evidence_reasons = {
-                key: evidence[key].reason for key in rejected
-                if key in evidence and evidence[key].reason
+                key: _rejection_text(key, evidence) for key in rejected if key != "budget"
             }
             if "budget" in rejected:
                 evidence_reasons["budget"] = (
