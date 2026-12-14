@@ -280,8 +280,12 @@ _AMOUNT_DESCRIPTOR = re.compile(
     rf"({_NUMBER}\s*(?:{_UNIT})?)\s*(?:正装|简装|裸装|补充装|替换装)"
 )
 # 「白色【2件装】」括号前只是款式说明，规格仍按括号里读取。
-_PREFIXED_BRACKET = re.compile(r"[^【\[][^【\[]*?[【\[](?P<inner>[^】\]]*)[】\]]")
-_PREFIXED_ROUND_BRACKET = re.compile(r"^[^()（）\d]+[(（](?P<inner>[^()（）]*)[)）]$")
+_PREFIXED_BRACKET = re.compile(
+    r"(?P<prefix>[^【\[][^【\[]*?)[【\[](?P<inner>[^】\]]*)[】\]]"
+)
+_PREFIXED_ROUND_BRACKET = re.compile(
+    r"^(?P<prefix>[^()（）\d]+)[(（](?P<inner>[^()（）]*)[)）]$"
+)
 # 「12片装×4盒」里紧跟乘号的「装」只是包装说明，件数在前、盒数在后。
 _PACKAGING_SUFFIX_BEFORE_TIMES = re.compile(
     rf"({_NUMBER}\s*(?:{_CONTAINER_SUFFIX_UNITS}|片|抽|只|张|块|颗|粒|枚|件|个|双|对|副))"
@@ -1435,6 +1439,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         is not None
         and re.search(r"\d", bracket["inner"])
     ):
+        prefix = bracket["prefix"].strip()
+        if re.search(r"\d", prefix) and _parse_label(prefix) is not None:
+            # 主规格与括号都含数量时，只接受可合并、重复一致或总量一致的解释。
+            return _parse_joined_labels(text, f"{prefix}；{bracket['inner']}")
         normalized = bracket["inner"].strip()
     # 「12片装×4盒」「80抽装×3包」里的「装」只是包装说明，去掉后按件数乘包装读取。
     normalized = _PACKAGING_SUFFIX_BEFORE_TIMES.sub(r"\1", normalized)
@@ -2882,6 +2890,15 @@ def _quantity_like(label: str) -> bool:
         description = tail[1].strip().removesuffix("装")
         if not _physical_unit(description):
             text = text[: tail.start()].strip()
+    bracket = _PREFIXED_BRACKET.fullmatch(text)
+    if (
+        bracket is not None
+        and _parse_label(text) is None
+        and _parse_label(bracket["prefix"]) is not None
+        and _parse_label(bracket["inner"]) is not None
+    ):
+        # 主规格与括号都有数量却无法合并时，不能按整份一件兜底。
+        return True
     text = re.sub(r"\s*[+＋].*$", "", text)
     changed = True
     # 「约500张装」末尾的「装」只是包装说明，去掉后再判断整段是否在写数量。
@@ -3628,6 +3645,11 @@ def _has_unreadable_count_structure(sku: SKU) -> bool:
         if (
             _COUNT_STRUCTURE.search(unicodedata.normalize("NFKC", text))
             or _added_quantity_structure(text)
+            or (
+                _PREFIXED_BRACKET.fullmatch(unicodedata.normalize("NFKC", text))
+                is not None
+                and _quantity_like(text)
+            )
         ) and _parse_label(text) is None:
             return True
     return False

@@ -7307,6 +7307,24 @@ def test_purchase_conflicting_per_unit_labels_never_fall_back_to_one(
         ("【50ml/瓶+15ml/瓶】", "瓶", 2),
         ("500ml/瓶【0.5L/瓶】", "ml", 500),
         ("500ml/瓶【0.5L/瓶】", "瓶", 1),
+        # 括号重复件数时保留主规格；只写件数或箱数时与主规格互补合并。
+        ("500ml×6瓶【6瓶】", "ml", 3000),
+        ("500ml×6瓶【6瓶】", "瓶", 6),
+        ("500ml【6瓶】", "ml", 3000),
+        ("500ml【6瓶】", "瓶", 6),
+        ("500ml/瓶【6瓶】", "ml", 3000),
+        ("500ml/瓶【6瓶】", "瓶", 6),
+        ("500ml×6瓶【1箱】", "ml", 3000),
+        ("500ml×6瓶【1箱】", "瓶", 6),
+        ("500ml×6瓶【1箱】", "箱", 1),
+        ("500ml×6瓶【2箱】", "ml", 6000),
+        ("500ml×6瓶【2箱】", "瓶", 12),
+        ("500ml×6瓶【2箱】", "箱", 2),
+        ("500ml【0.5L】", "ml", 500),
+        ("500ml×6瓶【3L】", "ml", 3000),
+        ("500ml×6瓶【3L】", "瓶", 6),
+        ("500ml×6瓶【6瓶装】", "ml", 3000),
+        ("500ml×6瓶【6瓶装】", "瓶", 6),
     ],
 )
 def test_purchase_square_brackets_preserve_gifts_and_explicit_addition(
@@ -7320,6 +7338,30 @@ def test_purchase_square_brackets_preserve_gifts_and_explicit_addition(
     sku = SKU(sku_id="square-bracket", attributes={"规格": label})
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit"),
+    [
+        ("500ml×6瓶【12瓶】", "ml"),
+        ("500ml×6瓶【12瓶】", "瓶"),
+        ("500ml×6瓶【12瓶】", "件"),
+        ("500ml【250ml】", "ml"),
+        ("500ml【250ml】", "件"),
+        ("500ml×6瓶【4L】", "ml"),
+        ("500ml×6瓶【4L】", "瓶"),
+        ("500ml×6瓶【4L】", "件"),
+        ("500ml×6瓶【12瓶装】", "瓶"),
+    ],
+)
+def test_purchase_conflicting_bracket_quantities_stay_pending(
+    label: str, target_unit: str
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="bracket-conflict", attributes={"规格": label})
+    assert package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None) is None
 
 
 @pytest.mark.parametrize(
