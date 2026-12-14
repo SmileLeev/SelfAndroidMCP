@@ -939,6 +939,7 @@ def test_limited_purchase_result_reports_omitted_pending_items() -> None:
     (candidate,) = result.purchase.pending
     assert candidate.verification_stage == "verification_disabled"
     assert result.purchase.pending_omitted == 1
+    assert "另有 1 个待确认项因 limit 未展示" in result.purchase.next_action
 
 
 @pytest.mark.parametrize(("key", "requested", "observed"), [

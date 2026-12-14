@@ -583,6 +583,7 @@ def result_next_action(
     status: str,
     pending: list[PurchaseCandidate],
     excluded: list[ExcludedItem],
+    omitted: int = 0,
 ) -> str | None:
     """按整体结果给出唯一下一步，避免只留下逐项原因。"""
     if status == "verified":
@@ -590,8 +591,12 @@ def result_next_action(
     if pending:
         actions = {item.next_action for item in pending}
         if len(actions) == 1 and (action := next(iter(actions))):
-            return f"{len(pending)} 个候选均待确认：{action}"
-        return f"有 {len(pending)} 个候选待确认，按 pending 各项的 next_action 逐项复核"
+            summary = f"{len(pending)} 个候选均待确认：{action}"
+        else:
+            summary = f"有 {len(pending)} 个候选待确认，按 pending 各项的 next_action 逐项复核"
+        if omitted:
+            summary += f"；另有 {omitted} 个待确认项因 limit 未展示"
+        return summary
     counts: Counter[str] = Counter()
     for item in excluded:
         if not item.reason.startswith("purchase:"):

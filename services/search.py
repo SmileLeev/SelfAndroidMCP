@@ -138,7 +138,7 @@ class SearchService:
             purchase.pending_omitted = pending_total - len(purchase.pending)
             purchase.status = "verified" if products else "pending" if purchase.pending else "empty"
             purchase.next_action = result_next_action(
-                purchase.status, purchase.pending, excluded
+                purchase.status, purchase.pending, excluded, purchase.pending_omitted
             )
         else:
             sort_by = params.sort_by or "unit_price"
