@@ -112,6 +112,22 @@ def _fresh(evidence: PurchaseEvidence, now: datetime, max_age: int) -> bool:
     )
 
 
+def offer_is_fresh(
+    product: Product, max_age: int, now: datetime | None = None
+) -> bool:
+    """总价仍由时效内的规格与配送证据支撑时，才可按已核实价硬性筛选。"""
+    moment = now or datetime.now(UTC)
+    for key in ("sku", "delivery", "total"):
+        evidence = product.purchase_evidence.get(key)
+        if (
+            evidence is None
+            or evidence.status != "confirmed"
+            or not _fresh(evidence, moment, max_age)
+        ):
+            return False
+    return True
+
+
 def missing_title_terms(product: Product, request: PurchaseRequirements) -> list[str]:
     title = _canonical_attribute(product.title)
     return [

@@ -29,6 +29,7 @@ from services.recommendation import (
     classify_purchase,
     collect_purchase_evidence,
     missing_title_terms,
+    offer_is_fresh,
     verification_priority,
 )
 from services.task_control import TaskCancelled, TaskControl, TaskPaused
@@ -248,12 +249,24 @@ class SearchService:
                             "title": "标题未包含必要条件：" + "、".join(missing),
                         },
                     )
-            reason = self._local_filter_reason(product, params.filters)
+            reason = self._local_filter_reason(
+                product, params.filters, defer_unverified=params.purchase is not None
+            )
             if reason:
                 return ExcludedItem(
                     product_ref=product.source_ref, title=product.title, reason=reason
                 )
             return None
+
+        def verified_filter_reason(product: Product) -> str | None:
+            """采购模式按核价后的实际总价与已核实规格判断价格和品牌条件。"""
+            if (
+                params.purchase is None
+                or product.actual_price is None
+                or not offer_is_fresh(product, params.purchase.evidence_max_age_seconds)
+            ):
+                return None
+            return self._local_filter_reason(product, params.filters, verified=True)
 
         if coverage is not None:
             coverage.verify_attempts = context.purchase_verify_attempts
@@ -263,6 +276,12 @@ class SearchService:
                     self._clear_purchase_evidence(product)
                 if excluded_item := purchase_filtered(product):
                     excluded.append(excluded_item)
+                elif (reason := verified_filter_reason(product)) is not None:
+                    excluded.append(
+                        ExcludedItem(
+                            product_ref=product.source_ref, title=product.title, reason=reason
+                        )
+                    )
                 else:
                     prior_purchase_products.append(product)
 
@@ -302,6 +321,7 @@ class SearchService:
             return result
 
         def on_page(page_number: int, page_products: list[Product]) -> None:
+            nonlocal purchase_products
             if page_number != context.page:
                 context.purchase_page_verify_attempts = 0
             context.page = page_number
@@ -338,6 +358,23 @@ class SearchService:
                         adapter, ordered, verify_params, excluded, excluded_products,
                         context.task_id, coverage, should_stop, save_purchase_attempt,
                     )
+                    kept: list[Product] = []
+                    for product in candidates:
+                        reason = verified_filter_reason(product)
+                        if reason is None:
+                            kept.append(product)
+                            continue
+                        purchase_products = [
+                            offer for offer in purchase_products if offer is not product
+                        ]
+                        excluded.append(
+                            ExcludedItem(
+                                product_ref=product.source_ref,
+                                title=product.title,
+                                reason=reason,
+                            )
+                        )
+                    candidates[:] = kept
                 finally:
                     persist(candidates)
 
@@ -847,12 +884,17 @@ class SearchService:
         evidence = []
         if product.brand:
             evidence.append(SearchService._normalize_text(product.brand))
-        for key, value in product.specifications.items():
-            if (
-                isinstance(value, str)
-                and SearchService._normalize_text(str(key)) in {"品牌", "brand"}
-            ):
-                evidence.append(SearchService._normalize_text(value))
+        sources: list[dict] = [product.specifications]
+        verified = product.specifications.get("verified_sku_attributes")
+        if isinstance(verified, dict):
+            sources.append(verified)
+        for source in sources:
+            for key, value in source.items():
+                if (
+                    isinstance(value, str)
+                    and SearchService._normalize_text(str(key)) in {"品牌", "brand"}
+                ):
+                    evidence.append(SearchService._normalize_text(value))
         return [item for item in evidence if item]
 
     @staticmethod

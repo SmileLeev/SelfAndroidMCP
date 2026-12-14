@@ -387,6 +387,138 @@ def test_price_filter_uses_verified_price() -> None:
     assert [item.reason for item in result.excluded] == ["price_above_max"]
 
 
+def _verified_offer_adapter(offers):
+    """列表展示价或品牌与详情核价结果方向相反的采购适配器。"""
+
+    class Adapter(FakeAdapter):
+        current_ref: str | None = None
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao",
+                    title=title,
+                    display_price=display,
+                    product_id=product_id,
+                    source_ref=product_id,
+                )
+                for product_id, title, display, _, _ in offers
+            ]
+
+        def open_product(self, product_ref: str | None) -> bool:
+            self.current_ref = product_ref
+            return super().open_product(product_ref)
+
+        def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+            from models.recommendation import PurchaseEvidence
+
+            product_id, title, _, price, brand = next(
+                offer for offer in offers if offer[0] == self.current_ref
+            )
+            when = now_cn()
+            detail = ProductDetail(
+                platform="taobao",
+                title=title,
+                product_id=product_id,
+                product_url=f"https://item.taobao.com/item.htm?id={product_id}",
+                shipping=0,
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    "delivery": PurchaseEvidence(status="confirmed", checked_at=when),
+                    "link": PurchaseEvidence(status="confirmed", checked_at=when),
+                },
+            )
+            attributes = {"规格": "A4"} if brand is None else {"规格": "A4", "品牌": brand}
+            sku = SKU(
+                sku_id=f"sku-{product_id}",
+                attributes=attributes,
+                price=price,
+                available=True,
+                selected=True,
+                price_verified=True,
+            )
+            return detail, [sku]
+
+    return Adapter("<hierarchy />")
+
+
+def test_purchase_price_filter_uses_the_verified_offer_total() -> None:
+    from models.recommendation import PurchaseRequirements
+
+    service, _, _ = _service(_verified_offer_adapter([
+        ("1199", "A4打印纸 80g 券后价", 120, 80, None),
+        ("1201", "A4打印纸 80g 展示价", 80, 120, None),
+    ]))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            filters={"price_max": 100},
+            verify_limit=10,
+            purchase=PurchaseRequirements(sku={"规格": "A4"}, region="测试地区"),
+        )
+    )
+
+    assert [product.actual_price for product in result.products] == [80]
+    assert [item.reason for item in result.excluded] == ["price_above_max"]
+
+
+def test_purchase_brand_filter_uses_the_verified_sku_attributes() -> None:
+    from models.recommendation import PurchaseRequirements
+
+    service, _, _ = _service(_verified_offer_adapter([
+        ("2101", "A4打印纸 80g 商品甲", 10, 10, "索泰"),
+        ("2102", "A4打印纸 80g 商品乙", 10, 10, "铭瑄"),
+    ]))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            filters={"brand": "索泰"},
+            verify_limit=10,
+            purchase=PurchaseRequirements(sku={"规格": "A4"}, region="测试地区"),
+        )
+    )
+
+    assert [product.product_id for product in result.products] == ["2101"]
+    assert [item.reason for item in result.excluded] == ["brand_mismatch"]
+
+
+def test_purchase_price_filter_keeps_offers_with_expired_evidence_pending() -> None:
+    from datetime import timedelta
+
+    from models.recommendation import PurchaseRequirements
+
+    adapter = _verified_offer_adapter([("3101", "A4打印纸 80g 商品甲", 120, 120, None)])
+    stale = now_cn() - timedelta(seconds=60)
+    original = adapter.read_purchase_offer
+
+    def aged():
+        detail, skus = original()
+        for evidence in detail.purchase_evidence.values():
+            evidence.checked_at = stale
+        return detail, skus
+
+    adapter.read_purchase_offer = aged
+    service, _, _ = _service(adapter)
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            filters={"price_max": 100},
+            verify_limit=10,
+            purchase=PurchaseRequirements(
+                sku={"规格": "A4"}, region="测试地区", evidence_max_age_seconds=30,
+            ),
+        )
+    )
+
+    assert not result.products
+    assert [item.reason for item in result.excluded] == []
+    (candidate,) = result.purchase.pending
+    assert candidate.verification_stage == "evidence_stale"
+
+
 def test_weight_and_quantity_filters_are_enforced() -> None:
     class Adapter(FakeAdapter):
         def get_product_list(self) -> list[Product]:
