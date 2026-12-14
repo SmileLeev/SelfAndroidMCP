@@ -1819,13 +1819,44 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         second_unit = match[4]
         first_count = _positive_integer(match[1], minimum=1)
         second_count = _positive_integer(match[3], minimum=1)
-        if first_unit in _ITEM_UNITS and _physical_unit(second_unit) and first_count:
-            # 「1件6瓶」把外层件数写在前面，单件数量写在后面。
+        if (
+            first_unit in _CONTENT_UNITS
+            and second_unit in _MULTIPLIER_UNITS
+            and first_count
+            and second_count
+            and not _same_pack_unit(first_unit, second_unit)
+        ):
+            # 「12只 3包」「100抽 5包」前面写每包内容件数、后面写包数，
+            # 按内容件数乘包数读取，不能把内容件数当成外层件数。
+            return _ParsedLabel(
+                text, Fraction(match[1]), first_unit, second_count, second_unit
+            )
+        if (
+            first_unit in _ITEM_UNITS
+            and first_count == 1
+            and _physical_unit(second_unit)
+        ):
+            # 「1件6瓶」把外层一件写成前面，单件数量写在后面。
             return _ParsedLabel(text, Fraction(match[3]), second_unit, first_count, first_unit)
         if second_unit in _ITEM_UNITS and _physical_unit(first_unit) and second_count:
             # 「6瓶2件」把单件数量写在前面，外层件数写在后面。
             return _ParsedLabel(text, Fraction(match[1]), first_unit, second_count, second_unit)
         if first_unit in _MULTIPLIER_UNITS and _physical_unit(second_unit) and first_count:
+            if second_unit in _MULTIPLIER_UNITS and second_count:
+                first_rank = _CONTAINER_RANK.get(_bare_unit(first_unit))
+                second_rank = _CONTAINER_RANK.get(_bare_unit(second_unit))
+                if first_rank is None or second_rank is None or first_rank == second_rank:
+                    # 两层容器大小相同或读不出大小时，分不清谁在外面。
+                    return None
+                if first_rank > second_rank:
+                    # 「2盒 12瓶」外层容器写在前面。
+                    return _ParsedLabel(
+                        text, Fraction(match[3]), second_unit, first_count, first_unit
+                    )
+                # 「12瓶 3盒」箱内件数写在前面。
+                return _ParsedLabel(
+                    text, Fraction(match[1]), first_unit, second_count, second_unit
+                )
             # 「2包500张」：两个量词都按包装计数时以开头的件数为准。
             return _ParsedLabel(text, Fraction(match[3]), second_unit, first_count, first_unit)
         if second_unit in _MULTIPLIER_UNITS and _physical_unit(first_unit) and second_count:
