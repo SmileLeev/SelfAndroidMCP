@@ -4094,6 +4094,27 @@ def test_purchase_item_units_do_not_depend_on_the_package_label(
     assert amount == Fraction(1)
 
 
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "10片装"}, "片", "10"),
+        ({"数量": "3件装"}, "件", "3"),
+        ({"规格": "500张*3包装"}, "张", "1500"),
+    ],
+)
+def test_purchase_pack_suffix_labels_are_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="suffix", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
 def test_purchase_item_unit_with_a_package_label_keeps_a_one_shot_order() -> None:
     from models.product import ProductDetail
     from models.sku import SKU

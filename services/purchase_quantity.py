@@ -133,6 +133,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
+    if normalized.endswith("装"):
+        # 「10片装」「3件装」「500张*3包装」这类以「装」结尾的规格按去掉该字后的数量读取。
+        inner = _parse_label(text[: -1])
+        if inner is not None and _physical_unit(inner.unit):
+            return inner
     if match := _QUANTITY_LABEL.fullmatch(normalized):
         return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
     if match := _SLASH_COMBO_LABEL.fullmatch(normalized):
