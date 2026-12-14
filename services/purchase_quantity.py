@@ -1077,6 +1077,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         normalized = f"{boxed[1].strip()}×{boxed[2]}{boxed[3]}/箱"
     # 「12瓶 整箱」把整箱说明用空格隔开时按「12瓶整箱」读取。
     normalized = re.sub(r"\s+整箱$", "整箱", normalized)
+    if (total_lead := _TOTAL_LEAD_AMOUNT.fullmatch(normalized)) is not None:
+        if (lead_label := _total_lead_label(text, total_lead)) is not None:
+            return lead_label
+    if (box_check := _BOX_CHECK_TAIL.fullmatch(normalized)) is not None:
+        if (checked := _box_check_label(text, box_check)) is not None:
+            return checked
     if (each_chain := _EACH_CHAIN.fullmatch(normalized)) is not None:
         same_layers = _same_pack_unit(each_chain["inner"], each_chain["unit1"]) and (
             each_chain["unit3"] is None
@@ -1707,6 +1713,62 @@ _EACH_CONTAINER_TAIL = re.compile(
 )
 # 「500g/袋 整箱装」把整箱说明写在同一条标注末尾。
 _WHOLE_BOX_SUFFIX = re.compile(r"整箱(?:装)?\s*[)）]?\s*$")
+
+
+# 「共5斤 500g/袋」先写总量、再写每件规格，可折算出件数。
+_TOTAL_LEAD_AMOUNT = re.compile(
+    rf"^(?:共|总|合计|总共)\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
+    rf"(?P<spec>.+)$"
+)
+# 「500g*5袋 2.5kg/箱」后一段用整箱总量复核袋数与单袋容量。
+_BOX_CHECK_TAIL = re.compile(
+    rf"^(?P<base>.+?)\s+(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
+    rf"\s*[/／]\s*(?P<box>{_UNIT})$"
+)
+
+
+def _total_lead_label(text: str, match: re.Match[str]) -> _ParsedLabel | None:
+    """「共5斤 500g/袋」按总量除以每件容量折算出件数。"""
+    spec_label = _parse_label(match["spec"].strip())
+    if (
+        spec_label is None
+        or spec_label.pack_unit is None
+        or spec_label.outer_unit is not None
+    ):
+        return None
+    kind, scale = _unit(match["unit"])
+    spec_kind, spec_scale = _unit(spec_label.unit)
+    if kind != spec_kind:
+        return None
+    total = Fraction(match["amount"]) * scale
+    per_pack = spec_label.total * spec_scale
+    if per_pack <= 0 or total % per_pack != 0:
+        return None
+    ratio = total / per_pack
+    if ratio.denominator != 1 or ratio < 1:
+        return None
+    count = spec_label.count * int(ratio)
+    return _ParsedLabel(
+        text, spec_label.amount, spec_label.unit, count, spec_label.pack_unit,
+    )
+
+
+def _box_check_label(text: str, match: re.Match[str]) -> _ParsedLabel | None:
+    """「500g*5袋 2.5kg/箱」整箱总量与袋数换算一致时按整箱读取。"""
+    if _bare_unit(match["box"]) not in _CARTON_UNITS:
+        return None
+    base = _parse_label(match["base"].strip())
+    if base is None or base.pack_unit is None or base.outer_unit is not None:
+        return None
+    kind, scale = _unit(match["unit"])
+    base_kind, base_scale = _unit(base.unit)
+    if kind != base_kind:
+        return None
+    if Fraction(match["amount"]) * scale != base.total * base_scale:
+        return None
+    return _ParsedLabel(
+        text, base.amount, base.unit, base.count, base.pack_unit, match["box"], 1,
+    )
 
 
 def _is_whole_box_text(text: str) -> bool:
