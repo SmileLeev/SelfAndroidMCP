@@ -263,6 +263,11 @@ _DISCOUNT_PROMOTION = re.compile(
     rf"(?<![第满])(?:买|拍)?\s*{_BUNDLE_NUMBER}\s*件\s*"
     rf"(?:[0-9]{{1,2}}(?:\.[0-9])?\s*折|半价)"
 )
+# 「500g 真空 2袋」「1kg 冷冻 4袋」中间的状态说明不是数量，去掉后按容量乘件数读取。
+_FILLER_BETWEEN_AMOUNT_AND_COUNT = re.compile(
+    rf"^(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})\s+(?P<filler>[^\d\s]{{1,6}})\s+"
+    rf"(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})$"
+)
 # 「2件包邮」「500g现货」末尾的促销与物流说明不是数量。
 _TRAILING_NOISE = re.compile(
     rf"({_NUMBER}\s*{_UNIT})\s*"
@@ -1277,6 +1282,16 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     ):
         # 「500ml×6瓶 2件9折」末尾的按件打折规则不改变已标的一份规格件数。
         normalized = normalized[: discount.start()].strip()
+    if (
+        (filled := _FILLER_BETWEEN_AMOUNT_AND_COUNT.fullmatch(normalized)) is not None
+        and not re.search(r"[装箱盒罐瓶袋桶提件套组整]", filled["filler"])
+    ):
+        # 「500g 真空 2袋」中间的状态说明不是数量，按「500g 2袋」读取；
+        # 「900g 罐装 3段」「24瓶 整箱装 550ml」里的包装与整箱说明仍要保留。
+        normalized = (
+            f"{filled['amount']}{filled['unit']} "
+            f"{filled['count']}{filled['cunit']}"
+        )
     # 「50ml正装」「30ml简装」紧跟计量单位的形态说明不改变容量。
     normalized = _AMOUNT_DESCRIPTOR.sub(r"\1", normalized)
     # 「白色【2件装】」「升级款【500ml×2】」括号前只是款式说明，按括号里的规格读取。
