@@ -1055,6 +1055,24 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = unicodedata.normalize("NFKC", text)
     # 「500g 双袋装」「双瓶装 500ml」是两件装，按「2袋装」读取。
     normalized = _DOUBLE_CONTAINER.sub("2", normalized)
+    # 「1斤半」「2斤半」按 1.5 斤、2.5 斤读取。
+    normalized = _HALF_JIN.sub(
+        lambda match: f"{float(match['jin']) + 0.5:g}斤", normalized
+    )
+    if (check := _LAYER_PAREN_CHECK.fullmatch(normalized)) is not None:
+        base = _parse_label(check["base"])
+        per_count = _positive_integer(check["per"], minimum=1)
+        box_count = _positive_integer(check["boxes"], minimum=1)
+        if (
+            base is not None
+            and per_count is not None
+            and box_count is not None
+            and base.pack_unit is not None
+            and _same_pack_unit(base.pack_unit, check["unit"])
+            and base.count == per_count * box_count
+        ):
+            # 「500g×12袋（2袋/盒×6盒）」括号里的分层件数与已标注袋数一致时按 12 袋读取。
+            return _ParsedLabel(text, *base[1:])
     # 「10kg 装 1袋」把「装」单独成词时只是包装说明，前面的容量照常读取。
     normalized = re.sub(
         rf"({_NUMBER}\s*{_UNIT})\s+装(?=\s|\d|$)", r"\1装", normalized
@@ -1726,6 +1744,13 @@ _TRAILING_STAGE = re.compile(
 )
 # 「500张/包 5包/箱 70g」末尾的克重是纸张规格，不是整包重量。
 _TRAILING_SPEC_AMOUNT = re.compile(rf"\s+(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})$")
+# 「500g×12袋（2袋/盒×6盒）」括号里的分层件数与已标注袋数可以互相核对。
+_LAYER_PAREN_CHECK = re.compile(
+    rf"^(?P<base>.+?)\s*[(（]\s*(?P<per>{_NUMBER})\s*(?P<unit>{_UNIT})"
+    rf"\s*[/／]\s*(?P<box>{_UNIT})\s*[×xX*＊]\s*(?P<boxes>{_NUMBER})\s*(?P=box)\s*[)）]$"
+)
+# 「1斤半」「两斤半」按 1.5 斤、2.5 斤读取。
+_HALF_JIN = re.compile(rf"(?P<jin>{_NUMBER})\s*斤半")
 
 
 def _parse_folded_chain(text: str, normalized: str) -> _ParsedLabel | None:
