@@ -961,11 +961,13 @@ _ELECTRIC_TAIL = re.compile(
     rf"(?:\s+{_NUMBER}\s*(?:mAh|Ah|mA|Hz|V|W|A)(?![A-Za-z]))+\s*$",
     re.IGNORECASE,
 )
-# 「A4 500张/包」「M6×20 100个/盒」开头的型号不算数量，去掉后仍按包装量读取。
+# 「A4 500张/包」「M6×20 100个/盒」「USB3.0 0.5米 3条」开头的型号不算数量，去掉后仍按包装量读取。
 _PREFIX_MODEL = re.compile(
-    r"(?<![A-Za-z0-9])(?:[A-Za-z]{1,2}|[φΦØø])\d{1,4}"
+    r"(?<![A-Za-z0-9])(?:[A-Za-z]{1,6}|[φΦØø])\d{1,4}(?:\.\d+)*"
     r"(?:\s*[×xX*＊]\s*\d{1,4})?"
 )
+# 「12色 1盒」里的色数是配色数量，不是件数。
+_PREFIX_COLOR = re.compile(rf"(?<!\d)({_NUMBER})\s*色")
 
 
 def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
@@ -982,10 +984,11 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         remainder = _PREFIX_STAGE.sub("", remainder)
         remainder = _PREFIX_GRADE.sub("", remainder)
         remainder = _PREFIX_MATERIAL.sub("", remainder)
-        # 「120目」「4寸」「16K 40页」只是规格参数，件数仍按后面的标注读取。
+        # 「120目」「4寸」「16K 40页」「12色」只是规格参数，件数仍按后面的标注读取。
         remainder = _PREFIX_MESH.sub("", remainder)
         remainder = _PREFIX_PAGES.sub("", remainder)
         remainder = _PREFIX_PAPER_FORMAT.sub("", remainder)
+        remainder = _PREFIX_COLOR.sub("", remainder)
         # 只去掉单独成词的克重说明，「500g×」这类接包装层的数量仍算数字前缀。
         remainder = " ".join(
             token for token in remainder.split()
@@ -1000,6 +1003,16 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
             # 前后数量关系读不出，保持待确认。
             continue
         inner = _parse_label(normalized[match.start():].strip())
+        if (
+            (color := _PREFIX_COLOR.fullmatch(prefix)) is not None
+            and inner is not None
+            and _bare_unit(inner.unit) in _COUNT_UNITS
+            and inner.amount.denominator == 1
+        ):
+            # 「12色 1盒」里的色数是配色数量，按「12色/盒」读取，不把一盒当成一支。
+            return _ParsedLabel(
+                text, Fraction(color[1]), "色", int(inner.amount), _bare_unit(inner.unit)
+            )
         if inner is not None and (
             _physical_unit(inner.unit) or _bare_unit(inner.unit) in _CONTENT_UNITS
         ):
@@ -1224,10 +1237,15 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             # 「每袋20g 每瓶10ml」两层量词对不上，读不出每层件数。
             return None
     if space_chain := _SPACE_CHAIN_LABEL.fullmatch(normalized):
-        # 「500g 2袋 12盒」这类用空格分隔的三级包装，按「×」组合标注读取。
-        normalized = "×".join(
-            f"{space_chain[index]}{space_chain[index + 1]}" for index in (1, 3, 5)
-        )
+        chain_units = (space_chain[2], space_chain[4], space_chain[6])
+        if all(
+            _is_multiplier(unit) or _physical_unit(unit) for unit in chain_units
+        ):
+            # 「500g 2袋 12盒」这类用空格分隔的三级包装，按「×」组合标注读取；
+            # 「220V 5米 2卷」里的电压不是数量，交给型号前缀处理。
+            normalized = "×".join(
+                f"{space_chain[index]}{space_chain[index + 1]}" for index in (1, 3, 5)
+            )
     if "=" in normalized:
         left, _, right = normalized.partition("=")
         left_label = _parse_label(left.strip())

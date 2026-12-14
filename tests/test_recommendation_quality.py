@@ -2922,6 +2922,17 @@ def test_purchase_size_converts_only_compatible_units(
         ({"规格": "4寸 50片/盒"}, "盒", "1"),
         ({"规格": "16K 40页 10本/包"}, "本", "10"),
         ({"规格": "16K 40页 10本/包"}, "包", "1"),
+        # 型号带版本号、电压写在最前面时，后面的件数照常读取。
+        ({"规格": "USB3.0 0.5米 3条"}, "条", "3"),
+        ({"规格": "USB3.0 0.5米 3条"}, "cm", "150"),
+        ({"规格": "HDMI2.1 2米 1条"}, "条", "1"),
+        ({"规格": "220V 5米 2卷"}, "卷", "2"),
+        ({"规格": "220V 5米 2卷"}, "米", "10"),
+        # 「12色 1盒」里的色数是配色数量，按「12色/盒」读取。
+        ({"规格": "12色 1盒"}, "盒", "1"),
+        ({"规格": "12色 1盒"}, "色", "12"),
+        ({"规格": "12色 1盒"}, "支", None),
+        ({"规格": "24色 2盒"}, "盒", "2"),
         # 罐头标注里的固形物占比只是说明，净含量仍按前面的标注读取。
         ({"规格": "净含量500g 固形物≥60%"}, "克", "500"),
         ({"规格": "500g 固形物≥60%"}, "克", "500"),
@@ -3642,6 +3653,39 @@ def test_purchase_sandpaper_mesh_panel_becomes_a_one_shot_orderable_offer() -> N
     # 120目 是砂纸目数，每包 10 张；买 25 张要 3 包。
     assert (choice.packages, choice.quantity, choice.unit) == (3, 30, "张")
     assert (choice.unit_price, choice.total) == (1, 30)
+
+
+def test_purchase_color_count_panel_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=2, unit="盒", region="测试地区")
+    product = Product(
+        platform="taobao", title="水彩笔 12色", product_id="677",
+        product_url="https://item.taobao.com/item.htm?id=677",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="水彩笔 12色 1盒", product_id="677",
+        product_url="https://item.taobao.com/item.htm?id=677", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="colors", attributes={"规格": "12色 1盒"},
+        selected=True, available=True, price=15, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    # 12色 是配色数量，一盒算一盒；买 2 盒就是 2 盒。
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 2, "盒")
+    assert (choice.unit_price, choice.total) == (15, 30)
 
 
 def test_purchase_middle_pack_unit_becomes_a_one_shot_orderable_offer() -> None:
