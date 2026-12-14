@@ -919,7 +919,7 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 248 passed（含 OpenCV 模板测试）
+python3 -m pytest      # 249 passed（含 OpenCV 模板测试）
 python3 -m ruff check .  # All checks passed
 ```
 
@@ -978,7 +978,7 @@ python3 -m ruff check .  # All checks passed
 
 同一商品存在多款规格时，可用 `purchase.sku_option_prefix` 要求已选项文案以指定文字开头。例如 `多品牌RTX3060 12G随机发货`。淘宝只在规格面板中唯一匹配该行时尝试选中，并再次读取选中状态。该条件与 `purchase.sku` 同时核对。其他平台按实际读取的已选项检查此条件。
 
-已有淘宝、京东或拼多多标准商品链接，或可解析为商品详情的抖音分享短链时，可以调用 `verifyPrice`。传入 `platform`、`productUrl` 和 `purchase`，复核当前规格、库存、配送及总价。结果返回 `products`、`purchase` 和 `excluded`。使用 `productRef` 的旧调用仍返回原核价格式。
+已有淘宝、京东或拼多多标准商品链接，或可解析为商品详情的抖音分享短链时，可以调用 `verifyPrice`。传入 `platform`、`productUrl` 和 `purchase`，复核当前规格、库存、配送及总价。结果返回 `products`、`purchase` 和 `excluded`。当链接打开的商品编号与输入一致时，链接本身作为已核实证据，单次调用即可返回可直接下单的 `purchase.choices`。使用 `productRef` 的旧调用仍返回原核价格式。
 
 ## **17. 技术决策记录（ADR）**
 

@@ -78,6 +78,54 @@ def test_verify_price_url_rejects_a_different_native_item(monkeypatch):
     assert result["excluded"][0]["reason"] == "purchase:identity"
 
 
+def test_verify_price_returns_one_shot_verified_offer(monkeypatch):
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+    detail = ProductDetail(
+        platform="taobao",
+        title="A4打印纸 500张",
+        shop_name="示例旗舰店",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={"delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    skus = [
+        SKU(
+            sku_id="a4",
+            attributes={"规格": "A4", "数量": "500张"},
+            selected=True,
+            available=True,
+            price=10,
+            price_verified=True,
+        )
+    ]
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (detail, skus))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {"sku": {"规格": "A4"}, "region": "测试地区", "unit": "张"},
+    })
+
+    assert [product["product_id"] for product in result["products"]] == ["123"]
+    assert not result["purchase"]["pending"]
+    (choice,) = result["purchase"]["choices"]
+    assert choice["shop_name"] == "示例旗舰店"
+    assert choice["sku"] == {"规格": "A4", "数量": "500张"}
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 500, "张")
+    assert (choice["unit_price"], choice["total"]) == (0.02, 10)
+
+
 class PurchaseAdapter(FakeAdapter):
     def get_product_list(self) -> list[Product]:
         return [

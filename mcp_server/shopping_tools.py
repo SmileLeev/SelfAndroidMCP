@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from threading import Lock
+from urllib.parse import urlsplit
 
 from adapters import build_adapter
 from adapters.base import BaseShoppingAdapter
@@ -9,7 +10,7 @@ from adapters.douyin import resolve_douyin_product_url
 from core.config import Config, SearchConfig
 from core.device import DeviceController
 from models.product import Product
-from models.recommendation import PurchaseRequirements
+from models.recommendation import PurchaseEvidence, PurchaseRequirements
 from models.result import SearchParams
 from models.task import TaskContext, TaskStatus
 from perception.ocr import OcrFallback, build_ocr_engine
@@ -264,6 +265,20 @@ def tool_specs(
                 platform=platform, product_id=item_id, product_url=launch_url, title=detail.title,
             )
             collect_purchase_evidence(product, detail, skus, request)
+            product.shop_name = detail.shop_name or product.shop_name
+            url = urlsplit(product.product_url or "")
+            if (
+                product.product_id
+                and detail.product_id == product.product_id
+                and url.scheme == "https"
+                and url.hostname
+            ):
+                product.purchase_evidence["link"] = PurchaseEvidence(
+                    status="confirmed",
+                    source=detail.data_source,
+                    checked_at=detail.collected_at,
+                    reason="从输入的标准商品链接打开，核验到同一商品编号",
+                )
             excluded = []
             verified, report = classify_purchase([product], request, excluded)
             return {
