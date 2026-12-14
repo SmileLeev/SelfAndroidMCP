@@ -790,6 +790,27 @@ def test_purchase_search_separates_unverified_offers_from_legacy_results() -> No
     assert candidate.product.actual_price is None
 
 
+def test_limited_purchase_result_reports_omitted_pending_items() -> None:
+    from models.result import SearchParams
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    result = service.search(SearchParams(
+        platforms=["taobao"],
+        keyword="打印纸",
+        limit=1,
+        verify_sku=False,
+        purchase=PurchaseRequirements(region="测试地区"),
+    ))
+
+    assert result.purchase is not None
+    (candidate,) = result.purchase.pending
+    assert candidate.verification_stage == "verification_disabled"
+    assert result.purchase.pending_omitted == 1
+
+
 def test_verified_offer_and_wrong_product_use_detail_evidence() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
