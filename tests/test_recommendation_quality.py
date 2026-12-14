@@ -3445,6 +3445,20 @@ def test_purchase_tile_panel_becomes_a_one_shot_orderable_offer() -> None:
     assert (choice.packages, choice.quantity, choice.unit) == (2, 8, "片")
     assert (choice.unit_price, choice.total) == (7.5, 60)
 
+    area_request = PurchaseRequirements(quantity=3, unit="平方米", region="测试地区")
+    area_sku = SKU(
+        sku_id="tile-box", attributes={"规格": "4片 1.44㎡/箱"}, selected=True,
+        available=True, price=30, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [area_sku], area_request)
+    area_verified, area_result = classify_purchase([product], area_request, [])
+
+    assert area_verified and not area_result.pending
+    (area_choice,) = area_result.choices
+    # 需要 3㎡ 时买三箱，共 4.32㎡，单箱价 30 元。
+    assert (area_choice.packages, area_choice.quantity, area_choice.unit) == (3, 4.32, "平方米")
+    assert (area_choice.unit_price, area_choice.total) == (20.8333, 90)
+
 
 def test_purchase_length_in_meters_keeps_a_one_shot_orderable_offer() -> None:
     from models.product import ProductDetail
