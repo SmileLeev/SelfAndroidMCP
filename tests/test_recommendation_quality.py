@@ -2935,22 +2935,21 @@ def test_multi_package_purchase_verifies_without_a_read_stock_count() -> None:
     assert (choice.packages, choice.quantity, choice.unit) == (3, 1500, "张")
 
 
-def test_low_stock_label_reports_the_remaining_packages() -> None:
+def test_low_stock_label_asks_to_confirm_the_remaining_packages() -> None:
     from services.recommendation import classify_purchase, collect_purchase_evidence
 
     product, detail, skus, request = _purchase_probe(
         detail_title="晨光 A4 打印纸 500张", stock_label="最后2件",
     )
     collect_purchase_evidence(product, detail, skus, request)
-    excluded = []
-    verified, result = classify_purchase([product], request, excluded)
+    verified, result = classify_purchase([product], request, [])
 
-    assert not verified and not result.pending
-    (item,) = excluded
-    assert item.reason == "purchase:stock"
-    assert item.evidence_reasons == {
-        "stock": "详情页提示「最后2件」，不足以覆盖一次购买所需 3 件",
-    }
+    assert not verified
+    (pending,) = result.pending
+    assert pending.missing == ["stock"]
+    assert pending.checks["stock"] == (
+        "详情页提示「最后2件」，需确认所选规格库存能否覆盖一次购买所需 3 件"
+    )
 
 
 def test_one_search_call_verifies_a_multi_package_offer() -> None:

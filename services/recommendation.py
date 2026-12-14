@@ -539,12 +539,12 @@ def collect_purchase_evidence(
                     )
                 elif low_stock is not None and low_stock[1] < packages:
                     evidence["stock"] = PurchaseEvidence(
-                        status="rejected",
+                        status="unknown",
                         source=detail.data_source,
                         checked_at=detail.collected_at,
                         reason=(
                             f"详情页提示「{low_stock[0]}」，"
-                            f"不足以覆盖一次购买所需 {packages} 件"
+                            f"需确认所选规格库存能否覆盖一次购买所需 {packages} 件"
                         ),
                     )
                 total_price, breakdown = price_purchase_offer(
