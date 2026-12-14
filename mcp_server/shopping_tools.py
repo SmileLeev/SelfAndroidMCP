@@ -11,7 +11,7 @@ from core.config import Config, SearchConfig
 from core.device import DeviceController
 from models.product import Product
 from models.recommendation import PurchaseEvidence, PurchaseRequirements
-from models.result import SearchParams
+from models.result import PurchaseCoverage, SearchParams
 from models.task import TaskContext, TaskStatus
 from perception.ocr import OcrFallback, build_ocr_engine
 from perception.pipeline import PerceptionPipeline
@@ -265,6 +265,7 @@ def tool_specs(
                 platform=platform, product_id=item_id, product_url=launch_url, title=detail.title,
             )
             collect_purchase_evidence(product, detail, skus, request)
+            product.specifications["verification_stage"] = "evidence_collected"
             product.shop_name = detail.shop_name or product.shop_name
             url = urlsplit(product.product_url or "")
             if (
@@ -281,6 +282,11 @@ def tool_specs(
                 )
             excluded = []
             verified, report = classify_purchase([product], request, excluded)
+            report.coverage = {
+                platform: PurchaseCoverage(
+                    scanned=1, verify_attempts=1, stop_reason="completed"
+                )
+            }
             return {
                 "products": [item.model_dump(mode="json") for item in verified],
                 "purchase": report.model_dump(mode="json"),

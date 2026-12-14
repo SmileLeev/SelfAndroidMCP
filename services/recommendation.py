@@ -34,16 +34,22 @@ _STAGE_ACTIONS = {
     "card_not_relocated": "未能重新定位列表卡片，请重试或改用商品链接核价",
     "not_attempted": "本轮未进入核价，可重试或提高核价预算",
     "verification_error": "核价读取失败，可重试该商品或改用商品链接核价",
+    "evidence_collected": "详情已打开但证据不完整，请按 checks 补齐后重试",
 }
 
 
 def _check_text(
-    key: str, stale: list[str], evidence: dict[str, PurchaseEvidence]
+    key: str,
+    stale: list[str],
+    evidence: dict[str, PurchaseEvidence],
+    request: PurchaseRequirements,
 ) -> str:
     if key in stale:
         return "证据已过期，需重新核验"
     if key.startswith("service:"):
         return f"核对售后条款是否提供「{key.removeprefix('service:')}」"
+    if key == "delivery" and request.region is None:
+        return "未提供收货地区，无法核验配送和运费；请在 purchase.region 指定"
     if key in {"total", "identity", "sku"} and key in evidence and evidence[key].reason:
         return evidence[key].reason
     return _CHECKS[key]
@@ -209,6 +215,19 @@ def collect_purchase_evidence(
         evidence["sku"] = PurchaseEvidence(
             source=detail.data_source, checked_at=detail.collected_at,
             reason=f"未核实当前所选项以「{request.sku_option_prefix}」开头",
+        )
+    elif sku is None:
+        if len(explicitly_selected) == 1:
+            reason = (
+                f"当前选中「{explicitly_selected[0].sku_id}」不符合采购条件，"
+                "请核对所选规格后重试"
+            )
+        elif explicitly_selected:
+            reason = "详情页有多个规格同时处于选中状态，无法确认目标规格"
+        else:
+            reason = "详情页未读取到已选规格，请先选择目标规格后重试"
+        evidence["sku"] = PurchaseEvidence(
+            source=detail.data_source, checked_at=detail.collected_at, reason=reason,
         )
     if sku is not None:
         product.specifications["verified_sku_attributes"] = dict(sku.attributes)
@@ -434,7 +453,7 @@ def classify_purchase(
                     product=product,
                     missing=missing,
                     stale=stale,
-                    checks={key: _check_text(key, stale, evidence) for key in missing},
+                    checks={key: _check_text(key, stale, evidence, request) for key in missing},
                     verification_stage=stage,
                     next_action=_STAGE_ACTIONS.get(stage),
                 )

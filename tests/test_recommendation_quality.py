@@ -1164,6 +1164,7 @@ def test_purchase_choice_describes_an_orderable_offer() -> None:
     ("missing_card_reference", "verifyPrice"),
     ("card_not_relocated", "商品链接"),
     ("verification_error", "重试"),
+    ("evidence_collected", "checks"),
 ])
 def test_unverified_candidates_explain_the_blocking_stage(stage: str, needle: str) -> None:
     from services.recommendation import classify_purchase
@@ -1178,6 +1179,70 @@ def test_unverified_candidates_explain_the_blocking_stage(stage: str, needle: st
     (candidate,) = result.pending
     assert candidate.verification_stage == stage
     assert needle in (candidate.next_action or "")
+
+
+def test_missing_region_makes_the_delivery_check_actionable() -> None:
+    from services.recommendation import classify_purchase
+
+    product = Product(platform="taobao", title="测试商品")
+
+    _, without_region = classify_purchase([product], PurchaseRequirements(), [])
+    assert "purchase.region" in without_region.pending[0].checks["delivery"]
+
+    _, with_region = classify_purchase(
+        [product], PurchaseRequirements(region="测试地区"), []
+    )
+    assert (
+        with_region.pending[0].checks["delivery"] == "确认目标收货地区可配送并查看运费"
+    )
+
+
+@pytest.mark.parametrize(("selected", "needle"), [
+    (True, "8GB 显存版"),
+    (False, "未读取到已选规格"),
+])
+def test_unmatched_selection_explains_which_sku_is_observed(
+    selected: bool, needle: str
+) -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product = Product(
+        platform="taobao",
+        title="测试显卡",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    detail = ProductDetail(
+        platform="taobao",
+        title="测试显卡",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    skus = [
+        SKU(
+            sku_id="8GB 显存版",
+            attributes={"型号": "RTX 3060 Ti"},
+            selected=selected,
+            available=True,
+            price=100,
+            price_verified=True,
+        )
+    ]
+    request = PurchaseRequirements(sku={"显存": "12GB"}, region="测试地区")
+
+    collect_purchase_evidence(product, detail, skus, request)
+    _, result = classify_purchase([product], request, [])
+
+    (candidate,) = result.pending
+    assert "sku" in candidate.missing
+    assert needle in candidate.checks["sku"]
 
 
 def test_stale_evidence_check_explains_revalidation() -> None:
