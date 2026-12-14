@@ -1451,6 +1451,31 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 )
             ]
 
+    class SplitTileAdapter(PurchaseAdapter):
+        """按片采购把片数与每箱面积拆成多个字段的瓷砖时回放真实 stdio 结果。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="瓷砖 600×600mm",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="split-tile",
+                    attributes={"尺寸": "600×600mm", "规格": "4片", "包装": "1.44㎡/箱"},
+                    selected=True,
+                    available=True,
+                    price=30,
+                    price_verified=True,
+                )
+            ]
+
     def run(request: dict, adapter_type: type[FakeAdapter] = PurchaseAdapter) -> Run:
         adapter = adapter_type(load_fixture("taobao_list.xml"))
         service, _, _ = _service(adapter)
@@ -1554,6 +1579,15 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
         },
         TrailingModelAdapter,
     )
+    tile_request = {"platforms": ["taobao"], "keyword": "瓷砖"}
+    tile_baseline = run(tile_request, SplitTileAdapter)
+    tile_candidate = run(
+        {
+            **tile_request,
+            "purchase": {"region": "测试地区", "unit": "片", "quantity": 8},
+        },
+        SplitTileAdapter,
+    )
     comparison = Comparison(
         budget=Budget(
             platforms={"taobao"},
@@ -1618,16 +1652,22 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 baseline=trailing_model_baseline,
                 candidate=trailing_model_candidate,
             ),
+            # 片数与每箱面积拆成多个字段的瓷砖按片采购时，首条建议就是两箱的成交价。
+            "拆分字段的瓷砖按片采购": Sample(
+                offers={"verified": OfferLabel(status="purchasable", total=Decimal("62"))},
+                baseline=tile_baseline,
+                candidate=tile_candidate,
+            ),
         },
     )
     old, new = score(comparison, "baseline"), score(comparison, "candidate")
     assert old["unverified_recommendations"]["numerator"] == 1
     assert new["unverified_recommendations"]["numerator"] == 0
     assert old["top3_purchasable_hits"] == new["top3_purchasable_hits"]
-    # 首条建议在九条任务上都是可购买报价。
-    assert new["top1_purchasable_hits"] == {"numerator": 9, "denominator": 9, "rate": 1.0}
+    # 首条建议在十条任务上都是可购买报价。
+    assert new["top1_purchasable_hits"] == {"numerator": 10, "denominator": 10, "rate": 1.0}
     # 各面板换算后的成交总价与人工标注一致，简化检索的原价不算命中最低价。
-    assert new["confirmed_price_accuracy"]["numerator"] == 9
+    assert new["confirmed_price_accuracy"]["numerator"] == 10
     assert old["confirmed_price_accuracy"]["numerator"] == 1
-    assert new["lowest_verified_price_hits"]["numerator"] == 9
+    assert new["lowest_verified_price_hits"]["numerator"] == 10
     assert old["lowest_verified_price_hits"]["numerator"] == 1
