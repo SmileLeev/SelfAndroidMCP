@@ -175,6 +175,11 @@ _COMBO_WRITTEN_TOTAL = re.compile(
 _PLUS_AMOUNTS = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[+＋]\s*({_NUMBER})\s*({_UNIT})\s*"
 )
+# 「50ml正装+15ml×2」把一份正装容量与按件数计的加购写在同一格相加。
+_PLUS_TIMES = re.compile(
+    rf"^(?P<first>.+?)\s*[+＋]\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})\s*"
+    rf"[×xX*＊]\s*(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})?\s*$"
+)
 _GIFT_TAIL = re.compile(
     r"\s*(?:[+＋]\s*)?(?:送赠品?|赠送|赠品?|附赠|加赠|送)\s*$"
 )
@@ -228,6 +233,13 @@ _INLINE_CONTAINER_COUNT = re.compile(
 _DOUBLE_CONTAINER = re.compile(
     rf"(?<![一两二三四五六七八九十百千0-9])双(?=(?:{_CONTAINER_SUFFIX_UNITS})装)"
 )
+# 「50ml正装」「30ml简装」里紧跟计量单位的形态说明不改变容量；
+# 「小样」「试用装」仍按赠品说明处理。
+_AMOUNT_DESCRIPTOR = re.compile(
+    rf"({_NUMBER}\s*(?:{_UNIT})?)\s*(?:正装|简装|裸装|补充装|替换装)"
+)
+# 「白色【2件装】」括号前只是款式说明，规格仍按括号里读取。
+_PREFIXED_BRACKET = re.compile(r"[^【\[][^【\[]*?[【\[](?P<inner>[^】\]]*)[】\]]")
 # 「12片装×4盒」里紧跟乘号的「装」只是包装说明，件数在前、盒数在后。
 _PACKAGING_SUFFIX_BEFORE_TIMES = re.compile(
     rf"({_NUMBER}\s*(?:{_CONTAINER_SUFFIX_UNITS}|片|抽|只|张|块|颗|粒|枚|件|个|双|对|副))"
@@ -1246,6 +1258,14 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     )
     # 「500g 双袋装」「双瓶装 500ml」是两件装，按「2袋装」读取。
     normalized = _DOUBLE_CONTAINER.sub("2", normalized)
+    # 「50ml正装」「30ml简装」紧跟计量单位的形态说明不改变容量。
+    normalized = _AMOUNT_DESCRIPTOR.sub(r"\1", normalized)
+    # 「白色【2件装】」「升级款【500ml×2】」括号前只是款式说明，按括号里的规格读取。
+    if (
+        (bracket := _PREFIXED_BRACKET.fullmatch(normalized)) is not None
+        and re.search(r"\d", bracket["inner"])
+    ):
+        normalized = bracket["inner"].strip()
     # 「12片装×4盒」「80抽装×3包」里的「装」只是包装说明，去掉后按件数乘包装读取。
     normalized = _PACKAGING_SUFFIX_BEFORE_TIMES.sub(r"\1", normalized)
     if (paren_times := _PAREN_AMOUNT_TIMES.fullmatch(normalized)) is not None:
@@ -1633,6 +1653,28 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             # 「500g+500g」写的是两份同量商品，一份规格含两件。
             return _ParsedLabel(text, Fraction(left_number), left_unit, 2)
         return _ParsedLabel(text, (left_amount + right_amount) / scale, left_unit)
+    if (plus_times := _PLUS_TIMES.fullmatch(normalized)) is not None:
+        first_label = _parse_label(plus_times["first"])
+        part_kind, part_scale = _unit(plus_times["unit"])
+        if (
+            first_label is not None
+            and first_label.pack_unit is None
+            and first_label.outer_unit is None
+            and first_label.count == 1
+            and part_kind == _unit(first_label.unit)[0]
+            and part_kind in {"mass", "volume", "length"}
+            and (
+                plus_times["cunit"] is None
+                or _unit(plus_times["cunit"])[0] == part_kind
+            )
+        ):
+            first_scale = _unit(first_label.unit)[1]
+            subtotal = Fraction(plus_times["amount"]) * Fraction(plus_times["count"])
+            total = (
+                first_label.total * first_scale + subtotal * part_scale
+            ) / first_scale
+            # 「50ml正装+15ml×2」一份规格含正装与按件数计的加购，成交容量是两者之和。
+            return _ParsedLabel(text, total, first_label.unit)
     if (repeat := _LAYERED_REPEAT.fullmatch(normalized)) is not None:
         # 「6瓶/箱 500ml×6」箱内件数与容量乘数一致时按整箱读取。
         if Fraction(repeat["count"]) == Fraction(repeat["again"]):
@@ -3079,6 +3121,10 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             # 「整箱数量：24瓶」「装箱数：24瓶」同时说明箱内件数与整箱出售。
             parsed.append(label)
             whole_box = True
+        elif _COUNT_STRUCTURE.search(unicodedata.normalize("NFKC", text)):
+            # 「尺码：XL 2件装」「颜色分类：白色3双装」在变体字段里写明了包装件数，
+            # 一份规格就是该件数，不能按一份一件猜测。件套仍按套装说明处理。
+            parsed.append(label)
     parsed = parsed or gross
     if len(parsed) == 1 and parsed[0].count == 1 and not _pack_count(parsed[0]):
         parsed = _combined_with_pack_count(sku, parsed[0])

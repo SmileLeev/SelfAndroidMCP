@@ -6993,6 +6993,31 @@ def test_purchase_total_conflicting_with_the_combo_stays_pending(label: str) -> 
     assert reason is not None
 
 
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        # 变体字段（尺码、颜色分类）里写明包装件数时，一份规格就是该件数。
+        ({"尺码": "XL 2件装"}, "件", "2"),
+        ({"尺码": "5双装 男袜"}, "只", "10"),
+        ({"颜色分类": "白色【2件装】"}, "件", "2"),
+        # 「50ml正装+15ml×2」把正装容量与按件数计的小样写在同一格相加。
+        ({"规格": "50ml正装+15ml×2"}, "毫升", "80"),
+        ({"规格": "1kg+500g×2"}, "g", "2000"),
+    ],
+)
+def test_purchase_variant_pack_and_added_combo_are_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="variant-pack", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
 @pytest.mark.parametrize("label", ["500g×2袋(含赠品200g)", "500g×2袋+赠品200g"])
 def test_purchase_quantity_with_a_gift_amount_is_not_guessed(label: str) -> None:
     from models.sku import SKU
