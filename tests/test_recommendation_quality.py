@@ -2527,11 +2527,49 @@ def test_purchase_size_converts_only_compatible_units(
         ({"净重": "500g"}, "g", "500"),
         ({"容量": "1.5L"}, "毫升", "1500"),
         ({"包装": "3包"}, "张", None),
-        ({"数量": "500张", "包装": "3包", "装箱": "20箱"}, "张", None),
+        ({"包装": "3包", "装箱": "20箱"}, "张", None),
         ({"规格": "12GB"}, "张", "1"),
     ],
 )
 def test_purchase_size_combines_pack_multiplier_attributes(
+    attributes: dict[str, str], target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="pack", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (Fraction(expected) if expected is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"净含量": "500ml", "包装": "12瓶", "装箱": "1箱"}, "毫升", "6000"),
+        ({"净含量": "500ml", "包装": "12瓶", "装箱": "1箱"}, "瓶", "12"),
+        ({"净含量": "500ml", "包装": "12瓶", "装箱": "1箱"}, "箱", "1"),
+        ({"数量": "500张", "包装": "3包", "装箱": "20箱"}, "张", "30000"),
+        ({"数量": "500张", "包装": "3包", "装箱": "20箱"}, "包", "60"),
+        ({"数量": "500张", "包装": "3包", "装箱": "20箱"}, "箱", "20"),
+        ({"装箱": "20箱", "数量": "500张", "包装": "3包"}, "张", "30000"),
+        ({"包装": "12瓶", "净含量": "500ml", "装箱": "2箱"}, "瓶", "24"),
+        ({"包装": "12瓶/箱", "净含量": "500ml", "装箱": "2箱"}, "瓶", "24"),
+        ({"包装": "12瓶/箱", "净含量": "500ml", "装箱": "2箱"}, "毫升", "12000"),
+        # 两个件数字段是同一类量词时读不出内外层关系，保持待确认。
+        ({"数量": "500张", "包装": "3包", "装箱": "20包"}, "张", None),
+        # 两个字段都写外层整箱时读不出上下层关系，保持待确认。
+        ({"数量": "500张", "包装": "2件", "装箱": "20箱"}, "张", None),
+        # 只有件数字段、没有单件容量时无法换算。
+        ({"包装": "3包", "装箱": "20箱"}, "张", None),
+        # 两个基准包装量本身冲突时不能借件数合并。
+        ({"净含量": "500ml", "数量": "600ml", "装箱": "2箱"}, "毫升", None),
+        # 三层件数读不出外层关系，保持待确认。
+        ({"数量": "500张", "包装": "3包", "装箱": "20箱", "规格": "5包"}, "张", None),
+    ],
+)
+def test_purchase_size_merges_separate_pack_and_box_fields(
     attributes: dict[str, str], target_unit: str, expected: str | None
 ) -> None:
     from fractions import Fraction
@@ -2736,6 +2774,39 @@ def test_purchase_three_level_package_becomes_a_one_shot_orderable_offer() -> No
     assert choice.total == 200
 
 
+def test_purchase_separate_pack_and_box_fields_become_a_one_shot_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=30000, unit="张", region="测试地区")
+    product = Product(
+        platform="taobao", title="晨光 A4 打印纸 500张", product_id="665",
+        product_url="https://item.taobao.com/item.htm?id=665",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="晨光 A4 打印纸 500张复印纸", product_id="665",
+        product_url="https://item.taobao.com/item.htm?id=665", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="three-fields",
+        attributes={"数量": "500张", "包装": "3包", "装箱": "20箱"}, selected=True,
+        available=True, price=100, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 30000, "张")
+    assert choice.total == 100
+
+
 def test_purchase_three_level_package_matches_detail_box_quantity() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
@@ -2877,7 +2948,7 @@ def test_purchase_combo_package_matches_a_detail_quantity_counted_in_packs() -> 
     "attributes",
     [
         {"数量": "500张", "包装量": "400张"},
-        {"数量": "500张", "包装": "3包", "装箱": "20箱"},
+        {"包装": "3包", "装箱": "20箱"},
     ],
 )
 def test_purchase_conflicting_package_labels_offer_whole_spec_purchase(
