@@ -3933,3 +3933,34 @@ def test_zero_limit_reports_verified_offers_that_were_not_shown() -> None:
     assert result.purchase.choices_omitted == 1
     assert "已核实 1 个可下单报价" in result.purchase.next_action
     assert "limit" in result.purchase.next_action
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {"规格": "约500张"},
+        {"商品规格": "500-600张"},
+        {"包装": "每包500张"},
+        {"规格": "500张左右"},
+    ],
+)
+def test_purchase_approximate_extra_amount_is_not_guessed(
+    attributes: dict[str, str],
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="approx", attributes=attributes)
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="张"), None)
+    assert reason is not None
+    assert "读不出单件数量" in reason
+
+
+def test_purchase_graphics_spec_is_not_treated_as_an_approximate_amount() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="gpu", attributes={"规格": "RTX 3060 12G"})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="g"), None)
+    assert reason is not None
+    assert "未标注单件容量" in reason

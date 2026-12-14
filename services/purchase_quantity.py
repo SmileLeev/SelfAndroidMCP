@@ -171,6 +171,35 @@ def _physical_unit(value: str) -> bool:
     return unit in _UNITS or unit in _COUNT_UNITS
 
 
+_APPROX_WORDS = (
+    "一件装", "大约", "大概", "每件", "每个", "每包", "每盒", "每箱", "每桶",
+    "每袋", "每瓶", "单个", "单件", "左右", "上下", "以内", "以上", "约", "起", "每",
+)
+_QUANTITY_LIKE = re.compile(
+    rf"{_NUMBER}(?:\s*[-–—~～至到]\s*{_NUMBER})?\s*({_UNIT})"
+)
+
+
+def _quantity_like(label: str) -> bool:
+    """额外规格字段整段就是在描述数量时，读不出包装量不能按一份一件猜测。"""
+    text = unicodedata.normalize("NFKC", label).strip()
+    changed = True
+    while changed:
+        changed = False
+        for word in _APPROX_WORDS:
+            if text.startswith(word):
+                text = text[len(word):].strip()
+                changed = True
+                break
+        for word in _APPROX_WORDS:
+            if text.endswith(word):
+                text = text[: -len(word)].strip()
+                changed = True
+                break
+    match = _QUANTITY_LIKE.fullmatch(text)
+    return match is not None and _physical_unit(match[1])
+
+
 def _pack_count(label: _ParsedLabel) -> bool:
     """整数量词才是包装件数，例如「3包」「20瓶/箱」；「1件」也按一件处理。"""
     return (
@@ -255,13 +284,19 @@ def _combined_with_pack_count(sku: SKU, base: _ParsedLabel) -> list[_ParsedLabel
 
 def _unreadable_labels(sku: SKU) -> list[str]:
     """有包装量字段但读不出单件数量时不能按一份一件猜测。"""
-    return sorted(
-        label.strip()
-        for key in _LABEL_KEYS
-        if (label := sku.attributes.get(key))
-        and label.strip()
-        and not _parse_label(label)
-    )
+    labels: list[str] = []
+    for key, raw in sku.attributes.items():
+        if not isinstance(raw, str) or not (label := raw.strip()):
+            continue
+        parsed = _parse_label(label)
+        if key in _LABEL_KEYS:
+            if parsed is None:
+                labels.append(label)
+        elif key in _EXTRA_AMOUNT_KEYS and _quantity_like(label):
+            # 「约500张」「500张左右」会被解析成带修饰语的非计量单位，同样不可换算。
+            if parsed is None or not _physical_unit(parsed.unit):
+                labels.append(label)
+    return sorted(labels)
 
 
 def _package_amount(
