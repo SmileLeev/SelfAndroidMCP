@@ -225,11 +225,12 @@ def orderable_title(title: str) -> str:
 
 
 _LOW_STOCK_MODIFIERS = ("库存", "仅剩", "只剩", "还剩", "剩余", "最后")
+_LOW_STOCK_SUFFIXES = ("左右", "上下", "以内", "以上", "起")
 _LOW_STOCK_TAIL = re.compile(r"(\d{1,6})\s*[件个套台份包箱盒瓶条张枚]")
 
 
 def _low_stock_label(prices: object) -> tuple[str, int] | None:
-    """识别“最后 3 件”“仅剩最后2件”这类低库存提示，用于核对一次购买的数量。"""
+    """识别“最后 3 件”“仅剩最后2件”“最后1件左右”这类低库存提示。"""
     if not isinstance(prices, dict):
         return None
     label = prices.get("stock_label")
@@ -245,7 +246,14 @@ def _low_stock_label(prices: object) -> tuple[str, int] | None:
                 break
         else:
             break
-    match = _LOW_STOCK_TAIL.fullmatch(text.rstrip("!！。.，,~～ ")) if stripped else None
+    if not stripped:
+        return None
+    text = text.rstrip("!！。.，,~～ ")
+    for suffix in _LOW_STOCK_SUFFIXES:
+        if text.endswith(suffix):
+            text = text[: -len(suffix)].rstrip()
+            break
+    match = _LOW_STOCK_TAIL.fullmatch(text)
     return (label.strip(), int(match[1])) if match else None
 
 
@@ -260,7 +268,10 @@ def _region_covers(requested: str, observed: object) -> bool:
     )
 
 
-_STOCK_WARNINGS = ("即将售罄", "仅剩少量", "库存紧张", "库存告急", "即将售完")
+_STOCK_WARNINGS = (
+    "即将售罄", "仅剩少量", "库存紧张", "库存告急", "即将售完",
+    "库存不足", "仅剩几件", "库存不多", "数量有限", "所剩不多",
+)
 
 
 def _stock_hint(prices: object) -> str | None:

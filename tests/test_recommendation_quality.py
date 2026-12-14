@@ -3987,3 +3987,40 @@ def test_purchase_count_and_amount_without_a_separator(
     sku = SKU(sku_id="flat", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize("label", ["最后1件左右", "仅剩2件上下", "最后2件起"])
+def test_low_stock_label_with_an_approximate_suffix_keeps_the_count(label: str) -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="晨光 A4 打印纸 500张", stock_label=label,
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (pending,) = result.pending
+    assert pending.missing == ["stock"]
+    assert pending.checks["stock"] == (
+        f"详情页提示「{label}」，需确认所选规格库存能否覆盖一次购买所需 3 件"
+    )
+
+
+@pytest.mark.parametrize("label", ["库存不足", "仅剩几件", "库存不多，数量有限"])
+def test_stock_shortage_warning_is_quoted_when_the_stock_is_unread(label: str) -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="晨光 A4 打印纸 500张", stock_label=label,
+    )
+    skus[0].available = None
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (pending,) = result.pending
+    assert pending.missing == ["stock"]
+    assert pending.checks["stock"] == (
+        f"详情页提示「{label}」，需在规格面板确认所选规格的实际库存"
+    )
