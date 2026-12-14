@@ -5563,7 +5563,9 @@ def test_purchase_bundle_promotion_is_not_taken_as_the_pack_count(
     amount = package_in_request_units(sku, req, None)
     assert amount == (Fraction(expected) if expected is not None else None)
     if expected is None:
-        assert quantity_gap_reason(sku, req, None) is not None
+        reason = quantity_gap_reason(sku, req, None)
+        assert reason is not None
+        assert "件数与赠品" in reason and "按整份规格购买" in reason
 
 
 def test_purchase_graphics_spec_is_not_treated_as_an_approximate_amount() -> None:

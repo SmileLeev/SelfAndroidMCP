@@ -2017,11 +2017,6 @@ def _unreadable_labels(sku: SKU) -> list[str]:
         ):
             # 页面写了件数却读不出上下层时不能按一份一件猜测，否则会少算整箱件数。
             labels.append(text)
-        elif parsed is None and _BUNDLE_PROMOTION.search(
-            unicodedata.normalize("NFKC", text)
-        ):
-            # 「500ml 买2送1」把件数与赠品混写，读不出一份规格的实发件数。
-            labels.append(text)
     return sorted(labels)
 
 
@@ -2040,6 +2035,20 @@ def _conflicting_carton_note(sku: SKU) -> str | None:
             f"无法判断一份规格是 {match['inner']}{match['unit']} 还是整箱"
             f"{match['carton']}{match['unit']}；需在规格面板确认所选规格的件数"
         )
+    return None
+
+
+def _bundle_promotion_note(sku: SKU) -> str | None:
+    """件数与赠品写在一起时，说明读不出一份规格的实发件数。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw)
+        if _BUNDLE_PROMOTION.search(text):
+            return (
+                f"规格面板把件数与赠品写在一起「{text.strip()}」，读不出一份规格的实发件数，"
+                "需在规格面板确认；也可改用按件计数的单位或省略 purchase.unit 按整份规格购买"
+            )
     return None
 
 
@@ -2216,6 +2225,8 @@ def _package_amount(
         amount, unit = label.total, label.unit
     elif (conflict := _conflicting_carton_note(sku)):
         return None, conflict
+    elif (bundle := _bundle_promotion_note(sku)):
+        return None, bundle
     elif unreadable := _unreadable_labels(sku):
         return None, (
             f"规格面板包装量「{unreadable[0]}」读不出单件数量，需在规格面板确认"
