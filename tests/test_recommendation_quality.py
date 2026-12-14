@@ -6961,6 +6961,43 @@ def test_purchase_quantity_with_a_gift_amount_is_not_guessed(label: str) -> None
     assert "读不出单件数量" in reason
 
 
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        # 赠品说明写在「赠」与数量之间（小样、旅行装、另一件商品）时，
+        # 成交的仍是前面写的主商品量，不能把赠品量当成本份规格。
+        ({"规格": "50ml 送小样10ml"}, "毫升", "50"),
+        ({"规格": "正装50ml 赠小样10ml"}, "毫升", "50"),
+        ({"规格": "洗发水500ml 赠护发素100ml"}, "毫升", "500"),
+        ({"规格": "500ml 赠旅行装100ml"}, "毫升", "500"),
+        # 赠品自身再写件数时同样只是赠品。
+        ({"规格": "50ml 赠10ml×3"}, "毫升", "50"),
+        ({"规格": "正装50ml 赠小样10ml×3"}, "毫升", "50"),
+        ({"规格": "500ml 赠100ml×2"}, "毫升", "500"),
+        ({"规格": "500g 赠100g×2"}, "g", "500"),
+        ({"规格": "50ml×2 赠小样10ml"}, "毫升", "100"),
+        # 主商品按组合件数成交，赠品不改变成交件数。
+        ({"规格": "500g×2袋 赠1瓶"}, "袋", "2"),
+        ({"规格": "500g×2袋 赠1瓶"}, "g", "1000"),
+        # 相加写法里只有最后一份是赠品时，成交件仍按前面的量读取。
+        ({"规格": "50ml+10ml赠品"}, "毫升", "50"),
+        ({"规格": "50ml+10ml小样"}, "毫升", "50"),
+        ({"规格": "100抽×3包+1包赠品"}, "包", "3"),
+    ],
+)
+def test_purchase_gift_clause_never_counts_as_the_paid_amount(
+    label: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="gift-clause", attributes=label)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
 def test_purchase_packaging_word_in_parentheses_keeps_the_item_fallback() -> None:
     from fractions import Fraction
 

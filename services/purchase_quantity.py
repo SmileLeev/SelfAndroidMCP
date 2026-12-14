@@ -164,11 +164,19 @@ _PLUS_AMOUNTS = re.compile(
 _GIFT_TAIL = re.compile(
     r"\s*(?:[+＋]\s*)?(?:送赠品?|赠送|赠品?|附赠|加赠|送)\s*$"
 )
-# 「500g×2袋 送1袋」「500ml×6瓶 赠同款1瓶」里的赠品件数不计入成交件数；
-# 赠品换成别的计量单位时仍按待确认处理，避免把赠品含量算进商品量。
+# 「正装50ml 赠小样10ml×3」「洗发水500ml 赠护发素100ml」「500ml 赠100ml×2」
+# 赠品说明（小样、旅行装、另一件商品）与赠品自身件数写在成交件后面时，
+# 赠品一律不计入一份规格的成交件数。
 _GIFT_AMOUNT_TAIL = re.compile(
-    rf"\s*(?:[+＋]\s*)?(?:送赠品?|赠送|赠品?|附赠|加赠|送)\s*"
-    rf"(?:同款\s*)?{_NUMBER}\s*(?P<unit>{_UNIT})\s*$"
+    rf"\s*(?:[+＋]\s*)?(?:送赠品?|赠送|赠品?|附赠|加赠|送)\s*(?:同款\s*)?"
+    rf"(?:[^\d\s+＋]{{1,6}}\s*)?{_NUMBER}\s*(?P<unit>{_UNIT})"
+    rf"(?:\s*[×xX*＊]\s*{_NUMBER}\s*(?:{_UNIT})?)?\s*$"
+)
+# 「50ml+10ml赠品」「500g+100g小样」把赠品量写在成交件后面相加，
+# 赠品那一份不计入成交件数。
+_GIFT_ADDEND = re.compile(
+    rf"^(?P<base>.+?)\s*[+＋]\s*{_NUMBER}\s*{_UNIT}\s*"
+    rf"(?:赠品?|赠送|附赠|加赠|小样|试用装|旅行装)\s*$"
 )
 _DESCRIPTIVE_TAIL = re.compile(r"\s*[(（]([^()（）]*)[)）]\s*$")
 # 「500ml×6瓶（赠1瓶）」「500ml×6瓶（赠品随机）」整段括号只写赠品，不计入成交件数。
@@ -1311,6 +1319,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             "；",
             normalized,
         ).lstrip("；").strip()
+    # 「50ml+10ml赠品」最后一份相加的是赠品，成交件仍按前面的量读取。
+    if (addend := _GIFT_ADDEND.match(normalized)) is not None:
+        if _parse_label(addend["base"]) is not None:
+            normalized = addend["base"].strip()
     normalized = _GIFT_TAIL.sub("", normalized)
     if (gift := _GIFT_AMOUNT_TAIL.search(normalized)) is not None:
         base = normalized[: gift.start()].strip()
@@ -1322,13 +1334,15 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         gift_unit = gift["unit"].removesuffix("同款")
         if base_label is not None and (
             (base_unit is not None and _same_pack_unit(base_unit, gift_unit))
-            or (
-                _bare_unit(gift_unit) in _COUNT_UNITS
-                and _same_pack_unit(base_label.unit, gift_unit)
-            )
+            or _bare_unit(gift_unit) in _COUNT_UNITS
         ):
-            # 赠品与成交件（含每包内层件）用同一量词时只是额外赠送，不改变一份规格的件数。
+            # 赠品与成交件（含每包内层件）用同一量词，或赠品只写赠送的容器件数时，
+            # 只是额外赠送，不改变一份规格的件数。
             normalized = base
+        elif base_label is not None:
+            # 赠品换成另一套计量单位（「500g×2袋+赠品200g」）时，读不出赠品量
+            # 是不是成交内容的一部分，不能把赠品量当成一份规格。
+            return None
     # 「500ml×6瓶（赠1瓶）」「500ml×6瓶（赠品随机）」括号里只写赠品时不计入成交件数；
     # 括号里写了「买」「拍」「满」「第」这类促销规则时仍按待确认处理。
     normalized = _GIFT_PAREN.sub(
