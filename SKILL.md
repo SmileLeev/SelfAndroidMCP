@@ -29,7 +29,7 @@ description: 通过 ADB 操作 Android 电商 App，按结构化控件树检索�
 
 - `products` 为已核实推荐。`purchase.choices` 的 `rank` 对应商品顺序，第一项是扫描范围内最低已核实价。可展示备选的价格明细、所选规格与链接，并说明已确认的售后偏好；`packages`、`quantity` 与 `unit` 说明实际下单包数和折算数量，多包采购按包数展示并给出单位价；`applied_promotion` 与 `applied_discount` 说明总价用到的优惠和优惠金额，`base_total` 为优惠前金额，`conditional_totals` 给出需满足条件才可使用的更低总额及其条件说明，`condition` 为已核实的新旧状态，`delivery_region` 为该运费对应的已核实配送地区。
 - `purchase.pending` 为待确认项，根据 `checks` 指出要复核的内容，并按 `verification_stage` 与 `next_action` 说明阻塞原因和下一步操作。`checks.stock` 给出实际可购数量、差额或需确认的库存提示，不要自行假设库存充足；`checks.sku` 指出详情页标题不能用于核对时，应按规格面板确认所选规格。证据过期时阶段为 `evidence_stale`，应重新检索或用 `verifyPrice` 复核链接后再给建议。展示价和 `conditional_totals` 应标明适用条件。待确认项不要混入已核实推荐或最低价排名。若某项 `checks` 指向 `verifyPrice` 且商品带有 `product_url`，用同一 `purchase` 调用 `verifyPrice` 复核该链接后再给出建议。
-- 结果为空或只有待确认项时，说明当前缺少的证据，并可直接转述 `purchase.next_action` 给出的下一步（调整哪项采购条件、是否改用 `verifyPrice` 或重新检索）。通过 `purchase.coverage` 和 `stats` 交代已覆盖的平台、时间或扫描预算、平台失败及待续采状态；`verify_budget_exhausted` 为 `true` 时说明有候选因核价额度不足而未核价，`pending_omitted` 大于 0 时说明还有待确认项因 `limit` 未展示。
+- 结果为空或只有待确认项时，说明当前缺少的证据，并可直接转述 `purchase.next_action` 给出的下一步（调整哪项采购条件、是否改用 `verifyPrice` 或重新检索）。通过 `purchase.coverage` 和 `stats` 交代已覆盖的平台、时间或扫描预算、平台失败及待续采状态；`verify_budget_exhausted` 为 `true` 时说明有候选因核价额度不足而未核价，`pending_omitted` 大于 0 时说明还有待确认项因 `limit` 未展示，`choices_omitted` 大于 0 时说明已核实报价被 `limit` 截断，应提高 `limit` 后再给建议。
 
 ## 安全约束
 
