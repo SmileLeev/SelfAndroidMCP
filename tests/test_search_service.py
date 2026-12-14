@@ -490,6 +490,70 @@ def test_purchase_price_filter_uses_the_verified_offer_total() -> None:
     assert [item.reason for item in result.excluded] == ["price_above_max"]
 
 
+def test_verified_result_reports_pending_items_hidden_by_limit() -> None:
+    from models.recommendation import PurchaseEvidence, PurchaseRequirements
+
+    class MixedAdapter(FakeAdapter):
+        current_ref: str | None = None
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao", title=title, product_id=product_id,
+                    source_ref=product_id,
+                )
+                for product_id, title in (
+                    ("9101", "A4打印纸 80g 可下单"),
+                    ("9102", "A4打印纸 80g 缺库存"),
+                )
+            ]
+
+        def open_product(self, product_ref: str | None) -> bool:
+            self.current_ref = product_ref
+            return super().open_product(product_ref)
+
+        def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+            when = now_cn()
+            detail = ProductDetail(
+                platform="taobao",
+                title="A4打印纸 80g 整箱",
+                product_id=self.current_ref,
+                product_url=f"https://item.taobao.com/item.htm?id={self.current_ref}",
+                shipping=0,
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    "delivery": PurchaseEvidence(status="confirmed", checked_at=when),
+                    "link": PurchaseEvidence(status="confirmed", checked_at=when),
+                },
+            )
+            sku = SKU(
+                sku_id=f"sku-{self.current_ref}",
+                attributes={"规格": "A4"},
+                price=10,
+                available=None if self.current_ref == "9102" else True,
+                selected=True,
+                price_verified=True,
+            )
+            return detail, [sku]
+
+    service, _, _ = _service(MixedAdapter("<hierarchy />"))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            limit=1,
+            verify_limit=10,
+            purchase=PurchaseRequirements(sku={"规格": "A4"}, region="测试地区"),
+        )
+    )
+
+    assert result.purchase is not None
+    assert [product.product_id for product in result.products] == ["9101"]
+    assert result.purchase.status == "verified"
+    assert result.purchase.pending_omitted == 1
+    assert "另有 1 个待确认项因 limit 未展示" in result.purchase.next_action
+
+
 def test_purchase_brand_filter_uses_the_verified_sku_attributes() -> None:
     from models.recommendation import PurchaseRequirements
 
