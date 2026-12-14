@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from fractions import Fraction
 from typing import NamedTuple
 
@@ -63,7 +64,7 @@ class _ParsedLabel(NamedTuple):
 
 
 def _unit(value: str) -> tuple[str, int]:
-    normalized = value.strip().casefold()
+    normalized = unicodedata.normalize("NFKC", value).strip().casefold()
     return _UNITS.get(normalized, (normalized, 1))
 
 
@@ -81,9 +82,10 @@ def _positive_integer(value: str) -> int | None:
 def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
-    if match := _QUANTITY_LABEL.fullmatch(text):
+    normalized = unicodedata.normalize("NFKC", text)
+    if match := _QUANTITY_LABEL.fullmatch(normalized):
         return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
-    if match := _COMBO_LABEL.fullmatch(text):
+    if match := _COMBO_LABEL.fullmatch(normalized):
         first = (Fraction(match[1]), match[2])
         second = (Fraction(match[3]), match[4])
         if _is_multiplier(first[1]) and not _is_multiplier(second[1]):
@@ -96,12 +98,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if count is None:
             return None
         return _ParsedLabel(text, amount[0], amount[1], count, factor[1])
-    if match := _COUNT_FIRST_LABEL.fullmatch(text):
+    if match := _COUNT_FIRST_LABEL.fullmatch(normalized):
         count = _positive_integer(match[1])
         if count is None:
             return None
         return _ParsedLabel(text, Fraction(match[2]), match[3], count)
-    if match := _COUNT_LAST_LABEL.fullmatch(text):
+    if match := _COUNT_LAST_LABEL.fullmatch(normalized):
         count = _positive_integer(match[3])
         if count is None:
             return None

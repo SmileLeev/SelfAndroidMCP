@@ -1809,6 +1809,7 @@ def test_budget_stage_actions_do_not_assume_a_resumable_task(stage: str) -> None
 
     action = result.pending[0].next_action or ""
     assert "重新检索" in action
+    assert "verifyPrice" in action
     assert "任务已暂停时可续采" in action
 
 
@@ -2460,10 +2461,13 @@ def test_purchase_parser_reads_the_selected_sku_stock_count() -> None:
         ("3包×500张", "张", "1500"),
         ("2×500g", "kg", "1"),
         ("500g×3", "g", "1500"),
+        ("５００ｇ×３包", "g", "1500"),
+        ("５００ｍｌ", "毫升", "500"),
         ("500张×0包", "张", None),
         ("500ml", "kg", None),
         ("2斤", "kg", "1"),
         ("500g", "斤", "1"),
+        ("500g", "ＫＧ", "1/2"),
         ("1两", "g", "50"),
         ("500g/袋", "kg", "1/2"),
         ("500张/包", "张", "500"),
