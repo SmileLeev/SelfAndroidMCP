@@ -554,6 +554,10 @@ class SearchService:
             if coverage is not None:
                 coverage.stop_reason = stat.status
                 available = prior_purchase_products + purchase_products
+                if kind is ErrorKind.MANUAL_REQUIRED:
+                    for product in available:
+                        if product.specifications.get("verification_stage") == "not_attempted":
+                            product.specifications["verification_stage"] = "manual_required"
                 note_verify_budget(available)
                 stat.collected = len(available)
                 return available, excluded, stat

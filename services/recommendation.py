@@ -48,6 +48,10 @@ _STAGE_ACTIONS = {
     "missing_card_reference": "列表卡片缺少可定位引用，可用 verifyPrice 打开商品链接核价",
     "card_not_relocated": "未能重新定位列表卡片，请重试或改用商品链接核价",
     "not_attempted": "本轮未进入核价，可重试或提高核价预算",
+    "manual_required": (
+        "平台要求人工完成验证；完成验证后调用 resumeSearch 继续采集其余商品，"
+        "该候选需重新检索或用 verifyPrice 复核"
+    ),
     "interrupted": (
         "任务在核价过程中被暂停；可调用 resumeSearch 继续采集其余商品，"
         "该候选需重新检索或用 verifyPrice 复核"
@@ -775,6 +779,7 @@ def result_next_action(
         if choices_omitted
         else None
     )
+    blocked = _coverage_action(coverage)
     if status == "verified":
         return "；".join(
             note
@@ -804,6 +809,8 @@ def result_next_action(
             summary += f"；另有 {omitted} 个待确认项因 limit 未展示"
         if hidden_choices:
             summary += f"；{hidden_choices}"
+        if blocked:
+            summary += f"；{blocked}"
         return summary
     if hidden_choices or omitted:
         notes = []
@@ -821,7 +828,6 @@ def result_next_action(
             continue
         for key in item.reason.removeprefix("purchase:").split(","):
             counts[key] += 1
-    blocked = _coverage_action(coverage)
     for key, _ in counts.most_common():
         if key.startswith("service:"):
             hint = "候选均不满足售后条件，可放宽 purchase.services 后重试"
