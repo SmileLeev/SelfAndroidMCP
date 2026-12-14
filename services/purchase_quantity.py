@@ -172,11 +172,11 @@ def _physical_unit(value: str) -> bool:
 
 
 def _pack_count(label: _ParsedLabel) -> bool:
-    """整数字量词才是包装件数，例如「3包」「20瓶/箱」。"""
+    """整数量词才是包装件数，例如「3包」「20瓶/箱」；「1件」也按一件处理。"""
     return (
         label.count == 1
         and label.amount.denominator == 1
-        and label.amount >= 2
+        and label.amount >= 1
         and _is_multiplier(label.unit)
     )
 
