@@ -7526,6 +7526,28 @@ def test_purchase_trailing_carton_count_keeps_the_middle_layers(
 @pytest.mark.parametrize(
     ("label", "target_unit", "expected"),
     [
+        ("2提×3包×100只", "只", "600"),
+        ("2提×3包×100只", "包", "6"),
+        ("2提×3包×100只", "提", "2"),
+        ("3包×100只", "只", "100"),
+    ],
+)
+def test_purchase_content_count_at_the_end_of_a_container_chain(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="content-tail-chain", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
         ("100只 3包/提 2提", "只", "600"),
         ("100只 3包/提 2提", "包", "6"),
         ("100只 3包/提 2提", "提", "2"),

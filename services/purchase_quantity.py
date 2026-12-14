@@ -728,6 +728,14 @@ def _parse_chain(text: str, match: re.Match[str]) -> _ParsedLabel | None:
         if len(measures) == 1:
             physical = measures
     if len(physical) != 1:
+        # 「2提×3包×100只」全部按件计数、末尾写每包内容件数时，
+        # 按容器大小把内容件数放回最内层，不能少算成一包。
+        chain = [_ParsedLabel(text, value, unit) for value, unit in parts]
+        ordered = _content_then_rank_chain(chain) or _content_then_rank_chain(
+            list(reversed(chain))
+        )
+        if ordered is not None:
+            return _layered_label(text, ordered)
         return None
     inner, outer = _chain_order(parts, physical[0])
     if inner is None or outer is None:
@@ -1987,6 +1995,30 @@ def _content_then_slash_chain(labels: list[_ParsedLabel]) -> list[_ParsedLabel] 
     return [head, *rest]
 
 
+def _content_then_rank_chain(labels: list[_ParsedLabel]) -> list[_ParsedLabel] | None:
+    """「2提×3包×100只」先写外层、末尾写每包内容件数时，按容器大小把内容件数放回最内层。"""
+    if len(labels) < 3:
+        return None
+    head = labels[0]
+    rest = labels[1:]
+    if head.pack_unit is not None or _bare_unit(head.unit) not in _CONTENT_UNITS:
+        return None
+    if _positive_integer(str(head.amount), minimum=1) is None:
+        return None
+    if any(not _is_multiplier(label.unit) or label.pack_unit is not None for label in rest):
+        return None
+    ranks = [_CONTAINER_RANK.get(_bare_unit(label.unit)) for label in rest]
+    if any(rank is None for rank in ranks):
+        return None
+    if any(
+        previous >= current
+        for previous, current in zip(ranks, ranks[1:], strict=False)
+    ):
+        # 相邻两层容器大小相同或倒序时读不出上下层，保持待确认。
+        return None
+    return [head, *rest]
+
+
 def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
     labels: list[_ParsedLabel] = []
     for segment in segments:
@@ -2040,14 +2072,22 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
         if ordered is None:
             ordered = _content_then_slash_chain(labels)
         if ordered is None:
+            ordered = _content_then_rank_chain(labels)
+        if ordered is None:
             # 「6提/箱×12卷/提」全部按件计数时，最小容器就是单件量，其余按容器大小由内到外。
             ranks = [_CONTAINER_RANK.get(_bare_unit(label.unit)) for label in labels]
             if any(rank is None for rank in ranks) or len(set(ranks)) != len(ranks):
                 return None
             ordered = [label for _, label in sorted(zip(ranks, labels, strict=True))]
-        base, layers = ordered[0], ordered[1:]
+        return _layered_label(text, ordered)
     else:
         return None
+    return _layered_label(text, [base, *layers])
+
+
+def _layered_label(text: str, ordered: list[_ParsedLabel]) -> _ParsedLabel | None:
+    """按由内到外的层叠标注生成一份规格：最内层是单件量，其余各层写件数。"""
+    base, layers = ordered[0], ordered[1:]
     if not layers or any(
         not _is_multiplier(label.unit)
         and not (index == 0 and _bare_unit(label.unit) in _CONTENT_UNITS)
