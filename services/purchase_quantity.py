@@ -1974,7 +1974,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             )
             and count is not None
         ):
-            normalized = f"{base}×{count}{total['unit']}"
+            # 「每片500g 3片 共2盒」改写成现有每件规格加外层件数结构，
+            # 由 _EACH_THEN_COUNT 校验容器层级；其他组合仍按乘号链解析。
+            separator = " " if base.startswith("每") else "×"
+            normalized = f"{base}{separator}{count}{total['unit']}"
         elif (
             base_label is not None
             and base_label.pack_unit is not None
@@ -3021,6 +3024,15 @@ def _total_lead_label(text: str, match: re.Match[str]) -> _ParsedLabel | None:
         return None
     if spec_label.outer_unit is not None:
         return None
+    spec = match["spec"].strip()
+    if spec.startswith("每") and (
+        match["unit"] in _MULTIPLIER_UNITS
+        or _same_pack_unit(spec_label.pack_unit, match["unit"])
+    ):
+        # 前置总件数与后置写法等价，复用同一外层件数及同层总量一致性校验。
+        counted = _parse_label(f"{spec} 共{match['amount']}{match['unit']}")
+        if counted is not None:
+            return _ParsedLabel(text, *counted[1:])
     kind, scale = _unit(match["unit"])
     spec_kind, spec_scale = _unit(spec_label.unit)
     if kind != spec_kind:
@@ -3841,6 +3853,24 @@ def _conflicting_total_note(sku: SKU) -> str | None:
             " ",
             unicodedata.normalize("NFKC", raw),
         ).strip()
+        total_count = _TOTAL_COUNT_TAIL.fullmatch(text)
+        if total_count is not None:
+            base = total_count["base"].strip()
+            base_label = _parse_label(base)
+            count = _positive_integer(total_count["count"], minimum=1)
+            if (
+                base_label is not None
+                and base_label.pack_unit is not None
+                and base_label.outer_unit is None
+                and count is not None
+                and _same_pack_unit(base_label.pack_unit, total_count["unit"])
+                and base_label.count != count
+            ):
+                return (
+                    f"规格面板组合包装「{base}」与总件数"
+                    f"「{count}{total_count['unit']}」对不上，"
+                    "读不出一份规格的件数与容量；需在规格面板确认"
+                )
         for pattern in (*_TOTAL_PER_COUNT_PATTERNS, _COMBO_WRITTEN_TOTAL):
             match = pattern.search(text)
             if match is None:
@@ -4005,6 +4035,15 @@ def _ambiguous_total_piece_note(sku: SKU, request_unit: str) -> str | None:
         text = unicodedata.normalize("NFKC", raw).strip()
         parsed = _parse_label(text)
         written_total = False
+        total_count = _TOTAL_COUNT_TAIL.fullmatch(text)
+        if (
+            total_count is not None
+            and total_count["unit"] in _MULTIPLIER_UNITS
+            and _parse_label(total_count["base"].strip()) is None
+        ):
+            # 后置「共2盒」只确认外层盒数，不能把读不出的内层总重与片数变成明确组合。
+            text = total_count["base"].strip()
+            parsed = None
         if parsed is not None and parsed.pack_unit is not None:
             total_kind = _unit(parsed.unit)[0]
             piece_unit = _bare_unit(parsed.pack_unit)
