@@ -924,8 +924,8 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
     if not layers or any(not _is_multiplier(label.unit) for label in layers):
         return None
     outermost = layers[-1].pack_unit or layers[-1].unit
-    if outermost not in _CARTON_UNITS:
-        # 只有整箱收尾时才能确定一份规格的层数，其余写法保持待确认。
+    if layers[-1].pack_unit is not None and outermost not in _CARTON_UNITS:
+        # 「500g/袋，2袋/盒」把盒写成分母时无法确定是否为一整箱，保持待确认。
         return None
     units = [_bare_unit(label.unit) for label in layers]
     if len(set(units)) != len(units) or _same_pack_unit(layers[0].unit, outermost):

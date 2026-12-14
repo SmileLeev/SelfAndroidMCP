@@ -4400,6 +4400,53 @@ def test_low_stock_hint_in_the_box_unit_covers_the_order() -> None:
     assert choice.total == 100
 
 
+@pytest.mark.parametrize(
+    ("label", "unit", "needed"),
+    [
+        ("10片×2板×5盒", "板", 10),
+        ("12片×3排×4盒", "排", 12),
+    ],
+)
+def test_low_stock_hint_in_board_units_blocks_the_order(
+    label: str, unit: str, needed: int
+) -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=3, unit=unit, region="测试地区")
+    product = Product(
+        platform="taobao", title="医用敷料 10片", product_id="672",
+        product_url="https://item.taobao.com/item.htm?id=672",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="医用敷料 10片装", product_id="672",
+        product_url="https://item.taobao.com/item.htm?id=672", shipping=0,
+        specifications={
+            "delivery_region": "测试地区",
+            "observed_sku_prices": {"stock_label": f"仅剩5{unit}"},
+        },
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="board", attributes={"包装量": label}, selected=True,
+        available=True, price=100, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (pending,) = result.pending
+    assert pending.missing == ["stock"]
+    assert pending.checks["stock"] == (
+        f"详情页提示「仅剩5{unit}」，需确认所选规格库存能否覆盖一次购买所需 "
+        f"{needed} {unit}"
+    )
+
+
 def _box_low_stock_probe(stock_label: str):
     from models.product import ProductDetail
     from models.sku import SKU
@@ -5238,6 +5285,11 @@ def test_purchase_three_level_pack_labels_are_read(
         ("整箱装 12瓶/箱 500ml", "ml", "6000"),
         ("1箱=500g×2袋", "g", "1000"),
         ("一箱=12瓶×500ml", "ml", "6000"),
+        # 末尾直接写外层件数时，即使外层是盒也按该层数连乘；写成分母的盒仍保持待确认。
+        ("10片/板 2板/盒 5盒", "片", "100"),
+        ("10片/板 2板/盒 5盒", "盒", "5"),
+        ("500g/袋 2袋/盒 12盒", "g", "12000"),
+        ("500g/袋 2袋/盒 12盒", "盒", "12"),
         # 末尾只写数量时按同一包装层继续相乘。
         ("500g×2袋×12", "g", "12000"),
         ("500g×2袋×12", "袋", "24"),
