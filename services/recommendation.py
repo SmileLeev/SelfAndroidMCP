@@ -663,10 +663,16 @@ def result_next_action(
     pending: list[PurchaseCandidate],
     excluded: list[ExcludedItem],
     omitted: int = 0,
+    choices_omitted: int = 0,
 ) -> str | None:
     """按整体结果给出唯一下一步，避免只留下逐项原因。"""
+    hidden_choices = (
+        f"已核实 {choices_omitted} 个可下单报价，但因 limit 未展示；提高 limit 后可获取"
+        if choices_omitted
+        else None
+    )
     if status == "verified":
-        return None
+        return hidden_choices
     if pending:
         actions = {item.next_action for item in pending}
         if len(actions) == 1 and (action := next(iter(actions))):
@@ -675,7 +681,11 @@ def result_next_action(
             summary = f"有 {len(pending)} 个候选待确认，按 pending 各项的 next_action 逐项复核"
         if omitted:
             summary += f"；另有 {omitted} 个待确认项因 limit 未展示"
+        if hidden_choices:
+            summary += f"；{hidden_choices}"
         return summary
+    if hidden_choices:
+        return hidden_choices
     if omitted:
         return (
             f"已扫描到 {omitted} 个待确认候选，但因 limit 未展示；"

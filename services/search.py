@@ -132,13 +132,19 @@ class SearchService:
             purchase.coverage = coverage
             result_limit = max(0, params.limit)
             pending_total = len(purchase.pending)
+            choices_total = len(purchase.choices)
             products = products[:result_limit]
             purchase.choices = purchase.choices[:result_limit]
             purchase.pending = purchase.pending[:max(0, result_limit - len(products))]
             purchase.pending_omitted = pending_total - len(purchase.pending)
+            purchase.choices_omitted = choices_total - len(purchase.choices)
             purchase.status = "verified" if products else "pending" if purchase.pending else "empty"
             purchase.next_action = result_next_action(
-                purchase.status, purchase.pending, excluded, purchase.pending_omitted
+                purchase.status,
+                purchase.pending,
+                excluded,
+                purchase.pending_omitted,
+                purchase.choices_omitted,
             )
         else:
             sort_by = params.sort_by or "unit_price"

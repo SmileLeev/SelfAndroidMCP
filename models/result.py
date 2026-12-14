@@ -142,6 +142,7 @@ class PurchaseResult(BaseModel):
     status: Literal["verified", "pending", "empty"]
     pending: list[PurchaseCandidate] = Field(default_factory=list)
     pending_omitted: int = 0
+    choices_omitted: int = 0
     coverage: dict[str, PurchaseCoverage] = Field(default_factory=dict)
     choices: list[PurchaseChoice] = Field(default_factory=list)
     next_action: str | None = None

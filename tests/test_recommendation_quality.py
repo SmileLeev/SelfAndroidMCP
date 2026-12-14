@@ -2188,6 +2188,15 @@ def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> N
     assert "purchase.quantity" in result_next_action(
         "empty", [], [ExcludedItem(reason="purchase:stock")]
     )
+    assert result_next_action("empty", [], [], choices_omitted=2) == (
+        "已核实 2 个可下单报价，但因 limit 未展示；提高 limit 后可获取"
+    )
+    assert "已核实 2 个可下单报价" in result_next_action(
+        "pending", pending, [], choices_omitted=2
+    )
+    assert "已核实 1 个可下单报价" in result_next_action(
+        "verified", [], [], choices_omitted=1
+    )
 
 
 def test_affordable_conditional_price_names_the_promotion_to_confirm() -> None:
@@ -3101,3 +3110,47 @@ def test_one_search_call_verifies_a_multi_package_offer() -> None:
     assert choice.title == "A4打印纸 70g 500张"
     assert (choice.packages, choice.quantity, choice.unit) == (2, 1000, "张")
     assert (choice.unit_price, choice.shipping, choice.total) == (0.02, 0, 20)
+
+
+def test_zero_limit_reports_verified_offers_that_were_not_shown() -> None:
+    from models.product import ProductDetail
+    from models.result import SearchParams
+    from models.sku import SKU
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    class VerifiedOffer(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [Product(
+                platform="taobao", title="A4打印纸 70g 500张", product_id="123",
+                source_ref="card-123",
+            )]
+
+        def get_purchase_detail(self) -> ProductDetail:
+            return ProductDetail(
+                platform="taobao", title="A4打印纸 70g 500张", product_id="123",
+                product_url="https://item.taobao.com/item.htm?id=123", shipping=0,
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+                    for key in ("delivery", "link")
+                },
+            )
+
+        def get_purchase_skus(self) -> list[SKU]:
+            return [SKU(
+                sku_id="a4", attributes={"规格": "A4"}, selected=True,
+                available=True, price=10, price_verified=True,
+            )]
+
+    service, _, _ = _service(VerifiedOffer(load_fixture("taobao_list.xml")))
+    result = service.search(SearchParams(
+        platforms=["taobao"], keyword="A4打印纸", limit=0, verify_limit=1,
+        purchase=PurchaseRequirements(sku={"规格": "A4"}, region="测试地区"),
+    ))
+
+    assert result.purchase is not None
+    assert not result.products and not result.purchase.choices
+    assert result.purchase.choices_omitted == 1
+    assert "已核实 1 个可下单报价" in result.purchase.next_action
+    assert "limit" in result.purchase.next_action
