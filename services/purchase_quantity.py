@@ -3745,6 +3745,35 @@ def _conflicting_per_unit_note(sku: SKU) -> str | None:
     return None
 
 
+def _conflicting_each_container_note(sku: SKU) -> str | None:
+    """主标注与「每瓶/每袋」复核无法合并时，详情数量也不能任选一侧。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw)
+        if _parse_label(text) is not None:
+            continue
+        base = review = None
+        if (tail := _EACH_CONTAINER_TAIL.search(text)) is not None:
+            candidate = text[: tail.start()].strip()
+            if _parse_label(candidate) is not None:
+                base, review = candidate, tail.group(0).strip()
+        if base is None and (paren := _PAREN_TAIL_LABEL.fullmatch(text)) is not None:
+            candidate = paren["outer"].strip()
+            inner = paren["inner"].strip()
+            if (
+                _EACH_CONTAINER_CONTENT.fullmatch(inner) is not None
+                and _parse_label(candidate) is not None
+            ):
+                base, review = candidate, inner
+        if base is not None:
+            return (
+                f"规格面板标注「{raw.strip()}」中，主标注「{base}」与"
+                f"每件复核「{review}」对不上，读不出单件数量；需在规格面板确认"
+            )
+    return None
+
+
 def _conflicting_bracket_note(sku: SKU) -> str | None:
     """主标注与括号内数量无法合并时，详情数量也不能任选一侧覆盖冲突。"""
     for raw in sku.attributes.values():
@@ -4094,6 +4123,8 @@ def _package_amount(
         return None, per_conflict
     if amounts_conflict := _conflicting_amounts_note(sku):
         return None, amounts_conflict
+    if each_conflict := _conflicting_each_container_note(sku):
+        return None, each_conflict
     if bracket_conflict := _conflicting_bracket_note(sku):
         return None, bracket_conflict
     if ambiguous_pieces := _ambiguous_total_piece_note(sku, request.unit):
