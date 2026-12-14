@@ -309,6 +309,32 @@ def test_taobao_rechecks_the_card_against_the_original_item_id(reopened_id, stat
     assert driver.foreground_intent() == listing
 
 
+def test_taobao_uses_the_parsed_link_id_when_the_activity_has_none(monkeypatch):
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    package = "com.taobao.taobao"
+    xml = f"""<hierarchy>
+      <node package="{package}" resource-id="{package}:id/tv_link"
+        text="https://item.taobao.com/item.htm?id=123" bounds="[20,100][800,140]" />
+      <node package="{package}" class="android.widget.TextView"
+        text="A4打印纸500张办公用纸" bounds="[20,200][800,260]" />
+    </hierarchy>"""
+    device = DeviceController(FakeDriver(xml))
+    monkeypatch.setattr(device, "foreground_intent", lambda: ActivityIntent(
+        "detail", package, "com.taobao.taobao.detail.TTDetailActivity",
+    ))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    monkeypatch.setattr(adapter, "_reopen_product_link", lambda *_: "123")
+
+    detail = adapter.get_purchase_detail()
+
+    assert detail.product_id == "123"
+    assert detail.purchase_evidence["link"].status == "confirmed"
+
+
 def test_taobao_identity_recheck_ignores_cards_without_ocr_reference():
     from adapters.taobao import TaobaoAdapter
     from core.device import DeviceController

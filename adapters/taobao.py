@@ -461,7 +461,13 @@ class TaobaoAdapter(BaseShoppingAdapter):
         detail = self.parser.parse_purchase_detail(tree)
         original = self.device.foreground_intent()
         item_id = self._activity_product_id(original)
-        if original is None or item_id is None:
+        if original is None:
+            return detail
+        if item_id is None:
+            if not original.activity.endswith((".TTDetailActivity", ".DetailActivity")):
+                return detail
+            item_id = detail.product_id
+        if item_id is None:
             return detail
         if detail.product_id and detail.product_id != item_id:
             detail.purchase_evidence["identity"] = PurchaseEvidence(
