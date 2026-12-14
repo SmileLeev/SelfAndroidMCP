@@ -957,6 +957,74 @@ def test_stdio_purchase_returns_one_shot_offer_for_a_two_layer_spec() -> None:
     assert (choice["unit_price"], choice["total"]) == (0.5, 12)
 
 
+@pytest.mark.parametrize(
+    ("attributes", "unit", "request_quantity", "price", "packages", "quantity"),
+    [
+        ({"规格": "0.25g×24粒/盒", "装箱": "10盒/箱"}, "粒", 1, 12, 1, 240),
+        ({"规格": "100只/卷", "包装": "10卷/提", "装箱": "6提"}, "卷", 100, 30, 2, 120),
+    ],
+)
+def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(
+    attributes: dict[str, str], unit: str, request_quantity: int, price: int,
+    packages: int, quantity: int,
+) -> None:
+    class PackPanelAdapter(PurchaseAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="示例商品整箱装",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="panel",
+                    attributes=attributes,
+                    selected=True,
+                    available=True,
+                    price=price,
+                    price_verified=True,
+                )
+            ]
+
+    adapter = PackPanelAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    server = McpServer(tool_specs(lambda: service, lambda: adapter.device))
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "searchProducts",
+            "arguments": {
+                "platforms": ["taobao"],
+                "keyword": "示例商品",
+                "purchase": {
+                    "region": "测试地区", "unit": unit, "quantity": request_quantity,
+                },
+            },
+        },
+    }
+    stdout = io.StringIO()
+    server.serve(io.StringIO(json.dumps(message) + "\n"), stdout)
+    response = json.loads(stdout.getvalue())["result"]
+    assert not response["isError"]
+    purchase = json.loads(response["content"][0]["text"])["purchase"]
+
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"]
+    (choice,) = purchase["choices"]
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (
+        packages, quantity, unit,
+    )
+    # 夹具配送费为 2 元，一次下单的总价按份数累计。
+    assert choice["total"] == price * packages + 2
+
+
 def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
     from decimal import Decimal
 
