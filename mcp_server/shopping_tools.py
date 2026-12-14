@@ -313,7 +313,12 @@ def tool_specs(
                     ),
                 )
             excluded: list[ExcludedItem] = []
-            if missing := missing_title_terms(product, request):
+            selected_sku = product.purchase_evidence.get("sku")
+            sku_proves_terms = (
+                selected_sku is not None and selected_sku.status == "confirmed"
+            )
+            missing = missing_title_terms(product, request)
+            if missing and not sku_proves_terms:
                 excluded.append(
                     ExcludedItem(
                         product_ref=product.product_id,
