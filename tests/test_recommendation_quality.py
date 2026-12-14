@@ -4668,6 +4668,7 @@ def test_purchase_three_level_label_matches_detail_box_count() -> None:
         ("库存量3件", 3),
         ("剩余量3件", 3),
         ("余量3件", 3),
+        ("仅剩3件+", 3),
     ],
 )
 def test_low_stock_labels_with_remaining_stock_wording(label: str, count: int) -> None:
@@ -4759,6 +4760,7 @@ def test_purchase_conflicting_parenthesized_total_stays_pending(label: str) -> N
         ("(500g×2袋)", "袋", "2"),
         ("500g×2袋送赠品", "袋", "2"),
         ("500g×2袋 赠品", "g", "1000"),
+        ("500g×2袋赠送", "袋", "2"),
     ],
 )
 def test_purchase_variant_pack_notations_are_read(

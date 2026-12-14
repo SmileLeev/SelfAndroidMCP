@@ -258,7 +258,7 @@ def _low_stock_label(prices: object) -> tuple[str, int] | None:
                 changed = True
         if not changed:
             break
-    text = text.rstrip("!！。.，,~～ ")
+    text = text.rstrip("!！。.，,~～ +＋")
     stock_suffix = False
     for suffix in _LOW_STOCK_SUFFIXES:
         if text.endswith(suffix):

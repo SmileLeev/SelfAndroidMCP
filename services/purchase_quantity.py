@@ -40,7 +40,7 @@ _TOTAL_COUNT_TAIL = re.compile(
     rf"^(?P<base>.+?)\s*(?:共|总|合计|总共)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
 _GIFT_TAIL = re.compile(
-    r"\s*(?:[+＋]\s*)?(?:送赠品?|赠品?|附赠|加赠|送)\s*$"
+    r"\s*(?:[+＋]\s*)?(?:送赠品?|赠送|赠品?|附赠|加赠|送)\s*$"
 )
 _DESCRIPTIVE_TAIL = re.compile(r"\s*[(（]([^()（）]*)[)）]\s*$")
 _CN_DIGITS = {
