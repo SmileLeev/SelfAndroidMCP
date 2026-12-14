@@ -2405,8 +2405,12 @@ def _whole_box_without_layers(sku: SKU, labels: list[_ParsedLabel]) -> bool:
 
 def _mark_whole_box(label: _ParsedLabel) -> _ParsedLabel:
     """已说明整箱时，含多件内层包装的一份规格就是一整箱。"""
-    if label.outer_unit is not None or label.pack_unit is None or label.count <= 1:
+    if label.outer_unit is not None or label.count <= 1:
         return label
+    if label.pack_unit is None:
+        # 「净含量：250ml×24」「包装：整箱」只写件数、容器量词未知时按「件」计数，
+        # 与同一格写「250ml×24 整箱」一致，按箱采购时不能读不出件数。
+        return _wrap_whole(label.text, label, "箱")
     if label.pack_unit in _CARTON_UNITS:
         # 「装箱：2箱」写的是购买箱数，不是箱内件数，保持按箱计数。
         return label

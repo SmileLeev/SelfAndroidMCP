@@ -7524,6 +7524,27 @@ def test_purchase_trailing_carton_count_keeps_the_middle_layers(
 
 
 @pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"净含量": "250ml×24", "包装": "整箱"}, "箱", "1"),
+        ({"净含量": "250ml×24", "包装": "整箱"}, "ml", "6000"),
+        ({"净含量": "250ml×24", "包装": "整箱"}, "瓶", None),
+    ],
+)
+def test_purchase_whole_box_flag_keeps_the_written_piece_count(
+    attributes: dict[str, str], target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="whole-box-flag", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (None if expected is None else Fraction(expected))
+
+
+@pytest.mark.parametrize(
     ("label", "target_unit", "expected"),
     [
         ("200ml 24盒/箱 共2箱", "盒", "48"),
