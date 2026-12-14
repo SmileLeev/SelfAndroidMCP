@@ -919,7 +919,7 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 286 passed（含 OpenCV 模板测试）
+python3 -m pytest      # 287 passed（含 OpenCV 模板测试）
 python3 -m ruff check .  # All checks passed
 ```
 
@@ -974,7 +974,7 @@ python3 -m ruff check .  # All checks passed
 
 详细的任务依赖、实施顺序与验收步骤见 [商品推荐质量实施与验收计划](docs/recommendation-quality-plan.md)。
 
-采购请求可设置 `purchase.required_title_terms`，在详情核价前要求列表标题包含所有指定词。匹配统一全半角和大小写，忽略空格与连字符，并按同一规则把 `12G` 与 `12GB` 视为一致。例如 `RTX 3060` 可匹配 `RTX3060`，但不会匹配 `RTX 3060 Ti` 或 `RTX 3060 Super`。不匹配的商品以 `purchase:missing_title_terms` 排除，并在 `evidence_reasons.title` 列出缺失的词。`verifyPrice` 直链核价执行同一初筛：详情标题未包含必要条件时返回该排除原因，不进入已核实推荐。这项初筛可能漏掉标题被截断的商品。目标型号、显存和可购资格仍以选中 SKU 及详情证据为准。
+采购请求可设置 `purchase.required_title_terms`，在详情核价前要求列表标题包含所有指定词。匹配统一全半角和大小写，忽略空格与连字符，并按同一规则把 `12G` 与 `12GB` 视为一致。例如 `RTX 3060` 可匹配 `RTX3060`，但不会匹配 `RTX 3060 Ti` 或 `RTX 3060 Super`。不匹配的商品以 `purchase:missing_title_terms` 排除，并在 `evidence_reasons.title` 列出缺失的词。`verifyPrice` 直链核价执行同一初筛：详情标题未包含必要条件时返回该排除原因，不进入已核实推荐。列表初筛通过后，核价时还会用详情标题与已选规格再核对同一组条件；两者都未覆盖时商品留在待确认项，`checks.sku` 说明缺少的条件。这项初筛可能漏掉标题被截断的商品。目标型号、显存和可购资格仍以选中 SKU 及详情证据为准。
 
 同一商品存在多款规格时，可用 `purchase.sku_option_prefix` 要求已选项文案以指定文字开头。例如 `多品牌RTX3060 12G随机发货`。淘宝只在规格面板中唯一匹配该行时尝试选中，并再次读取选中状态。该条件与 `purchase.sku` 同时核对。其他平台按实际读取的已选项检查此条件。
 

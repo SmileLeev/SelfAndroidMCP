@@ -109,6 +109,17 @@ def _contains_title_term(title: str, term: str) -> bool:
     return False
 
 
+def _missing_detail_terms(
+    detail: ProductDetail, sku: SKU, request: PurchaseRequirements
+) -> list[str]:
+    """列表标题之外，已选规格与详情标题也须覆盖必要条件。"""
+    observed = _canonical_attribute(detail.title + " " + " ".join(sku.attributes.values()))
+    return [
+        value for value in request.required_title_terms
+        if (term := _canonical_attribute(value)) and not _contains_title_term(observed, term)
+    ]
+
+
 def _canonical_attribute(value: str) -> str:
     """统一全半角、大小写、空白与容量后缀，避免同义规格被当作不符。"""
     text = re.sub(r"[\s\-‐‑_]+", "", unicodedata.normalize("NFKC", value).casefold())
@@ -328,6 +339,20 @@ def collect_purchase_evidence(
         evidence["sku"] = PurchaseEvidence(
             source=detail.data_source, checked_at=detail.collected_at, reason=reason,
         )
+    if sku is not None:
+        missing_terms = _missing_detail_terms(detail, sku, request)
+        if missing_terms:
+            evidence["sku"] = PurchaseEvidence(
+                source=detail.data_source,
+                checked_at=detail.collected_at,
+                reason="详情标题与已选规格均未包含必要条件：" + "、".join(missing_terms),
+            )
+            evidence["total"] = PurchaseEvidence(
+                source=detail.data_source,
+                checked_at=detail.collected_at,
+                reason="所选规格未确认满足必要标题条件，需重新核对规格和总价",
+            )
+            sku = None
     if sku is not None:
         product.specifications["verified_sku_attributes"] = dict(sku.attributes)
         evidence["sku"] = PurchaseEvidence(

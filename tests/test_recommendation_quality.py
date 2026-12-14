@@ -760,6 +760,48 @@ def test_required_title_terms_do_not_match_a_model_suffix(term, title, missing) 
     assert bool(missing_title_terms(product, request)) is missing
 
 
+def test_required_title_terms_also_apply_to_the_detail_sku() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    def candidate(title: str):
+        product = Product(
+            platform="taobao", title="万丽 RTX3060 12GB 显卡", product_id="123",
+            product_url="https://item.taobao.com/item.htm?id=123",
+        )
+        detail = ProductDetail(
+            platform="taobao", title=title, product_id="123",
+            product_url="https://item.taobao.com/item.htm?id=123", shipping=0,
+            specifications={"delivery_region": "测试地区"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        skus = [SKU(
+            sku_id="8g" if "8G" in title else "12g",
+            attributes={"型号": "RTX 3060", "显存": "8GB" if "8G" in title else "12GB"},
+            selected=True, available=True, price=100, price_verified=True,
+        )]
+        request = PurchaseRequirements(required_title_terms=["12GB"], region="测试地区")
+        collect_purchase_evidence(product, detail, skus, request)
+        return product, request
+
+    mismatched, request = candidate("万丽 RTX3060 8G 显卡")
+    verified, result = classify_purchase([mismatched], request, [])
+    assert not verified
+    (pending,) = result.pending
+    assert "sku" in pending.missing
+    assert "12GB" in pending.checks["sku"]
+    assert mismatched.actual_price is None
+
+    matched, request = candidate("万丽 RTX3060 12GB 显卡")
+    verified, result = classify_purchase([matched], request, [])
+    assert [product.product_id for product in verified] == ["123"]
+    assert not result.pending
+
+
 def test_required_title_terms_filter_before_verification() -> None:
     from models.result import SearchParams
     from tests.helpers import load_fixture
