@@ -5427,6 +5427,9 @@ def test_purchase_equivalent_amounts_in_one_cell(
         # 「毛重2kg」只是快递重量，商品净重另标时按净重换算。
         ({"规格": "毛重2kg", "净含量": "1.5kg"}, "g", "1500"),
         ({"规格": "毛重2kg", "净含量": "1.5kg"}, "kg", "1.5"),
+        # 毛重与净重写在同一格时同样按净重换算。
+        ({"规格": "毛重2kg 净重1.5kg"}, "g", "1500"),
+        ({"规格": "净重1.5kg，毛重2kg"}, "kg", "1.5"),
     ],
 )
 def test_purchase_reads_package_amount_behind_a_stage_or_gross_weight_prefix(

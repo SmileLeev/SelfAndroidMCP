@@ -875,6 +875,13 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
+    if re.search(rf"净重\s*[:：]?\s*{_NUMBER}", normalized) and (
+        gross := re.search(rf"毛重\s*[:：]?\s*{_NUMBER}\s*{_UNIT}", normalized)
+    ):
+        # 「毛重2kg 净重1.5kg」写在同一格时，商品净重才是换算依据。
+        normalized = (
+            normalized[: gross.start()] + normalized[gross.end():]
+        ).strip(" ，,;；")
     normalized = re.sub(
         r"^(?:净含量|含量|规格|重量|净重|毛重|包装|容量|数量)\s*[:：]?\s*(?=\d)", "", normalized
     )
