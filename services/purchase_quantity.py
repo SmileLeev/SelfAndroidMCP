@@ -77,6 +77,7 @@ _CARTON_TAIL_LABEL = re.compile(
 )
 _BARE_TAIL_COUNT = re.compile(rf"^(?P<base>.+?)\s*[×xX*＊]\s*(?P<count>{_NUMBER})$")
 _PAREN_TAIL_LABEL = re.compile(r"(?P<outer>[^()（）]+)[(（](?P<inner>[^()（）]*)[)）]")
+_WHOLE_CARTON_PAREN = re.compile(rf"^(?:整箱|箱装)\s*装?\s*(?P<rest>{_NUMBER}.*)$")
 _TOTAL_PREFIX = re.compile(r"^(?:共|总|合计|总共)\s*")
 _TOTAL_COUNT_TAIL = re.compile(
     rf"^(?P<base>.+?)\s*(?:共|总|合计|总共)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
@@ -269,6 +270,35 @@ def _expand_tail_parens(text: str) -> str | None:
         if _physical_unit(inner) and _same_kind(inner, amount[2]):
             # 括号里只是同一计量单位的别名，例如「500克(g)」「1.5L(升)」。
             return outer
+    if (whole := _WHOLE_CARTON_PAREN.fullmatch(inner)) is not None:
+        # 「500ml×24瓶（整箱装2箱）」「500ml/瓶（整箱24瓶）」括号里写的是整箱与箱内件数。
+        outer_label = _parse_label(outer)
+        rest_label = _parse_label(whole["rest"].strip())
+        if outer_label is not None and rest_label is not None:
+            if _pack_count(rest_label) and rest_label.unit in _CARTON_UNITS:
+                # 括号里写购买箱数时，按已标注的组合包装再乘该箱数。
+                if outer_label.outer_unit is None:
+                    return f"{outer}×{whole['rest'].strip()}"
+            elif (
+                rest_label.pack_unit is None
+                and rest_label.count == 1
+                and _is_multiplier(rest_label.unit)
+                and (
+                    rest_count := _positive_integer(
+                        str(rest_label.amount), minimum=2
+                    )
+                )
+                is not None
+            ):
+                if outer_label.count > 1:
+                    # 括号外的件数必须与括号内的箱内件数一致才按整箱读取。
+                    if outer_label.count == rest_count:
+                        return f"{outer}整箱"
+                elif outer_label.pack_unit is None or _same_pack_unit(
+                    outer_label.pack_unit, rest_label.unit
+                ):
+                    return f"{outer}×{whole['rest'].strip()}整箱"
+        return None
     outer_label = _parse_label(outer)
     inner_label = _parse_label(inner)
     if outer_label is None or inner_label is None:

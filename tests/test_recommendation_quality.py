@@ -2750,6 +2750,15 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         ({"规格": "1×24瓶 500ml"}, "毫升", "12000"),
         # 只有件数没有容器量词时保持待确认，不按一份一件猜测。
         ({"规格": "500ml 1×24"}, "瓶", None),
+        # 括号里写整箱与箱内件数时，按整箱数乘箱内件数读取。
+        ({"规格": "500ml×24瓶（整箱装2箱）"}, "瓶", "48"),
+        ({"规格": "500ml×24瓶（整箱装2箱）"}, "箱", "2"),
+        ({"规格": "500ml/瓶（整箱24瓶）"}, "瓶", "24"),
+        ({"规格": "500ml/瓶（整箱24瓶）"}, "箱", "1"),
+        ({"规格": "500ml（整箱24瓶）"}, "瓶", "24"),
+        ({"规格": "500ml（整箱24瓶）"}, "毫升", "12000"),
+        # 括号内箱内件数与括号外标注对不上时保持待确认。
+        ({"规格": "500ml×12瓶（整箱24瓶）"}, "瓶", None),
         # 字段值内写了净重与公差、括号里写约数个数时按标称量读取。
         ({"规格": "净重5kg±0.1kg"}, "kg", "5"),
         ({"规格": "10斤/箱（约5-6个）"}, "斤", "10"),
@@ -2926,6 +2935,38 @@ def test_purchase_boxed_combo_package_becomes_a_one_shot_orderable_offer() -> No
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (2, 20000, "张")
     assert (choice.unit_price, choice.total) == (0.01, 200)
+
+
+def test_purchase_parenthesized_carton_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=40, unit="瓶", region="测试地区")
+    product = Product(
+        platform="jd", title="农夫山泉 天然水 500ml", product_id="659",
+        product_url="https://item.jd.com/659.html",
+    )
+    detail = ProductDetail(
+        platform="jd", title="农夫山泉 天然水 500ml 整箱", product_id="659",
+        product_url="https://item.jd.com/659.html", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="carton", attributes={"规格": "500ml×24瓶（整箱装2箱）"},
+        selected=True, available=True, price=96, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 48, "瓶")
+    assert (choice.unit_price, choice.total) == (2, 96)
 
 
 def test_purchase_three_level_package_becomes_a_one_shot_orderable_offer() -> None:
