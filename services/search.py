@@ -239,7 +239,14 @@ class SearchService:
 
         def purchase_filtered(product: Product) -> ExcludedItem | None:
             if params.purchase is not None:
-                missing = missing_title_terms(product, params.purchase)
+                sku_evidence = product.purchase_evidence.get("sku")
+                detail_terms_proven = (
+                    sku_evidence is not None and sku_evidence.status == "confirmed"
+                )
+                missing = (
+                    [] if detail_terms_proven
+                    else missing_title_terms(product, params.purchase)
+                )
                 if missing:
                     return ExcludedItem(
                         product_ref=product.source_ref,

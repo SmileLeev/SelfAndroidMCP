@@ -1268,6 +1268,62 @@ def test_purchase_without_verification_explains_the_disabled_stage() -> None:
     )
 
 
+def test_purchase_resume_keeps_the_verified_offer_when_its_sku_proves_the_terms() -> None:
+    from models.result import SearchParams
+    from models.task import TaskContext, TaskStatus
+    from storage.repository import purchase_offer_storage_id
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, repository, tasks = _service(adapter)
+    params = SearchParams(
+        platforms=["taobao"],
+        keyword="RTX3060",
+        verify_limit=0,
+        purchase=PurchaseRequirements(
+            required_title_terms=["12GB"], region="测试地区", scan_limit=1,
+        ),
+    )
+    now = now_cn()
+    product = Product(
+        platform="taobao",
+        title="万丽 RTX3060 显卡",
+        product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+        shop_name="示例旗舰店",
+        actual_price=1299,
+        shipping=0,
+        specifications={
+            "verified_sku_attributes": {"型号": "RTX 3060", "显存": "12GB"},
+            "verified_delivery_region": "测试地区",
+        },
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now)
+            for key in ("identity", "sku", "stock", "delivery", "link", "total")
+        },
+    )
+    task = TaskContext(
+        platform="taobao",
+        keyword=params.keyword,
+        params=params.model_dump(mode="json"),
+        status=TaskStatus.PAUSED,
+        page=1,
+    )
+    key = purchase_offer_storage_id(task.task_id, product)
+    repository.upsert(product, record_id=key)
+    task.collected_ids.append(key)
+    tasks.save(task)
+
+    result = service.resume(task.task_id)
+    assert result.purchase is not None
+    assert [choice.product_id for choice in result.purchase.choices] == ["1"]
+    excluded_titles = [
+        item.title for item in result.excluded if item.reason == "purchase:missing_title_terms"
+    ]
+    assert "万丽 RTX3060 显卡" not in excluded_titles
+
+
 def test_same_named_purchase_offers_survive_resume() -> None:
     from models.result import SearchParams
     from models.task import TaskContext, TaskStatus
