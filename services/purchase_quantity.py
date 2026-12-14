@@ -239,7 +239,10 @@ def _package_amount(
 
     labels = _labels(sku)
     if len(labels) > 1:
-        return None, "规格面板同时标注了不同的包装量，需在规格面板确认单件数量"
+        return None, (
+            "规格面板同时标注了不同的包装量，需在规格面板确认单件数量；"
+            "也可省略 purchase.unit 按整份规格购买"
+        )
     label = labels[0] if labels else None
 
     amount: Fraction

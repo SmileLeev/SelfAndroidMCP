@@ -2763,6 +2763,25 @@ def test_purchase_combo_package_matches_a_detail_quantity_counted_in_packs() -> 
     assert (choice.unit_price, choice.total) == (0.02, 60)
 
 
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {"数量": "500张", "包装量": "3包"},
+        {"数量": "500张", "包装": "3包", "装箱": "20箱"},
+    ],
+)
+def test_purchase_conflicting_package_labels_offer_whole_spec_purchase(
+    attributes: dict[str, str],
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="pack", attributes=attributes)
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="张"), None)
+    assert reason is not None
+    assert "按整份规格购买" in reason
+
+
 @pytest.mark.parametrize("target_unit", ["件", "箱", "提", "桶"])
 def test_purchase_outer_pack_unit_defaults_to_one_spec(target_unit: str) -> None:
     from fractions import Fraction
