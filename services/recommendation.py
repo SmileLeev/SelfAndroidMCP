@@ -386,10 +386,18 @@ def collect_purchase_evidence(
     if sku is not None:
         missing_terms = _missing_detail_terms(detail, sku, request)
         if missing_terms:
+            terms = "、".join(missing_terms)
+            if detail.title.strip():
+                reason = f"详情标题与已选规格均未包含必要条件：{terms}"
+            else:
+                reason = (
+                    f"详情页未读到商品标题，已选规格也未包含必要条件：{terms}；"
+                    "需在详情页选中目标规格后重试"
+                )
             evidence["sku"] = PurchaseEvidence(
                 source=detail.data_source,
                 checked_at=detail.collected_at,
-                reason="详情标题与已选规格均未包含必要条件：" + "、".join(missing_terms),
+                reason=reason,
             )
             evidence["total"] = PurchaseEvidence(
                 source=detail.data_source,
