@@ -376,7 +376,10 @@ def tool_specs(
     return [
         {
             "name": "searchProducts",
-            "description": "按平台、关键词和筛选条件执行完整检索与核价",
+            "description": (
+                "按平台、关键词和筛选条件执行完整检索与核价；"
+                "提供 purchase 时一次调用返回可直接下单的 choices、待确认项和下一步"
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -493,7 +496,10 @@ def tool_specs(
         },
         {
             "name": "verifyPrice",
-            "description": "通过商品引用核价，或用受支持的商品链接和采购条件复核",
+            "description": (
+                "通过商品引用核价，或用受支持的商品链接和采购条件复核；"
+                "带 purchase 时从详情给出可下单建议，证据不全时给出缺口和下一步"
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
