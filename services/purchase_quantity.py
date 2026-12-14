@@ -928,8 +928,13 @@ _SUFFIX_SIZE = re.compile(
     rf"\s*{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|寸|码|号)"
     rf"(?:\s*[+＋]\s*{_NUMBER}\s*(?:毫米|厘米|公分|mm|cm|寸|码|号))*\s*$"
 )
-# 前缀里的「5号」「7号」是电池等商品的型号，不是件数。
-_PREFIX_SIZE = re.compile(rf"(?<!\d){_NUMBER}\s*号")
+# 前缀里的「5号」「7号」「4寸」是电池、五金等商品的型号大小，不是件数。
+_PREFIX_SIZE = re.compile(rf"(?<!\d){_NUMBER}\s*(?:号|寸)")
+# 「120目 10张/包」里的砂纸目数只是型号参数，不是件数。
+_PREFIX_MESH = re.compile(rf"(?<!\d){_NUMBER}\s*目")
+# 「16K 40页 10本/包」里的开本与每本页数不是整包件数。
+_PREFIX_PAPER_FORMAT = re.compile(rf"(?<![A-Za-z0-9]){_NUMBER}\s*[Kk](?![A-Za-z])")
+_PREFIX_PAGES = re.compile(rf"(?<!\d){_NUMBER}\s*页")
 # 「1段 400g」「2段 900g」里的段数是奶粉的适用阶段，不是件数。
 _PREFIX_STAGE = re.compile(rf"(?<!\d){_NUMBER}\s*段")
 # 「4.8级 200个/盒」里的强度等级不是件数。
@@ -973,6 +978,10 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         remainder = _PREFIX_STAGE.sub("", remainder)
         remainder = _PREFIX_GRADE.sub("", remainder)
         remainder = _PREFIX_MATERIAL.sub("", remainder)
+        # 「120目」「4寸」「16K 40页」只是规格参数，件数仍按后面的标注读取。
+        remainder = _PREFIX_MESH.sub("", remainder)
+        remainder = _PREFIX_PAGES.sub("", remainder)
+        remainder = _PREFIX_PAPER_FORMAT.sub("", remainder)
         # 只去掉单独成词的克重说明，「500g×」这类接包装层的数量仍算数字前缀。
         remainder = " ".join(
             token for token in remainder.split()
@@ -1071,6 +1080,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             rf"\s*[±]\s*{_NUMBER}\s*(?:%|{_UNIT})?\s*[)）]?\s*$", "", normalized
         )
         normalized = re.sub(r"[(（]\s*$", "", normalized).strip()
+    # 「500g 固形物≥60%」「500g（固形物≥60%）」里的占比只是成分说明，净含量按前面的标注读取。
+    normalized = re.sub(
+        rf"\s*[(（]?\s*[^\d\s()（）]{{0,8}}\s*(?:≥|>=|＞|>)\s*{_NUMBER}\s*%\s*[)）]?\s*$",
+        "",
+        normalized,
+    ).strip()
     normalized = re.sub(r"[×xX*＊]\s*(?=[(（])", "", normalized)
     normalized = re.sub(r"(?<=[(（])[×xX*＊]\s*", "", normalized)
     # 「500ml 1×24瓶」「1×24瓶 500ml」里的「1×」只声明一件，件数按后面的标注读取。
@@ -1750,7 +1765,6 @@ def _physical_unit(value: str | None) -> bool:
 _APPROX_WORDS = (
     "一件装", "大约", "大概", "每件", "每个", "每包", "每盒", "每箱", "每桶",
     "每袋", "每瓶", "单个", "单件", "左右", "上下", "以内", "以上", "约", "起", "每",
-    "装",
 )
 _QUANTITY_LIKE = re.compile(
     rf"{_NUMBER}(?:\s*[-–—~～至到]\s*{_NUMBER})?\s*({_UNIT})"
@@ -1775,14 +1789,16 @@ def _quantity_like(label: str) -> bool:
             text = text[: tail.start()].strip()
     text = re.sub(r"\s*[+＋].*$", "", text)
     changed = True
+    # 「约500张装」末尾的「装」只是包装说明，去掉后再判断整段是否在写数量。
+    trim_words = (*_APPROX_WORDS, "装")
     while changed:
         changed = False
-        for word in _APPROX_WORDS:
+        for word in trim_words:
             if text.startswith(word):
                 text = text[len(word):].strip()
                 changed = True
                 break
-        for word in _APPROX_WORDS:
+        for word in trim_words:
             if text.endswith(word):
                 text = text[: -len(word)].strip()
                 changed = True

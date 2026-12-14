@@ -2915,6 +2915,22 @@ def test_purchase_size_converts_only_compatible_units(
         ({"规格": "70g 500张/包"}, "包", "1"),
         ({"规格": "70g 500张/包"}, "克", None),
         ({"规格": "80g A4 500张/包"}, "张", "500"),
+        # 「120目」「4寸」「16K 40页」这类规格前缀不是件数，后面的包装量照常读取。
+        ({"规格": "120目 10张/包"}, "张", "10"),
+        ({"规格": "120目 10张/包"}, "包", "1"),
+        ({"规格": "4寸 50片/盒"}, "片", "50"),
+        ({"规格": "4寸 50片/盒"}, "盒", "1"),
+        ({"规格": "16K 40页 10本/包"}, "本", "10"),
+        ({"规格": "16K 40页 10本/包"}, "包", "1"),
+        # 罐头标注里的固形物占比只是说明，净含量仍按前面的标注读取。
+        ({"规格": "净含量500g 固形物≥60%"}, "克", "500"),
+        ({"规格": "500g 固形物≥60%"}, "克", "500"),
+        # 「家庭装」「特惠装」这类宣传词不是件数，后面的件数照常读取。
+        ({"规格": "家庭装 12瓶"}, "瓶", "12"),
+        ({"规格": "特惠装 3包"}, "包", "3"),
+        ({"规格": "新老包装随机 24包"}, "包", "24"),
+        # 「一件装」这类逐件说明仍读不出准确件数，保持待确认。
+        ({"规格": "一件装 500ml"}, "瓶", None),
         # 螺栓的强度等级与材质牌号只是型号前缀，不是件数。
         ({"规格": "M8×40 4.8级 200个/盒"}, "个", "200"),
         ({"规格": "M8×40 4.8级 200个/盒"}, "盒", "1"),
@@ -3589,6 +3605,39 @@ def test_purchase_paper_grammage_panel_becomes_a_one_shot_orderable_offer() -> N
     # 70g 是纸张克重，每包 500 张；1000 张正好两包。
     assert (choice.packages, choice.quantity, choice.unit) == (2, 1000, "张")
     assert (choice.unit_price, choice.total) == (0.05, 50)
+
+
+def test_purchase_sandpaper_mesh_panel_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=25, unit="张", region="测试地区")
+    product = Product(
+        platform="taobao", title="砂纸 120目", product_id="676",
+        product_url="https://item.taobao.com/item.htm?id=676",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="砂纸 120目 10张/包", product_id="676",
+        product_url="https://item.taobao.com/item.htm?id=676", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="mesh", attributes={"规格": "120目 10张/包"},
+        selected=True, available=True, price=10, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    # 120目 是砂纸目数，每包 10 张；买 25 张要 3 包。
+    assert (choice.packages, choice.quantity, choice.unit) == (3, 30, "张")
+    assert (choice.unit_price, choice.total) == (1, 30)
 
 
 def test_purchase_middle_pack_unit_becomes_a_one_shot_orderable_offer() -> None:
