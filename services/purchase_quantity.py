@@ -302,10 +302,6 @@ _GLUED_LAYER = re.compile(
     rf"(?<=[\u4e00-\u9fff0-9a-zA-Z])\s*(?:{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*"
     rf"层(?:加厚|压花)?(?=\s|$)"
 )
-# 空格或乘号后面的汉语件数（「500g×2袋 两提」「0.5g×12片 两板」）按阿拉伯数字读取。
-_CN_TAIL_COUNT = re.compile(
-    rf"(?<=[\s×xX*＊/／])(?P<count>[{_CN_NUMBER_CHARS}]+)\s*(?P<unit>{_UNIT})\s*$"
-)
 # 「3件套 两套」先写套装内容件数、再写套数。
 _SET_MULTIPLE = re.compile(
     rf"^(?:{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*件套\s*"
@@ -374,6 +370,12 @@ _MULTIPLIER_UNITS = {
 _EACH_CONTAINER_CONTENT = re.compile(
     rf"每\s*(?P<unit>{'|'.join(sorted(_MULTIPLIER_UNITS, key=len, reverse=True))})"
     rf"\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})"
+)
+
+# 空格或乘号后面的汉语件数（「500g×2袋 两提」「500g 两袋 12盒/箱」）按阿拉伯数字读取。
+_CN_TAIL_COUNT = re.compile(
+    rf"(?<=[\s×xX*＊/／])(?P<count>[{_CN_NUMBER_CHARS}]+)\s*"
+    rf"(?P<unit>{'|'.join(sorted(_COUNT_UNITS, key=len, reverse=True))})"
 )
 
 # 「件」「个」这类按商品件数计数的单位，一份规格本身就是一件，
@@ -1888,11 +1890,16 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if count is not None and count >= 1:
             # 「3件套 两套」写的是两套每套三件的规格，一份规格就是这两套。
             return _ParsedLabel(text, Fraction(count), "套")
-    if (cn_tail := _CN_TAIL_COUNT.search(normalized)) is not None:
-        count = _chinese_number(cn_tail["count"])
-        if count is not None and count >= 1:
-            # 「500g×2袋 两提」「0.5g×12片 两板」里的汉语件数按阿拉伯数字读取。
-            normalized = normalized[: cn_tail.start()] + f"{count}{cn_tail['unit']}"
+    if _CN_TAIL_COUNT.search(normalized) is not None:
+        # 「500g×2袋 两提」「0.5g×12片 两板」「500g 两袋 12盒/箱」里的汉语件数按阿拉伯数字读取。
+        normalized = _CN_TAIL_COUNT.sub(
+            lambda match: (
+                f"{_chinese_number(match['count'])}{match['unit']}"
+                if (_chinese_number(match["count"]) or 0) >= 1
+                else match[0]
+            ),
+            normalized,
+        )
     if (cn_count := _CN_COUNT_AFTER_AMOUNT.fullmatch(normalized)) is not None:
         count = _chinese_number(cn_count["count"])
         if (
