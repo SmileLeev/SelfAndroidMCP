@@ -3148,6 +3148,8 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         # 「每袋容量 × 件数 = 总重」写在同格时按件数换算。
         ({"规格": "500g 2袋 1kg"}, "g", "1000"),
         ({"规格": "500g 2袋 1kg"}, "袋", "2"),
+        ({"规格": "500g×2袋 1kg"}, "g", "1000"),
+        ({"规格": "500g×2袋 1kg"}, "袋", "2"),
         ({"规格": "500张 5包 2500张"}, "张", "2500"),
         ({"规格": "500张 5包 2500张"}, "包", "5"),
         # 医药：片数分板时按板数连乘。
@@ -6046,7 +6048,7 @@ def test_purchase_space_separated_pack_counts_explain_the_conflict() -> None:
 
 @pytest.mark.parametrize(
     "label",
-    ["1kg 4桶 1kg/桶", "10kg 2袋 3kg/袋", "500g 2袋 2kg"],
+    ["1kg 4桶 1kg/桶", "10kg 2袋 3kg/袋", "500g 2袋 2kg", "500g×2袋 3kg"],
 )
 def test_purchase_mismatched_total_and_per_pack_explain_the_numbers(label: str) -> None:
     from models.sku import SKU

@@ -151,6 +151,12 @@ _PER_COUNT_TOTAL = re.compile(
     rf"^(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s+(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})"
     rf"\s+(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})$"
 )
+# 「500g×2袋 1kg」把袋装组合与总量写在同一格，总量一致时按组合件数换算。
+_COMBO_WRITTEN_TOTAL = re.compile(
+    rf"^(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s*[×xX*＊]\s*"
+    rf"(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})\s+"
+    rf"(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})$"
+)
 # 「500g+500g」「1kg+500g」这类把两份数量相加写在同一个字段里。
 _PLUS_AMOUNTS = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[+＋]\s*({_NUMBER})\s*({_UNIT})\s*"
@@ -2051,6 +2057,22 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 text, Fraction(per_total["per"]), per_total["punit"],
                 count, per_total["cunit"],
             )
+    if combo_total := _COMBO_WRITTEN_TOTAL.fullmatch(normalized):
+        per_kind, per_scale = _unit(combo_total["punit"])
+        total_kind, total_scale = _unit(combo_total["tunit"])
+        count = _positive_integer(combo_total["count"], minimum=1)
+        if (
+            per_kind == total_kind
+            and _known_amount_unit(combo_total["punit"])
+            and count is not None
+            and Fraction(combo_total["per"]) * per_scale * count
+            == Fraction(combo_total["total"]) * total_scale
+        ):
+            # 「500g×2袋 1kg」袋装组合与末尾总量一致时按两袋读取。
+            return _ParsedLabel(
+                text, Fraction(combo_total["per"]), combo_total["punit"],
+                count, combo_total["cunit"],
+            )
     if folded := _parse_folded_chain(text, normalized):
         # 「500g/袋，2袋/盒，12盒/箱」按每层件数连乘、整箱收尾读取。
         return folded
@@ -3088,7 +3110,7 @@ def _conflicting_total_note(sku: SKU) -> str | None:
             " ",
             unicodedata.normalize("NFKC", raw),
         ).strip()
-        for pattern in (_TOTAL_COUNT_PER, _PER_COUNT_TOTAL):
+        for pattern in (_TOTAL_COUNT_PER, _PER_COUNT_TOTAL, _COMBO_WRITTEN_TOTAL):
             match = pattern.search(text)
             if match is None:
                 continue
