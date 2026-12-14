@@ -698,6 +698,7 @@ class SearchService:
             "observed_sku_prices", "observed_store_terms", "observed_hardware_specs",
             "verified_delivery_region",
             "verified_sku_attributes",
+            "verified_condition",
             "verification_stage",
             "verification_error",
         ):

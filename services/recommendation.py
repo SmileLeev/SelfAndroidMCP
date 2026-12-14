@@ -220,6 +220,7 @@ def collect_purchase_evidence(
     product.price_verified = False
     product.specifications.pop("verified_delivery_region", None)
     product.specifications.pop("verified_sku_attributes", None)
+    product.specifications.pop("verified_condition", None)
     prices = detail.specifications.get("observed_sku_prices")
     if prices:
         product.specifications["observed_sku_prices"] = prices
@@ -273,7 +274,9 @@ def collect_purchase_evidence(
                         f"与采购条件「{labels[request.condition]}」不符"
                     ),
                 })
-            elif observed != request.condition:
+            elif observed == request.condition:
+                product.specifications["verified_condition"] = observed
+            else:
                 evidence.pop("condition", None)
 
     for tag in set(request.preferred_service_tags):
@@ -596,6 +599,8 @@ def classify_purchase(
         if "delivery" in missing:
             product.specifications.pop("verified_delivery_region", None)
             product.shipping = None
+        if "condition" in missing:
+            product.specifications.pop("verified_condition", None)
         if any(key in missing for key in ("sku", "delivery", "total")):
             product.actual_price = None
             product.purchase_price = None
@@ -707,6 +712,7 @@ def classify_purchase(
         return {
             "title": product.title,
             "shop_name": product.shop_name,
+            "condition": product.specifications.get("verified_condition"),
             "sku": dict(product.specifications.get("verified_sku_attributes") or {}),
             "packages": breakdown.packages if breakdown else None,
             "quantity": breakdown.quantity if breakdown else None,
