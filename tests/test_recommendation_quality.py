@@ -2504,6 +2504,32 @@ def test_purchase_size_converts_only_compatible_units(
     assert amount == (Fraction(expected) if expected is not None else None)
 
 
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"数量": "500张", "包装": "3包"}, "张", "1500"),
+        ({"数量": "500张", "包装": "3包"}, "包", "3"),
+        ({"净含量": "500g", "包装": "2袋"}, "g", "1000"),
+        ({"包装量": "500g/袋", "包装": "2袋"}, "g", "1000"),
+        ({"数量": "500张", "规格": "500张/包"}, "张", "500"),
+        ({"规格": "500张/包", "包装": "3包"}, "张", "1500"),
+        ({"数量": "500张", "包装": "3包", "装箱": "20箱"}, "张", None),
+        ({"规格": "12GB"}, "张", "1"),
+    ],
+)
+def test_purchase_size_combines_pack_multiplier_attributes(
+    attributes: dict[str, str], target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="pack", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (Fraction(expected) if expected is not None else None)
+
+
 def test_purchase_weight_in_jin_keeps_a_one_shot_orderable_offer() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
@@ -2630,6 +2656,38 @@ def test_purchase_boxed_combo_package_becomes_a_one_shot_orderable_offer() -> No
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (2, 20000, "张")
     assert (choice.unit_price, choice.total) == (0.01, 200)
+
+
+def test_purchase_attributes_split_into_size_and_pack_count_stay_orderable() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=3000, unit="张", region="测试地区")
+    product = Product(
+        platform="taobao", title="晨光 A4 打印纸 500张", product_id="659",
+        product_url="https://item.taobao.com/item.htm?id=659",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="晨光 A4 打印纸 500张复印纸", product_id="659",
+        product_url="https://item.taobao.com/item.htm?id=659", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="split", attributes={"数量": "500张", "包装": "3包"}, selected=True,
+        available=True, price=30, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 3000, "张")
+    assert (choice.unit_price, choice.total) == (0.02, 60)
 
 
 def test_purchase_boxed_combo_matches_a_detail_quantity_counted_in_packs() -> None:
