@@ -1185,6 +1185,56 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 )
             ]
 
+    class PrefixedStageAdapter(PurchaseAdapter):
+        """按克采购带奶粉段数前缀的规格时回放真实 stdio 结果。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="婴儿奶粉 1段",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="prefixed-stage",
+                    attributes={"规格": "1段 400g×2"},
+                    selected=True,
+                    available=True,
+                    price=20,
+                    price_verified=True,
+                )
+            ]
+
+    class ContainerSuffixAdapter(PurchaseAdapter):
+        """按千克采购只写容器后缀的洗衣液面板时回放真实 stdio 结果。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="洗衣液 3kg 桶装",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="container-suffix",
+                    attributes={"规格": "3kg", "包装": "桶装"},
+                    selected=True,
+                    available=True,
+                    price=30,
+                    price_verified=True,
+                )
+            ]
+
     def run(request: dict, adapter_type: type[FakeAdapter] = PurchaseAdapter) -> Run:
         adapter = adapter_type(load_fixture("taobao_list.xml"))
         service, _, _ = _service(adapter)
@@ -1243,6 +1293,24 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
         },
         ApproximateAdapter,
     )
+    stage_request = {"platforms": ["taobao"], "keyword": "奶粉"}
+    stage_baseline = run(stage_request, PrefixedStageAdapter)
+    stage_candidate = run(
+        {
+            **stage_request,
+            "purchase": {"region": "测试地区", "unit": "g", "quantity": 1000},
+        },
+        PrefixedStageAdapter,
+    )
+    container_request = {"platforms": ["taobao"], "keyword": "洗衣液"}
+    container_baseline = run(container_request, ContainerSuffixAdapter)
+    container_candidate = run(
+        {
+            **container_request,
+            "purchase": {"region": "测试地区", "unit": "kg", "quantity": 4},
+        },
+        ContainerSuffixAdapter,
+    )
     comparison = Comparison(
         budget=Budget(
             platforms={"taobao"},
@@ -1277,16 +1345,28 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 baseline=approximate_baseline,
                 candidate=approximate_candidate,
             ),
+            # 带段数前缀的奶粉按克采购，首条建议就是 1000 克的可下单报价。
+            "带段数前缀的奶粉按克采购": Sample(
+                offers={"verified": OfferLabel(status="purchasable", total=Decimal("42"))},
+                baseline=stage_baseline,
+                candidate=stage_candidate,
+            ),
+            # 只写容器后缀的洗衣液按千克采购，首条建议就是 4 千克的可下单报价。
+            "只写容器后缀的洗衣液按千克采购": Sample(
+                offers={"verified": OfferLabel(status="purchasable", total=Decimal("62"))},
+                baseline=container_baseline,
+                candidate=container_candidate,
+            ),
         },
     )
     old, new = score(comparison, "baseline"), score(comparison, "candidate")
     assert old["unverified_recommendations"]["numerator"] == 1
     assert new["unverified_recommendations"]["numerator"] == 0
     assert old["top3_purchasable_hits"] == new["top3_purchasable_hits"]
-    # 首条建议在四条任务上都是可购买报价。
-    assert new["top1_purchasable_hits"] == {"numerator": 4, "denominator": 4, "rate": 1.0}
-    # 按袋、按盒、按克采购的成交总价与人工标注一致，简化检索的原价不算命中最低价。
-    assert new["confirmed_price_accuracy"]["numerator"] == 4
+    # 首条建议在六条任务上都是可购买报价。
+    assert new["top1_purchasable_hits"] == {"numerator": 6, "denominator": 6, "rate": 1.0}
+    # 各面板换算后的成交总价与人工标注一致，简化检索的原价不算命中最低价。
+    assert new["confirmed_price_accuracy"]["numerator"] == 6
     assert old["confirmed_price_accuracy"]["numerator"] == 1
-    assert new["lowest_verified_price_hits"]["numerator"] == 4
+    assert new["lowest_verified_price_hits"]["numerator"] == 6
     assert old["lowest_verified_price_hits"]["numerator"] == 1
