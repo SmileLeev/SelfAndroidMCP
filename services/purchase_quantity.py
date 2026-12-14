@@ -110,7 +110,8 @@ _CHAIN_BOX_LABEL = re.compile(
     rf"(?:\s*[×xX*＊]\s*|\s+)({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*"
 )
 _TOTAL_AMOUNT_TAIL = re.compile(
-    rf"^(?P<base>.+?)\s*(?:共|总|合计|总共)\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})$"
+    rf"^(?P<base>.+?)\s*[，,;；]?\s*(?:共|总|合计|总共)\s*"
+    rf"(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
 _CARTON_TAIL_LABEL = re.compile(
     rf"^(?P<base>.+?)\s*[×xX*＊]?\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
@@ -123,7 +124,7 @@ _TOTAL_COUNT_TAIL = re.compile(
     rf"^(?P<base>.+?)\s*[，,;；]?\s*(?:共|总|合计|总共)\s*"
     rf"(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
-_TOTAL_COUNT_SEGMENT = re.compile(
+_TOTAL_SEGMENT = re.compile(
     rf"(?:共|总|合计|总共)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})"
 )
 _EACH_THEN_TOTAL = re.compile(
@@ -1388,9 +1389,9 @@ def _roll_length_label(text: str, normalized: str) -> _ParsedLabel | None:
     )
 
 
-def _total_count_chain_parts(normalized: str) -> tuple[str, re.Match[str]] | None:
-    """拆出总件数与其余每层说明，供换序解析和冲突复核共用。"""
-    total = _TOTAL_COUNT_SEGMENT.search(normalized)
+def _total_chain_parts(normalized: str) -> tuple[str, re.Match[str]] | None:
+    """拆出总量或总件数与其余每层说明，供换序解析和冲突复核共用。"""
+    total = _TOTAL_SEGMENT.search(normalized)
     if total is None:
         return None
     before = normalized[: total.start()].rstrip(" \t，,;；")
@@ -1730,17 +1731,17 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             ):
                 # 末尾只是用同一计量复核每件含量，组合件数仍按前面的标注读取。
                 return _ParsedLabel(text, *base[1:])
-    if (total_parts := _total_count_chain_parts(normalized)) is not None:
+    if (total_parts := _total_chain_parts(normalized)) is not None:
         chain, total_count = total_parts
         if (
             total_count.end() < len(normalized)
             and (
                 _is_multiplier(total_count["unit"])
                 or _bare_unit(total_count["unit"]) in _COUNT_UNITS
+                or _physical_unit(total_count["unit"])
             )
         ):
-            # 「共2盒 每盒3片 每片500g」及总件数夹在每层说明中间时，
-            # 移到末尾复用同一层级和总件数一致性校验，不按单侧复核阻挡报价。
+            # 总量或总件数写在每层说明之前或中间时，移到末尾复用同一一致性校验。
             if counted := _parse_label(f"{chain} {total_count.group(0)}"):
                 return _ParsedLabel(text, *counted[1:])
     if (total_lead := _TOTAL_LEAD_AMOUNT.fullmatch(normalized)) is not None:
@@ -2070,10 +2071,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 return _ParsedLabel(text, *merged[1:])
     if (total_amount := _TOTAL_AMOUNT_TAIL.fullmatch(normalized)) is not None:
         # 「500g×12袋 共6000g」末尾补的总量与标注换算一致时按标注读取。
-        base_label = _parse_label(total_amount["base"].strip())
+        base = total_amount["base"].strip()
+        base_label = _parse_label(base)
         if base_label is not None and _physical_unit(total_amount["unit"]):
             stated = Fraction(total_amount["amount"]) * _unit(total_amount["unit"])[1]
-            if _unit(base_label.unit)[0] not in {"mass", "volume", "length", "area"}:
+            base_kind = _unit(base_label.unit)[0]
+            if base_kind not in {"mass", "volume", "length", "area"}:
                 # 「20小包 共500g」只写了件数与总量时，按总量平摊到每件。
                 pieces = base_label.total
                 if (
@@ -2088,8 +2091,26 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                         total_amount["unit"], int(pieces), base_label.unit,
                     )
                 return None
-            if stated != _canonical_total(base_label)[0]:
-                # 总量与标注对不上时保持待确认，不按任一侧静默换算。
+            if _unit(total_amount["unit"])[0] != base_kind:
+                # 同数值的不同计量维度不能互相复核，例如 1500g 与 1500ml。
+                return None
+            canonical = _canonical_total(base_label)[0]
+            if stated != canonical:
+                if (
+                    _EACH_CHAIN.fullmatch(base) is not None
+                    and base_label.outer_unit is not None
+                    and base_label.outer_count == 1
+                    and canonical > 0
+                ):
+                    ratio = stated / canonical
+                    if ratio.denominator == 1 and ratio >= 1:
+                        counted = _parse_label(
+                            f"{base} 共{ratio}{base_label.outer_unit}"
+                        )
+                        if counted is not None:
+                            # 总量是每盒总量的整数倍时，复用外层件数解析同步放大各层。
+                            return _ParsedLabel(text, *counted[1:])
+                # 总量不能折算成整数外层时保持待确认，不按任一侧静默换算。
                 return None
             return _ParsedLabel(text, *base_label[1:])
     if (jin_liang := _JIN_LIANG.fullmatch(normalized)) is not None:
@@ -3698,7 +3719,7 @@ def _has_unreadable_count_structure(sku: SKU) -> bool:
         text = _label_text(raw, key_unit)
         normalized = unicodedata.normalize("NFKC", text)
         if _parse_label(text) is None and (
-            _total_count_chain_parts(normalized) is not None
+            _total_chain_parts(normalized) is not None
             or _COUNT_STRUCTURE.search(normalized)
             or _added_quantity_structure(text)
         ):
@@ -3821,7 +3842,7 @@ def _conflicting_each_container_note(sku: SKU) -> str | None:
         text = unicodedata.normalize("NFKC", raw)
         if _parse_label(text) is not None:
             continue
-        if _total_count_chain_parts(text) is not None:
+        if _total_chain_parts(text) is not None:
             # 总件数与每层说明的关系由总件数冲突说明，不能误报成单侧每件复核。
             continue
         base = review = None
@@ -3896,12 +3917,17 @@ def _conflicting_total_note(sku: SKU) -> str | None:
             unicodedata.normalize("NFKC", raw),
         ).strip()
         if _parse_label(text) is None and (
-            total_parts := _total_count_chain_parts(text)
+            total_parts := _total_chain_parts(text)
         ) is not None:
             chain, total = total_parts
             if _parse_label(chain) is not None:
+                total_name = (
+                    "总量"
+                    if _unit(total["unit"])[0] in {"mass", "volume", "length", "area"}
+                    else "总件数"
+                )
                 return (
-                    f"规格面板每层说明「{chain}」与总件数「{total.group(0)}」对不上，"
+                    f"规格面板每层说明「{chain}」与{total_name}「{total.group(0)}」对不上，"
                     "读不出一份规格的件数与容量；需在规格面板确认"
                 )
         total_count = _TOTAL_COUNT_TAIL.fullmatch(text)
