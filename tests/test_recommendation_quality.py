@@ -6950,6 +6950,49 @@ def test_purchase_promo_suffix_labels_are_read(
     assert amount == Fraction(expected)
 
 
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        # 单件容量包在括号里再写件数时，仍是「容量×件数」的一份规格。
+        ({"包装量": "(500g)×2"}, "g", "1000"),
+        ({"包装量": "（500g）×2"}, "g", "1000"),
+        ({"包装量": "(500ml)*6"}, "毫升", "3000"),
+        # 括号里重复已标的袋数只是复核，一份规格仍是 2 袋。
+        ({"包装量": "500g×2袋（2袋）"}, "g", "1000"),
+        ({"包装量": "500g×2袋（2袋）"}, "袋", "2"),
+        # 末尾重复箱内件数只是复核，一份规格仍按整箱读取。
+        ({"包装量": "500ml×12瓶 1箱 12瓶"}, "瓶", "12"),
+        ({"包装量": "500ml×12瓶 1箱 12瓶"}, "毫升", "6000"),
+        ({"包装量": "500ml×12瓶 1箱 12瓶"}, "箱", "1"),
+        # 先写总量、再写组合件数时，两者一致就按组合件数读取。
+        ({"包装量": "2斤 500g×2"}, "g", "1000"),
+        ({"包装量": "2斤 500g×2袋"}, "g", "1000"),
+        ({"包装量": "2斤 500g×2袋"}, "袋", "2"),
+    ],
+)
+def test_purchase_redundant_annotations_keep_one_size(
+    label: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="redundant", attributes=label)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize("label", ["2斤 500g×3", "500g 1kg×2"])
+def test_purchase_total_conflicting_with_the_combo_stays_pending(label: str) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="redundant-conflict", attributes={"包装量": label})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="g"), None)
+    assert reason is not None
+
+
 @pytest.mark.parametrize("label", ["500g×2袋(含赠品200g)", "500g×2袋+赠品200g"])
 def test_purchase_quantity_with_a_gift_amount_is_not_guessed(label: str) -> None:
     from models.sku import SKU

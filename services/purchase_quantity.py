@@ -141,6 +141,20 @@ _TOTAL_THEN_EACH = re.compile(
     rf"^(?:共|总|合计|总共)\s*(?P<total>{_NUMBER})\s*(?P<per_unit>{_UNIT})"
     rf"\s*每\s*(?P=per_unit)\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
+# 「(500g)×2」「（500ml）*6」把单件容量包在括号里再写件数。
+_PAREN_AMOUNT_TIMES = re.compile(
+    rf"^\s*[(（]\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})\s*[)）]\s*"
+    rf"[×xX*＊]\s*(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})?\s*$"
+)
+# 「2斤 500g×2袋」先写总量、再写组合件数，两者一致时按组合读取。
+_TOTAL_THEN_COMBO = re.compile(
+    rf"^(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})\s+(?P<combo>.+?[×xX*＊].+)$"
+)
+# 「500ml×12瓶 1箱 12瓶」末尾重复箱内件数只是复核，不再当成第二层件数。
+_LAYERED_COUNT_REPEAT = re.compile(
+    rf"^(?P<base>.+?[×xX*＊]\s*(?P<inner>{_NUMBER})\s*(?P<unit>{_UNIT})"
+    rf"\s+{_NUMBER}\s*(?:箱|件|提|桶)\s+)(?P<again>{_NUMBER})\s*(?P=unit)$"
+)
 # 「10kg 2袋 5kg/袋」先写总量、再写件数与每件容量。
 _TOTAL_COUNT_PER = re.compile(
     rf"^(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})\s+(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})"
@@ -532,6 +546,16 @@ def _expand_tail_parens(text: str) -> str | None:
         ):
             # 「500g×2袋（2袋/盒）」括号里复核每盒袋数，一份规格就是一盒。
             return f"{outer}/{inner_label.pack_unit}"
+        if (
+            inner_label.pack_unit is None
+            and inner_label.count == 1
+            and outer_label.pack_unit is not None
+            and outer_label.outer_unit is None
+            and _same_pack_unit(outer_label.pack_unit, inner_label.unit)
+            and inner_label.amount == outer_label.count
+        ):
+            # 「500g×2袋（2袋）」括号里只是复核已标的袋数，一份规格仍是 2 袋。
+            return outer
         return None
     if inner_label.count > 1 or inner_label.outer_unit is not None:
         # 「1.5kg（500g×3袋）」外层是总量、括号内是包装组成，按组成读取。
@@ -1224,6 +1248,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = _DOUBLE_CONTAINER.sub("2", normalized)
     # 「12片装×4盒」「80抽装×3包」里的「装」只是包装说明，去掉后按件数乘包装读取。
     normalized = _PACKAGING_SUFFIX_BEFORE_TIMES.sub(r"\1", normalized)
+    if (paren_times := _PAREN_AMOUNT_TIMES.fullmatch(normalized)) is not None:
+        # 「(500g)×2」把单件容量包在括号里再写件数，按「500g×2」读取。
+        normalized = (
+            f"{paren_times['amount']}{paren_times['unit']}×"
+            f"{paren_times['count']}{paren_times['cunit'] or ''}"
+        )
     # 「500ml×12瓶+开瓶器」里附加的配件不含数量，去掉后按已标的瓶数读取；
     # 带数字的「+赠品200g」仍保持待确认，避免把赠品量算进成交件数。
     if re.search(r"\d", normalized):
@@ -1451,6 +1481,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         normalized = f"{boxed[1].strip()}×{boxed[2]}{boxed[3]}/箱"
     # 「12瓶 整箱」把整箱说明用空格隔开时按「12瓶整箱」读取。
     normalized = re.sub(r"\s+整箱$", "整箱", normalized)
+    if (repeated := _LAYERED_COUNT_REPEAT.match(normalized)) is not None:
+        if Fraction(repeated["inner"]) == Fraction(repeated["again"]):
+            # 「500ml×12瓶 1箱 12瓶」末尾重复的箱内件数与已标件数一致，只是复核。
+            normalized = repeated["base"].strip()
     if (total_lead := _TOTAL_LEAD_AMOUNT.fullmatch(normalized)) is not None:
         if (lead_label := _total_lead_label(text, total_lead)) is not None:
             return lead_label
@@ -1498,6 +1532,24 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         else:
             # 「每袋20g 每瓶10ml」两层量词对不上，读不出每层件数。
             return None
+    if (total_combo := _TOTAL_THEN_COMBO.fullmatch(normalized)) is not None:
+        total_label = _parse_label(
+            f"{total_combo['total']}{total_combo['tunit']}"
+        )
+        combo_label = _parse_label(total_combo["combo"])
+        if (
+            total_label is not None
+            and combo_label is not None
+            and _physical_unit(total_combo["tunit"])
+        ):
+            total_value = _canonical_total(total_label)
+            combo_value = _canonical_total(combo_label)
+            if total_value == combo_value:
+                # 「2斤 500g×2袋」同时写了总量与组合，两者一致时按组合件数读取。
+                return _ParsedLabel(text, *combo_label[1:])
+            if total_value[1] == combo_value[1]:
+                # 「500g 1kg×2」总量与组合件数对不上，读不出一份规格的真实容量。
+                return None
     if space_chain := _SPACE_CHAIN_LABEL.fullmatch(normalized):
         chain_units = (space_chain[2], space_chain[4], space_chain[6])
         if all(
