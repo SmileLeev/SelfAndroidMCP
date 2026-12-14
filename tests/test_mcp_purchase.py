@@ -842,6 +842,61 @@ def test_stdio_purchase_contract_keeps_pending_offers_out_of_verified_ranking() 
     assert "purchase" not in json.loads(legacy["result"]["content"][0]["text"])
 
 
+def test_stdio_purchase_returns_one_shot_offer_for_a_two_layer_spec() -> None:
+    class LayeredAdapter(PurchaseAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="抽纸整箱装",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="layered",
+                    attributes={"规格": "12盒×2袋×500g/箱"},
+                    selected=True,
+                    available=True,
+                    price=10,
+                    price_verified=True,
+                )
+            ]
+
+    adapter = LayeredAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    server = McpServer(tool_specs(lambda: service, lambda: adapter.device))
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "searchProducts",
+            "arguments": {
+                "platforms": ["taobao"],
+                "keyword": "抽纸",
+                "purchase": {"region": "测试地区", "unit": "袋"},
+            },
+        },
+    }
+    stdout = io.StringIO()
+    server.serve(io.StringIO(json.dumps(message) + "\n"), stdout)
+    response = json.loads(stdout.getvalue())["result"]
+    assert not response["isError"]
+    purchase = json.loads(response["content"][0]["text"])["purchase"]
+
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"]
+    (choice,) = purchase["choices"]
+    # 一箱 12 盒、每盒 2 袋，按袋采购一次即给出 24 袋与总价。
+    assert choice["sku"] == {"规格": "12盒×2袋×500g/箱"}
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 24, "袋")
+    assert (choice["unit_price"], choice["total"]) == (0.5, 12)
+
+
 def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
     from decimal import Decimal
 
