@@ -48,7 +48,15 @@ _STAGE_ACTIONS = {
         "有商品链接时可用 verifyPrice 复核，或重新检索后再核价"
     ),
     "verification_error": "核价读取失败，可重试该商品或改用商品链接核价",
-    "evidence_collected": "详情已打开但证据不完整，请按 checks 补齐后重试",
+    "opening_detail": (
+        "详情页未能打开；若设备上出现验证码或安全验证，"
+        "完成验证后调用 resumeSearch 续采并重新核价"
+    ),
+    "reading_detail": (
+        "详情页读取中断；若设备上出现验证码或安全验证，"
+        "完成验证后调用 resumeSearch 续采并重新核价"
+    ),
+    "evidence_collected": "详情已打开但证据不完整，请按 checks 补齐后重新核价",
     "evidence_stale": "证据已过期，请重新检索该商品，或用商品链接调用 verifyPrice 复核",
 }
 
@@ -754,11 +762,17 @@ def result_next_action(
     if status == "verified":
         return hidden_choices
     if pending:
-        actions = {item.next_action for item in pending}
-        if len(actions) == 1 and (action := next(iter(actions))):
-            summary = f"{len(pending)} 个候选均待确认：{action}"
+        actions = {item.next_action for item in pending if item.next_action}
+        if len(actions) == 1 and all(item.next_action for item in pending):
+            summary = f"{len(pending)} 个候选均待确认：{next(iter(actions))}"
+        elif actions:
+            summary = (
+                f"有 {len(pending)} 个候选待确认，按 pending 各项的 next_action 与 checks 逐项复核"
+            )
         else:
-            summary = f"有 {len(pending)} 个候选待确认，按 pending 各项的 next_action 逐项复核"
+            summary = (
+                f"有 {len(pending)} 个候选待确认，按 pending 各项的 checks 补齐证据后重新核价"
+            )
         if omitted:
             summary += f"；另有 {omitted} 个待确认项因 limit 未展示"
         if hidden_choices:

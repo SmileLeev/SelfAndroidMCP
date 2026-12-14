@@ -919,7 +919,7 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 333 passed（含 OpenCV 模板测试）
+python3 -m pytest      # 335 passed（含 OpenCV 模板测试）
 python3 -m ruff check .  # All checks passed
 ```
 
@@ -968,7 +968,7 @@ python3 -m ruff check .  # All checks passed
 
 京东详情中观察到的会员价、新人价、参考价和换新估价保留在 `specifications.observed_sku_prices`。核实普通商品价格后，工具会采用目标地区配送行明确显示的无条件免邮或运费金额计算总价。配送状态已确认但运费缺失时，待核验项会指出仍需查看运费。
 
-在 `purchase.choices` 中可查看最低已核实价和备选，`rank` 对应 `products` 的顺序。每项会带上 `title`、`shop_name`、`condition`（已核实新旧状态）、`delivery_region`（已核实配送地区）、`sku`（已核实规格）、`packages`、`quantity`、`unit`、`unit_price`、`shipping`、`base_total`、`applied_promotion`、`applied_discount` 与 `conditional_totals`，配合 `product_url` 可直接下单；总价用到优惠时可直接说明优惠名称与金额，资格未确认的更低总额列在 `conditional_totals` 并要求先确认条件。商品身份已核实时，`title` 与 `shop_name` 采用详情页读到的值，避免列表卡片的截断标题进入下单建议；详情标题只是页签、按钮或平台名时 `title` 为 `null`，不把页面文案当作商品名；此时只要链接、已选规格、库存、配送与总价都已核实，仍按 `sku` 与链接给出可下单建议。列表卡片未带商品编号但链接已核实时，`product_id` 会从已核实链接解析填充；短链无法解析时使用身份证据中记录的详情商品编号。总价相同的报价可用 `purchase.preferred_service_tags` 指定售后偏好。只有有时效内证据的偏好参与排序。待确认商品的复核动作见 `purchase.pending[].checks`；未完成核价时，`verification_stage` 与 `next_action` 会说明是核价次数耗尽、时间预算耗尽、未启用核价、卡片无法定位还是读取失败，以及下一步怎么做。详情已打开但证据不全时同样返回 `evidence_collected` 阶段和下一步动作。全部必需证据都已过期时，阶段记为 `evidence_stale`，`next_action` 提示重新检索或用商品链接调用 `verifyPrice`；规格或配送证据过期导致总价失效时，`checks.total` 直接说明依赖字段已过期、原总价需重新核定。未提供 `purchase.region` 时，配送项会直接提示补充地区；详情页读到的配送地区与请求不一致时，会在 `checks.delivery` 中同时给出两个地区。规格未匹配时会指出页面当前选中的规格，便于一次复核。链接证据缺失时，`checks.link` 区分“未读到商品链接”和“读到的链接不是有效 https 地址”，并分别给出重新核价或 `verifyPrice` 的下一步。
+在 `purchase.choices` 中可查看最低已核实价和备选，`rank` 对应 `products` 的顺序。每项会带上 `title`、`shop_name`、`condition`（已核实新旧状态）、`delivery_region`（已核实配送地区）、`sku`（已核实规格）、`packages`、`quantity`、`unit`、`unit_price`、`shipping`、`base_total`、`applied_promotion`、`applied_discount` 与 `conditional_totals`，配合 `product_url` 可直接下单；总价用到优惠时可直接说明优惠名称与金额，资格未确认的更低总额列在 `conditional_totals` 并要求先确认条件。商品身份已核实时，`title` 与 `shop_name` 采用详情页读到的值，避免列表卡片的截断标题进入下单建议；详情标题只是页签、按钮或平台名时 `title` 为 `null`，不把页面文案当作商品名；此时只要链接、已选规格、库存、配送与总价都已核实，仍按 `sku` 与链接给出可下单建议。列表卡片未带商品编号但链接已核实时，`product_id` 会从已核实链接解析填充；短链无法解析时使用身份证据中记录的详情商品编号。总价相同的报价可用 `purchase.preferred_service_tags` 指定售后偏好。只有有时效内证据的偏好参与排序。待确认商品的复核动作见 `purchase.pending[].checks`；未完成核价时，`verification_stage` 与 `next_action` 会说明是核价次数耗尽、时间预算耗尽、未启用核价、卡片无法定位还是读取失败，以及下一步怎么做。详情已打开但证据不全时同样返回 `evidence_collected` 阶段和下一步动作；详情页打开或读取被平台验证打断时记为 `opening_detail` 或 `reading_detail`，`next_action` 提示完成设备上的验证后调用 `resumeSearch` 续采并重新核价；若待确认项都没有 `next_action`，汇总不再指向该字段，改为提示按 `checks` 补齐证据后重新核价。全部必需证据都已过期时，阶段记为 `evidence_stale`，`next_action` 提示重新检索或用商品链接调用 `verifyPrice`；规格或配送证据过期导致总价失效时，`checks.total` 直接说明依赖字段已过期、原总价需重新核定。未提供 `purchase.region` 时，配送项会直接提示补充地区；详情页读到的配送地区与请求不一致时，会在 `checks.delivery` 中同时给出两个地区。规格未匹配时会指出页面当前选中的规格，便于一次复核。链接证据缺失时，`checks.link` 区分“未读到商品链接”和“读到的链接不是有效 https 地址”，并分别给出重新核价或 `verifyPrice` 的下一步。
 
 提供 `purchase.quantity` 和 `purchase.unit` 后，系统会根据明确的包装量向上取整，并按实际购入数量计算单位价。质量和容量在同类单位间换算；按件计数的单位（件、个、台、套、张、块、条、瓶、盒等）在规格未标包装量时按一份规格一件计算，「2 张显卡」可单次给出包数与总价。缺少包装量或单位不兼容时，`checks.quantity` 直接说明是页面未标注单件容量、包装量读不出单件数量，还是与 `purchase.unit` 不能换算，并给出改用页面单位或按件计数的下一步。`purchase.sku` 的键值比对忽略全半角、空白、连字符和大小写，并把 `12G` 与 `12GB` 视为同一容量；型号写成 `RTX 3060` 或 `RTX3060` 均可匹配页面已选规格。
 

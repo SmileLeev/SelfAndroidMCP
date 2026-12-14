@@ -1778,6 +1778,8 @@ def test_purchase_choice_describes_an_orderable_offer() -> None:
     ("card_not_relocated", "商品链接"),
     ("verification_error", "重试"),
     ("evidence_collected", "checks"),
+    ("opening_detail", "resumeSearch"),
+    ("reading_detail", "resumeSearch"),
 ])
 def test_unverified_candidates_explain_the_blocking_stage(stage: str, needle: str) -> None:
     from services.recommendation import classify_purchase
@@ -2226,8 +2228,12 @@ def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> N
         result_next_action("pending", pending, [])
         == "2 个候选均待确认：确认目标地区运费后重试"
     )
-    assert "next_action 逐项复核" in result_next_action(
-        "pending", [pending[0].model_copy(update={"next_action": None})], []
+    orphan = [pending[0].model_copy(update={"next_action": None})]
+    orphan_summary = result_next_action("pending", orphan, [])
+    assert "next_action" not in orphan_summary
+    assert "checks" in orphan_summary
+    assert "next_action 与 checks" in result_next_action(
+        "pending", [pending[0], *orphan], []
     )
     assert result_next_action("verified", [], []) is None
     assert "scan_limit" in result_next_action("empty", [], [])
