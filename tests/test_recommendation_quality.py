@@ -7277,6 +7277,13 @@ def test_purchase_total_conflicting_with_the_combo_stays_pending(label: str) -> 
         ({"规格": "50ml/瓶+15ml/瓶×2瓶"}, "瓶", "3"),
         ({"规格": "50ml×2支+15ml×2支"}, "ml", "130"),
         ({"规格": "50ml×2支+15ml×2支"}, "支", "4"),
+        # 三项及以上同样按每一份明确写出的容量与容器件数求和。
+        ({"规格": "50ml+15ml+10ml"}, "ml", "75"),
+        ({"规格": "1kg+500g+250g"}, "g", "1750"),
+        ({"规格": "50ml×1支+15ml×2支+10ml×1支"}, "ml", "90"),
+        ({"规格": "50ml×1支+15ml×2支+10ml×1支"}, "支", "4"),
+        ({"规格": "50ml/瓶+15ml/瓶+10ml/瓶"}, "ml", "75"),
+        ({"规格": "50ml/瓶+15ml/瓶+10ml/瓶"}, "瓶", "3"),
     ],
 )
 def test_purchase_variant_pack_and_added_combo_are_read(
@@ -7301,6 +7308,27 @@ def test_purchase_added_combo_with_different_measurement_kinds_stays_pending(
 
     sku = SKU(sku_id="mixed-added-combo", attributes={"规格": label})
     assert package_in_request_units(sku, PurchaseRequirements(unit="ml"), None) is None
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit"),
+    [
+        ("50ml/瓶+0.5g/瓶+10ml/瓶", "瓶"),
+        ("50ml/瓶+15ml/袋+10ml/瓶", "瓶"),
+        ("50ml/瓶+15ml/袋+10ml/瓶", "袋"),
+        ("50ml+15ml+0.5g", "ml"),
+    ],
+)
+def test_purchase_unreadable_added_quantities_never_fall_back_to_one(
+    label: str, target_unit: str
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="unreadable-added-quantities", attributes={"规格": label})
+    request = PurchaseRequirements(unit=target_unit)
+    assert package_in_request_units(sku, request, None) is None
+    assert quantity_gap_reason(sku, request, None) is not None
 
 
 @pytest.mark.parametrize("label", ["500g×2袋(含赠品200g)", "500g×2袋+赠品200g"])

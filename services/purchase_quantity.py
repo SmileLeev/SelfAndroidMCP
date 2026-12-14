@@ -1827,32 +1827,47 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             return _ParsedLabel(text, total, first_label.unit)
     if re.search(r"[+＋]", normalized):
         parts = re.split(r"\s*[+＋]\s*", normalized)
-        if len(parts) == 2 and all(parts):
-            first = _parse_label(parts[0])
-            second = _parse_label(parts[1])
-            if (
-                first is not None
-                and second is not None
-                and first.pack_unit is not None
-                and second.pack_unit is not None
-                and first.outer_unit is None
-                and second.outer_unit is None
-                and not first.layers
-                and not second.layers
-                and _same_pack_unit(first.pack_unit, second.pack_unit)
-                and _unit(first.unit)[0] == _unit(second.unit)[0]
-                and _unit(first.unit)[0] in {"mass", "volume", "length"}
-            ):
+        if len(parts) >= 2 and all(parts):
+            added = [_parse_label(part) for part in parts]
+            if all(label is not None for label in added):
+                first = added[0]
+                kind = _unit(first.unit)[0]
                 first_scale = _unit(first.unit)[1]
-                second_scale = _unit(second.unit)[1]
-                total = (
-                    first.total * first_scale + second.total * second_scale
-                ) / first_scale
-                count = first.count + second.count
-                # 不同单件容量不能伪写成平均每件量；保留总量和明确的容器总件数。
-                return _ParsedLabel(
-                    text, total, first.unit, layers=((first.pack_unit, count),)
+                same_kind = all(
+                    _unit(label.unit)[0] == kind for label in added[1:]
                 )
+                total = sum(
+                    (
+                        label.total * _unit(label.unit)[1]
+                        for label in added
+                    ),
+                    Fraction(0),
+                ) / first_scale
+                if same_kind and all(
+                    label.pack_unit is None
+                    and label.outer_unit is None
+                    and label.count == 1
+                    and not label.layers
+                    for label in added
+                ):
+                    # 「50ml+15ml+10ml」只写了同计量单位的总量，逐项相加即可。
+                    return _ParsedLabel(text, total, first.unit)
+                if (
+                    kind in {"mass", "volume", "length"}
+                    and same_kind
+                    and all(
+                        label.pack_unit is not None
+                        and label.outer_unit is None
+                        and not label.layers
+                        and _same_pack_unit(first.pack_unit, label.pack_unit)
+                        for label in added
+                    )
+                ):
+                    count = sum(label.count for label in added)
+                    # 不同单件容量不能伪写成平均每件量；保留总量和明确的容器总件数。
+                    return _ParsedLabel(
+                        text, total, first.unit, layers=((first.pack_unit, count),)
+                    )
     if (repeat := _LAYERED_REPEAT.fullmatch(normalized)) is not None:
         # 「6瓶/箱 500ml×6」箱内件数与容量乘数一致时按整箱读取。
         if Fraction(repeat["count"]) == Fraction(repeat["again"]):
@@ -2777,6 +2792,22 @@ def _approximate_unit(value: str) -> bool:
     return any(word in unit for word in _APPROX_WORDS)
 
 
+def _added_quantity_structure(text: str) -> bool:
+    """相加的多段都写了数量时，读不出求和规则也不能回退成一份一件。"""
+    normalized = _AMOUNT_DESCRIPTOR.sub(
+        r"\1", unicodedata.normalize("NFKC", text)
+    )
+    parts = re.split(r"\s*[+＋]\s*", normalized)
+    if len(parts) < 2:
+        return False
+    quantity_parts = 0
+    for part in parts:
+        amounts = re.finditer(rf"{_NUMBER}\s*(?P<unit>{_UNIT})", part)
+        if any(_physical_unit(match["unit"]) for match in amounts):
+            quantity_parts += 1
+    return quantity_parts >= 2
+
+
 def _quantity_like(label: str) -> bool:
     """额外规格字段整段就是在描述数量时，读不出包装量不能按一份一件猜测。"""
     text = unicodedata.normalize("NFKC", label).strip()
@@ -3467,8 +3498,11 @@ def _unreadable_labels(sku: SKU) -> list[str]:
         if base in _LABEL_KEYS:
             if parsed is None:
                 labels.append(text)
-        elif base in _EXTRA_AMOUNT_KEYS and _quantity_like(text):
-            # 「约500张」「500张左右」会被解析成带修饰语的非计量单位，同样不可换算。
+        elif base in _EXTRA_AMOUNT_KEYS and (
+            _quantity_like(text) or _added_quantity_structure(text)
+        ):
+            # 「约500张」「500张左右」会被解析成带修饰语的非计量单位，同样不可换算；
+            # 多项相加读不出求和规则时也不能按一件猜测。
             if parsed is None or not _physical_unit(parsed.unit):
                 labels.append(text)
         elif parsed is None and _COUNT_STRUCTURE.search(
@@ -3491,8 +3525,9 @@ def _has_unreadable_count_structure(sku: SKU) -> bool:
             continue
         _, key_unit = _split_label_key(key)
         text = _label_text(raw, key_unit)
-        if _COUNT_STRUCTURE.search(
-            unicodedata.normalize("NFKC", text)
+        if (
+            _COUNT_STRUCTURE.search(unicodedata.normalize("NFKC", text))
+            or _added_quantity_structure(text)
         ) and _parse_label(text) is None:
             return True
     return False
