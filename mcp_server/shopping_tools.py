@@ -277,6 +277,9 @@ def tool_specs(
                 and detail.product_id == product.product_id
                 and url.scheme == "https"
                 and url.hostname
+                and product.purchase_evidence.get(
+                    "link", PurchaseEvidence()
+                ).status != "rejected"
             ):
                 product.purchase_evidence["link"] = PurchaseEvidence(
                     status="confirmed",
