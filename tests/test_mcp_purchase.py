@@ -966,6 +966,8 @@ def test_stdio_purchase_returns_one_shot_offer_for_a_two_layer_spec() -> None:
     [
         ({"规格": "0.25g×24粒/盒", "装箱": "10盒/箱"}, "粒", 1, 12, 1, 240),
         ({"规格": "100只/卷", "包装": "10卷/提", "装箱": "6提"}, "卷", 100, 30, 2, 120),
+        ({"净含量": "100g", "包装": "10袋/盒×4盒/箱"}, "盒", 10, 80, 3, 12),
+        ({"净含量": "330ml", "装箱": "6罐/中包×4中包/箱"}, "中包", 5, 40, 2, 8),
     ],
 )
 def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(

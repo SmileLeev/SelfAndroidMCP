@@ -3406,6 +3406,40 @@ def test_purchase_three_field_roll_chain_becomes_a_one_shot_orderable_offer() ->
     assert (choice.unit_price, choice.total) == (0.5, 60)
 
 
+def test_purchase_split_middle_box_chain_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=10, unit="盒", region="测试地区")
+    product = Product(
+        platform="taobao", title="坚果 100g", product_id="677",
+        product_url="https://item.taobao.com/item.htm?id=677",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="坚果 100g 整箱", product_id="677",
+        product_url="https://item.taobao.com/item.htm?id=677", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="middle-box-chain",
+        attributes={"净含量": "100g", "包装": "10袋/盒×4盒/箱"},
+        selected=True, available=True, price=80, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    # 一份规格是一整箱，含 4 盒，10 盒需要买 3 份。
+    assert (choice.packages, choice.quantity, choice.unit) == (3, 12, "盒")
+    assert (choice.unit_price, choice.total) == (20, 240)
+
+
 def test_purchase_folded_bag_layer_becomes_a_one_shot_orderable_offer() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
