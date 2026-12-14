@@ -2696,6 +2696,9 @@ def test_purchase_size_converts_only_compatible_units(
         ({"净含量": "330ml", "装箱": "6罐/中包×4中包/箱"}, "中包", "4"),
         ({"净含量": "330ml", "装箱": "6罐/中包×4中包/箱"}, "箱", "1"),
         ({"净含量": "330ml", "装箱": "6罐/中包×4中包/箱"}, "毫升", "7920"),
+        # 页面只写「整箱装」时可按箱采购，但箱内件数仍未知。
+        ({"净含量": "500g", "包装": "整箱装"}, "箱", "1"),
+        ({"净含量": "500g", "包装": "整箱装"}, "袋", None),
     ],
 )
 def test_purchase_size_combines_pack_multiplier_attributes(
@@ -4175,6 +4178,20 @@ def test_purchase_quantity_gap_explains_what_to_confirm(
     assert needle in pending.checks["total"]
     assert "省略 purchase.unit" in pending.checks["quantity"]
     assert "省略 purchase.unit" in pending.checks["total"]
+
+
+def test_purchase_whole_box_without_inner_count_explains_the_gap() -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="whole-box", attributes={"净含量": "500g", "包装": "整箱装"})
+    # 页面只写整箱装时，一份规格就是一整箱。
+    assert package_in_request_units(sku, PurchaseRequirements(unit="箱"), None) == Fraction(1)
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="袋"), None)
+    assert reason is not None
+    assert "未写箱内「袋」数" in reason
 
 
 def test_purchase_resume_keeps_verification_budget_after_later_page_failure() -> None:

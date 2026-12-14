@@ -1412,6 +1412,16 @@ def _is_whole_box_key(base: str) -> bool:
     return any(word in base for word in ("整箱", "每箱", "装箱"))
 
 
+def _whole_box_without_layers(sku: SKU, labels: list[_ParsedLabel]) -> bool:
+    """页面只写「整箱装」、没写任何包装层时，箱内件数仍然未知。"""
+    if any(label.pack_unit is not None or label.outer_unit is not None for label in labels):
+        return False
+    return any(
+        isinstance(raw, str) and _is_whole_box_text(raw)
+        for raw in sku.attributes.values()
+    )
+
+
 def _mark_whole_box(label: _ParsedLabel) -> _ParsedLabel:
     """已说明整箱时，含多件内层包装的一份规格就是一整箱。"""
     if label.outer_unit is not None or label.pack_unit is None or label.count <= 1:
@@ -1854,6 +1864,7 @@ def _package_amount(
             "也可省略 purchase.unit 按整份规格购买"
         )
     label = labels[0] if labels else None
+    whole_box_only = label is not None and _whole_box_without_layers(sku, labels)
     if label is not None and _approximate_unit(label.unit):
         return None, (
             f"规格面板包装量「{label.text}」带约数，读不出单件数量，需在规格面板确认"
@@ -1930,6 +1941,14 @@ def _package_amount(
     elif target in _ITEM_UNITS:
         # 按件数采购时，一份规格就是一件，规格里标注的净含量不改变件数。
         converted = Fraction(1)
+    elif whole_box_only and _unit(request.unit)[0] in _WHOLE_CARTON_UNIT_COUNTS:
+        # 页面只写「整箱装」时，一份规格就是一整箱。
+        converted = Fraction(1)
+    elif whole_box_only:
+        return None, (
+            f"页面只标注了整箱装，未写箱内「{request.unit}」数，无法换算；"
+            "可改用「箱」或省略 purchase.unit 按整份规格购买"
+        )
     else:
         page_units = [
             candidate
