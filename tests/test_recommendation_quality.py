@@ -4070,3 +4070,35 @@ def test_purchase_item_unit_with_a_package_label_keeps_a_one_shot_order() -> Non
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (2, 2, "件")
     assert (choice.unit_price, choice.total) == (20, 40)
+
+
+def test_purchase_flat_combo_label_gives_a_one_shot_order_by_bottle() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=12, unit="瓶", region="测试地区")
+    product = Product(
+        platform="taobao", title="苏打水 330ml", product_id="662",
+        product_url="https://item.taobao.com/item.htm?id=662",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="苏打水 330ml 整箱装", product_id="662",
+        product_url="https://item.taobao.com/item.htm?id=662", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="carton", attributes={"规格": "1件6瓶", "净含量": "330ml"},
+        selected=True, available=True, price=30, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 12, "瓶")
+    assert (choice.unit_price, choice.total) == (5, 60)
