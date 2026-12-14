@@ -77,6 +77,15 @@ _COUNT_THEN_BOX_LABEL = re.compile(
 _INNER_BOX_FIRST_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
 )
+# 「4片 1.44㎡/箱」：先写箱内片数，再写每箱覆盖面积，两者都按一箱读取。
+_AREA_BOX_PIECES = re.compile(
+    rf"^(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})\s+"
+    rf"(?P<amount>{_NUMBER})\s*(?P<area>{_UNIT})\s*[/／]\s*(?P<box>{_UNIT})$"
+)
+# 「2.5㎡/卷」里的「㎡」「m²」经 NFKC 归一化后是「m2」，按平方米读取。
+_AREA_MARK = re.compile(
+    r"(?<=[0-9.])\s*(?P<unit>c?m)2(?![0-9a-zA-Z])", re.IGNORECASE
+)
 _CHAIN_BOX_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})"
     rf"(?:\s*[×xX*＊]\s*|\s+)({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*"
@@ -208,6 +217,11 @@ _UNITS: dict[str, tuple[str, int]] = {
     "公分": ("length", 10),
     "m": ("length", 1000),
     "米": ("length", 1000),
+    "cm2": ("area", 1),
+    "平方厘米": ("area", 1),
+    "m2": ("area", 10_000),
+    "平方米": ("area", 10_000),
+    "平米": ("area", 10_000),
 }
 
 # 一件商品按一个计量单位出售的量词：规格未标包装量时，一份规格就是一件。
@@ -1058,6 +1072,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
+    # 「2.5㎡/卷」「1.44m²/箱」归一化后是「m2」，按平方米读取。
+    normalized = _AREA_MARK.sub(
+        lambda match: "平方厘米" if match["unit"].casefold() == "cm" else "平方米",
+        normalized,
+    )
     # 「500g 双袋装」「双瓶装 500ml」是两件装，按「2袋装」读取。
     normalized = _DOUBLE_CONTAINER.sub("2", normalized)
     # 「1斤半」「2斤半」按 1.5 斤、2.5 斤读取。
@@ -1565,6 +1584,20 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 # 「袋装500g×2袋」前缀只是重复说明，按已标注读取。
                 return _ParsedLabel(text, *inner[1:])
             return _wrap_whole(text, inner, packed_unit)
+    if (area := _AREA_BOX_PIECES.fullmatch(normalized)) is not None:
+        count = _positive_integer(area["count"], minimum=1)
+        area_unit = _unit(area["area"])
+        if (
+            count is not None
+            and area["cunit"] in _COUNT_UNITS
+            and area_unit[0] == "area"
+            and area["box"] in _OUTERMOST_UNITS
+        ):
+            # 「4片 1.44㎡/箱」先写箱内片数、再写每箱覆盖面积，单件面积按一箱平摊。
+            return _ParsedLabel(
+                text, Fraction(area["amount"]) / count, area["area"], count,
+                area["cunit"], area["box"], 1,
+            )
     if match := _QUANTITY_LABEL.fullmatch(normalized):
         return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
     if match := _CHAIN_LABEL.fullmatch(normalized):

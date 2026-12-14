@@ -7219,3 +7219,48 @@ def test_purchase_whole_box_merges_with_the_bottle_size(
     sku = SKU(sku_id="box-and-size", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("2.5㎡/卷 3卷", "卷", "3"),
+        ("2.5㎡/卷 3卷", "平方米", "7.5"),
+        ("2.5m²/卷 3卷", "卷", "3"),
+        ("2.5平方米/卷 2卷", "平方米", "5"),
+    ],
+)
+def test_purchase_area_units_read_roll_coverage(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="area-roll", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("600×600mm 4片 1.44㎡/箱", "片", "4"),
+        ("600×600mm 4片 1.44㎡/箱", "箱", "1"),
+        ("600×600mm 4片 1.44㎡/箱", "平方米", "1.44"),
+        ("800×800mm 3片 1.92m²/箱", "片", "3"),
+        ("800×800mm 3片 1.92m²/箱", "片", "3"),
+    ],
+)
+def test_purchase_tile_box_reads_the_piece_count(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="tile", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
