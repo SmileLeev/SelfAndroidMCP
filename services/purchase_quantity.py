@@ -143,10 +143,12 @@ _PACK_CARTON_CONFLICT = re.compile(
 _CONTAINER_PACKAGING = re.compile(
     r"(?:单)?(?P<unit>瓶|罐|袋|桶|盒|包|听|坛|提|支|卷|板|排|筒)装"
 )
-# 「买2送1」「第2件半价」这类捆绑促销把件数与送赠混在一起，读不出一份规格的实发件数。
+# 「买2送1」「第二件半价」这类捆绑促销把件数与送赠混在一起，读不出一份规格的实发件数。
+_BUNDLE_NUMBER = rf"(?:{_NUMBER}|[一二两三四五六七八九十百]+)"
 _BUNDLE_PROMOTION = re.compile(
-    rf"买\s*{_NUMBER}\s*送\s*{_NUMBER}|第\s*{_NUMBER}\s*件|满\s*{_NUMBER}\s*件"
-    rf"|拍\s*{_NUMBER}\s*件?\s*发\s*{_NUMBER}\s*件?"
+    rf"买\s*{_BUNDLE_NUMBER}\s*送\s*{_BUNDLE_NUMBER}"
+    rf"|第\s*{_BUNDLE_NUMBER}\s*件|满\s*{_BUNDLE_NUMBER}\s*件"
+    rf"|拍\s*{_BUNDLE_NUMBER}\s*件?\s*发\s*{_BUNDLE_NUMBER}\s*件?"
 )
 _CN_DIGITS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
@@ -2383,7 +2385,9 @@ def _bundle_promotion_note(sku: SKU) -> str | None:
         if not isinstance(raw, str):
             continue
         text = unicodedata.normalize("NFKC", raw)
-        if _BUNDLE_PROMOTION.search(text):
+        # 括号里的赠品说明只是补充，不改变已标清的成交件数。
+        main = re.sub(r"[(（][^()（）]*[)）]", "", text)
+        if _BUNDLE_PROMOTION.search(main):
             return (
                 f"规格面板把件数与赠品写在一起「{text.strip()}」，读不出一份规格的实发件数，"
                 "需在规格面板确认；也可改用按件计数的单位或省略 purchase.unit 按整份规格购买"
@@ -2492,6 +2496,9 @@ def _package_amount(
         return Fraction(1), None
 
     labels = _labels(sku)
+    if (bundle := _bundle_promotion_note(sku)) is not None:
+        # 促销把件数与赠品写在一起时，页面已标的容量也不能确定一份规格的实发件数。
+        return None, bundle
     target_unit, _ = _unit(request.unit)
     exact_pieces, approximate_pieces = _piece_counts_by_unit(sku)
     if (
@@ -2586,8 +2593,6 @@ def _package_amount(
         amount, unit = label.total, label.unit
     elif (conflict := _conflicting_carton_note(sku)):
         return None, conflict
-    elif (bundle := _bundle_promotion_note(sku)):
-        return None, bundle
     elif unreadable := _unreadable_labels(sku):
         return None, (
             f"规格面板包装量「{unreadable[0]}」读不出单件数量，需在规格面板确认"
