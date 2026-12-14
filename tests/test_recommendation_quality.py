@@ -1082,6 +1082,68 @@ def test_stale_price_or_link_requires_revalidation() -> None:
     assert excluded[0].reason == "purchase:link"
 
 
+def test_purchase_choice_includes_platform_link_and_checked_at() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    now = now_cn()
+    required = ("identity", "sku", "stock", "delivery", "link", "total")
+    offsets = {"identity": 50, "sku": 10, "stock": 20, "delivery": 30, "link": 5, "total": 40}
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        actual_price=10,
+        purchase_evidence={
+            key: PurchaseEvidence(
+                status="confirmed", checked_at=now - timedelta(seconds=offsets[key])
+            )
+            for key in required
+        },
+    )
+
+    verified, result = classify_purchase([product], PurchaseRequirements(), [])
+
+    assert verified == [product]
+    (choice,) = result.choices
+    assert choice.platform == "taobao"
+    assert choice.product_id == "123"
+    assert choice.product_url == "https://item.taobao.com/item.htm?id=123"
+    assert choice.checked_at == now - timedelta(seconds=50)
+
+
+def test_stale_evidence_check_explains_revalidation() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    now = now_cn()
+    evidence = {
+        key: PurchaseEvidence(status="confirmed", checked_at=now)
+        for key in ("identity", "sku", "stock", "delivery", "link", "total")
+    }
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_url="https://example.com/item",
+        actual_price=5,
+        purchase_evidence=evidence,
+    )
+    for key in ("total", "link"):
+        product.purchase_evidence[key].checked_at = now - timedelta(seconds=60)
+
+    _, result = classify_purchase(
+        [product], PurchaseRequirements(evidence_max_age_seconds=30), []
+    )
+
+    (candidate,) = result.pending
+    assert candidate.stale == ["link", "total"]
+    assert candidate.checks["link"] == "证据已过期，需重新核验"
+    assert candidate.checks["total"] == "证据已过期，需重新核验"
+
+
 def test_purchase_promotions_respect_eligibility_threshold_and_no_implicit_stacking() -> None:
     from datetime import timedelta
 

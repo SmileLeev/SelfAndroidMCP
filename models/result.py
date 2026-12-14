@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_serializer, model_validator
@@ -105,6 +106,10 @@ class PurchaseChoice(BaseModel):
     rank: int
     role: Literal["lowest_verified_price", "verified_alternative"]
     total: float
+    platform: str | None = None
+    product_id: str | None = None
+    product_url: str | None = None
+    checked_at: datetime | None = None
     matching_preferences: list[str] = Field(default_factory=list)
 
 
