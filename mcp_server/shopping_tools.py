@@ -11,14 +11,18 @@ from core.config import Config, SearchConfig
 from core.device import DeviceController
 from models.product import Product
 from models.recommendation import PurchaseEvidence, PurchaseRequirements
-from models.result import PurchaseCoverage, SearchParams
+from models.result import ExcludedItem, PurchaseCoverage, PurchaseResult, SearchParams
 from models.task import TaskContext, TaskStatus
 from perception.ocr import OcrFallback, build_ocr_engine
 from perception.pipeline import PerceptionPipeline
 from services.comparator import Comparator
 from services.price_calculator import calculate_actual_price
 from services.product_parser import product_id_from_url
-from services.recommendation import classify_purchase, collect_purchase_evidence
+from services.recommendation import (
+    classify_purchase,
+    collect_purchase_evidence,
+    missing_title_terms,
+)
 from services.search import SearchService
 from storage.database import Database
 from storage.repository import ProductRepository, TaskRepository
@@ -280,8 +284,19 @@ def tool_specs(
                     checked_at=detail.collected_at,
                     reason="从输入的标准商品链接打开，核验到同一商品编号",
                 )
-            excluded = []
-            verified, report = classify_purchase([product], request, excluded)
+            excluded: list[ExcludedItem] = []
+            if missing := missing_title_terms(product, request):
+                excluded.append(
+                    ExcludedItem(
+                        product_ref=product.product_id,
+                        title=product.title,
+                        reason="purchase:missing_title_terms",
+                        evidence_reasons={"title": "标题未包含必要条件：" + "、".join(missing)},
+                    )
+                )
+                verified, report = [], PurchaseResult(status="empty")
+            else:
+                verified, report = classify_purchase([product], request, excluded)
             report.coverage = {
                 platform: PurchaseCoverage(
                     scanned=1, verify_attempts=1, stop_reason="completed"
