@@ -1110,9 +1110,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     ):
         # 「1箱/24瓶」先写整箱再写箱内件数，按「1箱24瓶」读取。
         normalized = f"{boxed[1]}箱{boxed[2]}{boxed[3]}"
-    # 「24瓶整箱装550ml」把整箱说明写在件数与单件容量之间，按「24瓶550ml」读取。
+    # 「24瓶整箱装550ml」「24瓶 整箱装 550ml」把整箱说明写在件数与单件容量之间，
+    # 移到前面按「整箱装 24瓶 550ml」读取，按箱采购时一件规格就是一整箱。
     normalized = re.sub(
-        rf"({_NUMBER}\s*{_UNIT})整箱装(?=\s*{_NUMBER})", r"\1", normalized
+        rf"({_NUMBER}\s*{_UNIT})\s*整箱装\s*(?={_NUMBER})", r"整箱装 \1 ", normalized
     )
     # 「1件装12瓶500ml」里的「装」只是包装说明，件数与单件容量仍按后面标注读取。
     normalized = re.sub(r"(?<=[件个套只台])(装)(?=\d)", "", normalized)
