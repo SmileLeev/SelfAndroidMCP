@@ -203,8 +203,6 @@ def _combined_with_pack_count(sku: SKU, base: _ParsedLabel) -> list[_ParsedLabel
         and isinstance(raw, str)
         and (label := _parse_label(raw)) is not None
         and label.count == 1
-        and label.pack_unit is None
-        and label.outer_unit is None
         and label.amount.denominator == 1
         and label.amount >= 2
         and _is_multiplier(label.unit)
