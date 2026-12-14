@@ -224,8 +224,9 @@ def orderable_title(title: str) -> str:
     return title if _informative_title(title) else ""
 
 
-_LOW_STOCK_MODIFIERS = ("库存", "仅剩", "只剩", "还剩", "剩余", "最后", "剩")
-_LOW_STOCK_SUFFIXES = ("左右", "上下", "以内", "以上", "起")
+_LOW_STOCK_MODIFIERS = ("库存", "仅剩", "只剩", "还剩", "剩余", "最后", "剩", "余")
+_LOW_STOCK_SUFFIXES = ("左右", "上下", "以内", "以上", "起", "库存", "余量")
+_STOCK_SUFFIX_WORDS = {"库存", "余量"}
 _LOW_STOCK_TAIL = re.compile(
     r"(\d{1,6})\s*[件个套台份包箱盒瓶条张枚袋罐桶提卷支根块片本组听坛]"
 )
@@ -241,20 +242,29 @@ def _low_stock_label(prices: object) -> tuple[str, int] | None:
     text = label.strip()
     stripped = False
     while True:
+        changed = False
         for modifier in _LOW_STOCK_MODIFIERS:
             if text.startswith(modifier):
-                text = text[len(modifier):].lstrip()
-                stripped = True
+                text = text[len(modifier):].lstrip("：:，,、;； \t\u3000")
+                stripped = changed = True
                 break
-        else:
+        if not changed:
+            segments = [part for part in re.split(r"[，,]", text) if part.strip()]
+            if len(segments) > 1:
+                # 「库存紧张，余5件」把提示和数量写在同一句时，按最后一段读取。
+                text = segments[-1].strip()
+                changed = True
+        if not changed:
             break
-    if not stripped:
-        return None
     text = text.rstrip("!！。.，,~～ ")
+    stock_suffix = False
     for suffix in _LOW_STOCK_SUFFIXES:
         if text.endswith(suffix):
+            stock_suffix = suffix in _STOCK_SUFFIX_WORDS
             text = text[: -len(suffix)].rstrip()
             break
+    if not stripped and not stock_suffix:
+        return None
     match = _LOW_STOCK_TAIL.fullmatch(text)
     return (label.strip(), int(match[1])) if match else None
 

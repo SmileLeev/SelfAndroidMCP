@@ -4589,3 +4589,28 @@ def test_purchase_three_level_label_matches_detail_box_count() -> None:
     sku = SKU(sku_id="chain-detail", attributes={"规格": label}, quantity=3)
     amount = package_in_request_units(sku, PurchaseRequirements(unit="g"), "箱")
     assert amount == Fraction(3000)
+
+
+@pytest.mark.parametrize(
+    ("label", "count"),
+    [
+        ("余3件", 3),
+        ("库存余3件", 3),
+        ("3件余量", 3),
+        ("还剩3件库存", 3),
+        ("仅剩3件库存", 3),
+        ("剩余库存：3件", 3),
+        ("库存紧张，余5件", 5),
+    ],
+)
+def test_low_stock_labels_with_remaining_stock_wording(label: str, count: int) -> None:
+    from services.recommendation import _low_stock_label
+
+    assert _low_stock_label({"stock_label": label}) == (label, count)
+
+
+@pytest.mark.parametrize("label", ["库存充足", "商品编号3件", "3件"])
+def test_low_stock_labels_need_stock_wording(label: str) -> None:
+    from services.recommendation import _low_stock_label
+
+    assert _low_stock_label({"stock_label": label}) is None
