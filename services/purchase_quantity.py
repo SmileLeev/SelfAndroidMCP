@@ -807,6 +807,18 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     normalized = re.sub(
         r"^(?:净含量|含量|规格|重量|净重|毛重|包装|容量|数量)\s*[:：]?\s*(?=\d)", "", normalized
     )
+    if re.search(
+        rf"(?:净含量|含量|规格|重量|净重|毛重|包装量|包装|容量|数量|装箱|整箱数量)"
+        rf"\s*[:：]?\s*(?={_NUMBER})",
+        normalized,
+    ):
+        # 「净含量：500ml 规格：1×12瓶」把两个字段写在同一格时按两段标注读取。
+        normalized = re.sub(
+            rf"\s*(?:净含量|含量|规格|重量|净重|毛重|包装量|包装|容量|数量|装箱|整箱数量)"
+            rf"\s*[:：]?\s*(?={_NUMBER})",
+            "；",
+            normalized,
+        ).lstrip("；").strip()
     normalized = _GIFT_TAIL.sub("", normalized)
     if per_box := re.fullmatch(rf"每箱\s*装?\s*(?P<inner>{_NUMBER}.*)", normalized):
         # 「每箱24瓶」说明每箱件数，按「24瓶/箱」读取。
