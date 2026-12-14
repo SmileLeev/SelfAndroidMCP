@@ -126,16 +126,19 @@ _EACH_THEN_TOTAL = re.compile(
     rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
     rf"\s*[，,;；]?\s*(?:共\s*)?(?P<total>{_NUMBER})\s*(?P=per_unit)$"
 )
-# 「每箱6瓶 2箱」「每片1.2g 100片」先写每件含量、再写同一量词的件数。
+# 「每箱6瓶 2箱」「每片1.2g 100片」先写每件含量、再写同一量词的件数；
+# 末尾还可继续写外层件数，如「每片0.25g 24片 5盒」。
 _EACH_THEN_COUNT = re.compile(
     rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
-    rf"\s*(?P<count>{_NUMBER})\s*(?P=per_unit)$"
+    rf"\s*(?P<count>{_NUMBER})\s*(?P=per_unit)"
+    rf"(?:\s+(?P<outer_count>{_NUMBER})\s*(?P<outer_unit>{_UNIT}))?$"
 )
 # 「每袋20g 每盒10袋」「每袋20g 每盒10袋 每箱6盒」逐层说明每层内容量。
 _EACH_CHAIN = re.compile(
     rf"^\s*每\s*(?P<unit1>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})"
     rf"\s+每\s*(?P<unit2>{_UNIT})\s*(?P<count>{_NUMBER})\s*(?P<inner>{_UNIT})"
-    rf"(?:\s+每\s*(?P<unit3>{_UNIT})\s*(?P<count3>{_NUMBER})\s*(?P<inner2>{_UNIT}))?\s*$"
+    rf"(?:\s+每\s*(?P<unit3>{_UNIT})\s*(?P<count3>{_NUMBER})\s*(?P<inner2>{_UNIT}))?"
+    rf"(?:\s+每\s*(?P<unit4>{_UNIT})\s*(?P<count4>{_NUMBER})\s*(?P<inner3>{_UNIT}))?\s*$"
 )
 _TOTAL_THEN_EACH = re.compile(
     rf"^(?:共|总|合计|总共)\s*(?P<total>{_NUMBER})\s*(?P<per_unit>{_UNIT})"
@@ -1677,9 +1680,16 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 ((inner, count), (outer, 1)),
             )
     if (each_chain := _EACH_CHAIN.fullmatch(normalized)) is not None:
-        same_layers = _same_pack_unit(each_chain["inner"], each_chain["unit1"]) and (
-            each_chain["unit3"] is None
-            or _same_pack_unit(each_chain["inner2"], each_chain["unit2"])
+        same_layers = (
+            _same_pack_unit(each_chain["inner"], each_chain["unit1"])
+            and (
+                each_chain["unit3"] is None
+                or _same_pack_unit(each_chain["inner2"], each_chain["unit2"])
+            )
+            and (
+                each_chain["unit4"] is None
+                or _same_pack_unit(each_chain["inner3"], each_chain["unit3"])
+            )
         )
         if same_layers:
             # 「每袋20g 每盒10袋」按「20g×10袋/盒」读取，逐层连乘。
@@ -1691,6 +1701,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 rewritten += (
                     f"×{each_chain['count3']}{each_chain['inner2']}"
                     f"/{each_chain['unit3']}"
+                )
+            if each_chain["unit4"] is not None:
+                rewritten += (
+                    f"×{each_chain['count4']}{each_chain['inner3']}"
+                    f"/{each_chain['unit4']}"
                 )
             normalized = rewritten
         else:
@@ -2388,10 +2403,18 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             return counted
     if (each_count := _EACH_THEN_COUNT.fullmatch(normalized)) is not None:
         per_unit = each_count["per_unit"]
+        outer_unit = each_count["outer_unit"]
+        per_rank = _CONTAINER_RANK.get(_bare_unit(per_unit))
+        outer_rank = (
+            _CONTAINER_RANK.get(_bare_unit(outer_unit))
+            if outer_unit is not None else None
+        )
         count = _positive_integer(each_count["count"], minimum=1)
+        outer_count = _positive_integer(each_count["outer_count"] or "1", minimum=1)
         amount = Fraction(each_count["amount"])
         if (
             count is not None
+            and outer_count is not None
             and amount > 0
             and (per_unit in _COUNT_UNITS or per_unit in _MULTIPLIER_UNITS)
             and (
@@ -2399,8 +2422,30 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                 or each_count["unit"] in _COUNT_UNITS
             )
             and not _same_pack_unit(per_unit, each_count["unit"])
+            and (
+                outer_unit is None
+                or (
+                    _is_multiplier(outer_unit)
+                    and not _same_pack_unit(per_unit, outer_unit)
+                    and (
+                        _bare_unit(per_unit) in _CONTENT_UNITS
+                        or (
+                            per_rank is not None
+                            and outer_rank is not None
+                            and per_rank < outer_rank
+                        )
+                    )
+                )
+            )
         ):
             # 「每箱6瓶 2箱」按每箱件数乘箱数；「每片1.2g 100片」按每片剂量乘片数。
+            if outer_unit is not None:
+                # 「每片0.25g 24片 5盒」再保留片外的盒层，不按一盒或一片猜测。
+                return _ParsedLabel(
+                    text, amount, each_count["unit"], count, per_unit,
+                    outer_unit, outer_count,
+                    ((per_unit, count * outer_count), (outer_unit, outer_count)),
+                )
             return _ParsedLabel(
                 text, amount, each_count["unit"], count, per_unit,
             )
