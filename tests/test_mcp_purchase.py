@@ -978,6 +978,10 @@ def test_stdio_purchase_returns_one_shot_offer_for_a_two_layer_spec() -> None:
         ({"规格": "1段 400g×2"}, "g", 1000, 20, 2, 1600),
         # 快递毛重与商品净重同时出现时按净重换算。
         ({"净含量": "1.5kg", "规格": "毛重2kg"}, "kg", 2, 20, 2, 3),
+        # 括号里补每容器内容量时按盒、箱或克一次下单。
+        ({"规格": "12盒/箱（每盒500g）"}, "g", 2000, 20, 1, 6000),
+        # 整箱件数与包装件数一致时可按箱一次下单。
+        ({"规格": "500ml×6瓶", "包装": "整箱装6瓶"}, "瓶", 10, 30, 2, 12),
     ],
 )
 def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(

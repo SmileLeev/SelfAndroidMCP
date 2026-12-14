@@ -402,11 +402,19 @@ def _expand_each_container(outer: str, inner: str) -> str | None:
     if match is None:
         return None
     outer_label = _parse_label(outer)
+    content = _parse_label(f"{match['amount']}{match['measure']}")
+    if outer_label is None or content is None or outer_label.pack_unit is None:
+        return None
+    if _unit(outer_label.unit)[0] in {"mass", "volume", "length"}:
+        # 「500ml×12瓶/箱（每瓶500ml）」括号里只是复核每瓶容量，一致时按已标注读取。
+        if not _same_pack_unit(outer_label.pack_unit, match["unit"]):
+            return None
+        amount_only = _ParsedLabel(outer_label.text, outer_label.amount, outer_label.unit)
+        if _canonical_total(amount_only) != _canonical_total(content):
+            return None
+        return outer
     if (
-        outer_label is None
-        or outer_label.outer_unit is not None
-        or outer_label.pack_unit is None
-        or _unit(outer_label.unit)[0] in {"mass", "volume", "length"}
+        outer_label.outer_unit is not None
         or not _same_pack_unit(outer_label.unit, match["unit"])
     ):
         return None
