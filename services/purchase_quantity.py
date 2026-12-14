@@ -1074,6 +1074,10 @@ _PREFIX_STAGE = re.compile(rf"(?<!\d){_NUMBER}\s*段")
 _PREFIX_GRADE = re.compile(rf"(?<!\d){_NUMBER}\s*级")
 # 「2人 1顶 帐篷」里的人数是容量说明，不是件数。
 _PREFIX_CAPACITY = re.compile(rf"(?<!\d){_NUMBER}\s*人")
+# 「1.5匹 1台」「大1.5匹 1台」里的匹数是空调制冷量，台数按后面的标注读取。
+_PREFIX_HORSEPOWER = re.compile(
+    rf"(?<!\d)(?:大|小)?{_NUMBER}\s*(?:匹|[Pp](?![A-Za-z])|HP|hp)"
+)
 # 「2.5平方 100米 电线」里的截面积只是型号，长度按后面的标注读取。
 _PREFIX_AREA = re.compile(rf"(?<!\d){_NUMBER}\s*平方(?:毫米|厘米|米)?")
 # 「205/55R16 4条」里的轮胎规格只是型号，条数按后面的标注读取。
@@ -1121,6 +1125,7 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         remainder = _PREFIX_STAGE.sub("", remainder)
         remainder = _PREFIX_GRADE.sub("", remainder)
         remainder = _PREFIX_CAPACITY.sub("", remainder)
+        remainder = _PREFIX_HORSEPOWER.sub("", remainder)
         remainder = _PREFIX_AREA.sub("", remainder)
         remainder = _PREFIX_TIRE.sub("", remainder)
         remainder = _PREFIX_MATERIAL.sub("", remainder)
