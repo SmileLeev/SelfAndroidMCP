@@ -48,6 +48,10 @@ _COUNT_LAST_LABEL = re.compile(rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_N
 _OUTER_INNER_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*({_NUMBER})\s*({_UNIT})\s*"
 )
+# 「2.5kg 5斤」「1.5L 1500ml」：同一格写了两种计量单位的等价数量。
+_TWO_AMOUNTS = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s+({_NUMBER})\s*({_UNIT})\s*"
+)
 _COUNT_FIRST_SLASH_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*"
 )
@@ -97,6 +101,20 @@ _GIFT_TAIL = re.compile(
     r"\s*(?:[+＋]\s*)?(?:送赠品?|赠送|赠品?|附赠|加赠|送)\s*$"
 )
 _DESCRIPTIVE_TAIL = re.compile(r"\s*[(（]([^()（）]*)[)）]\s*$")
+# 「500g 约20小包」「1kg 10袋左右」里的件数带约数，读不出准确件数，
+# 但前面的精确包装量仍可用于换算。
+_APPROXIMATE_TAIL = re.compile(
+    rf"\s*(?:[，,;；、]\s*)?(?:约|大约|大概|近|多于|不少于|至少)\s*"
+    rf"(?:{_NUMBER}|[一二两三四五六七八九十百]+)\s*[^\d\s]{{0,4}}\s*$"
+    rf"|\s*(?:[，,；、,]\s*)?(?:{_NUMBER}|[一二两三四五六七八九十百]+)"
+    rf"\s*[^\d\s]{{0,4}}(?:左右|上下)\s*$"
+)
+# 同一量词同时写了单份件数与整箱件数（「200抽×3盒 12盒/箱」）时，
+# 读不出一份规格到底含多少件，需要说明矛盾点。
+_PACK_CARTON_CONFLICT = re.compile(
+    rf"[×xX*＊]\s*(?P<inner>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
+    rf"(?P<carton>{_NUMBER})\s*(?P=unit)\s*[/／]\s*(?P<box>箱|件|提|桶)"
+)
 _CN_DIGITS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9,
@@ -640,6 +658,13 @@ def _parse_chain_box(text: str, match: re.Match[str]) -> _ParsedLabel | None:
                     (box_unit, 1),
                 ),
             )
+        if inner_count == middle_count:
+            # 「200抽×3盒 3盒/箱」两级件数一致，一份规格就是一整箱。
+            return _ParsedLabel(
+                text, Fraction(amount), unit, inner_count, inner_unit,
+                box_unit, 1,
+                ((inner_unit, inner_count), (box_unit, 1)),
+            )
         return None
     # 中间一层折进内层件数，整箱仍按页面标注的箱读取。
     return _ParsedLabel(
@@ -966,6 +991,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             # 「（赠品）」「（新包装）」「（约5-6个）」这类说明不影响包装量，
             # 去掉后继续读数量。
             normalized = normalized[: tail.start()].strip()
+    if (approx := _APPROXIMATE_TAIL.search(normalized)) is not None:
+        base = normalized[: approx.start()].strip()
+        if base and _parse_label(base) is not None:
+            # 「500g 约20小包」「1kg 10袋左右」里的件数带约数时不按该件数换算，
+            # 但前面的精确包装量仍能回答按重量、按容量采购的数量。
+            normalized = base
     if (total := _TOTAL_COUNT_TAIL.fullmatch(normalized)) is not None:
         # 「500g/袋 共3袋」这类在末尾补总件数的写法，按每袋容量乘总袋数读取。
         base = total["base"].strip()
@@ -1171,6 +1202,15 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if second_unit in _MULTIPLIER_UNITS and _physical_unit(first_unit) and second_count:
             # 「500g 2袋」：数量在前、外层件数在后。
             return _ParsedLabel(text, Fraction(match[1]), first_unit, second_count, second_unit)
+    if match := _TWO_AMOUNTS.fullmatch(normalized):
+        if _physical_unit(match[2]) and _physical_unit(match[4]):
+            first = _ParsedLabel(text, Fraction(match[1]), match[2])
+            second = _ParsedLabel(text, Fraction(match[3]), match[4])
+            if _canonical_total(first) != _canonical_total(second):
+                # 「2.5kg 4斤」两个计量对不上时保持待确认，不按任一侧静默换算。
+                return None
+            # 「2.5kg 5斤」「1.5L 1500ml」同格写了两种等价计量，按前一种换算。
+            return first
     if joined := _parse_joined_labels(text, normalized):
         return joined
     if carton := _parse_carton_tail(text, normalized):
@@ -1477,7 +1517,14 @@ def _is_whole_box_key(base: str) -> bool:
 
 def _whole_box_without_layers(sku: SKU, labels: list[_ParsedLabel]) -> bool:
     """页面只写「整箱装」、没写任何包装层时，箱内件数仍然未知。"""
-    if any(label.pack_unit is not None or label.outer_unit is not None for label in labels):
+    if any(label.outer_unit is not None or label.count > 1 for label in labels):
+        return False
+    if any(
+        label.pack_unit is not None
+        and _bare_unit(label.pack_unit) in _CARTON_UNITS
+        for label in labels
+    ):
+        # 「12瓶/箱」这类斜杠写法已经说明整箱件数。
         return False
     return any(
         isinstance(raw, str) and _is_whole_box_text(raw)
@@ -1875,6 +1922,24 @@ def _unreadable_labels(sku: SKU) -> list[str]:
     return sorted(labels)
 
 
+def _conflicting_carton_note(sku: SKU) -> str | None:
+    """同一量词同时写了单份件数与整箱件数时，说明读不出一份规格含多少件。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw)
+        match = _PACK_CARTON_CONFLICT.search(text)
+        if match is None or match["inner"] == match["carton"]:
+            continue
+        return (
+            f"规格面板同时写了「{match['inner']}{match['unit']}」与"
+            f"「{match['carton']}{match['unit']}/{match['box']}」，"
+            f"无法判断一份规格是 {match['inner']}{match['unit']} 还是整箱"
+            f"{match['carton']}{match['unit']}；需在规格面板确认所选规格的件数"
+        )
+    return None
+
+
 def _has_count_of(sku: SKU, target: str) -> bool:
     """页面对该量词写了具体件数（如「4粒/板」）时，读不出结构不能按一份一件猜测。"""
     for raw in sku.attributes.values():
@@ -1941,6 +2006,20 @@ def _package_amount(
         )
     label = labels[0] if labels else None
     whole_box_only = label is not None and _whole_box_without_layers(sku, labels)
+    if (
+        whole_box_only
+        and label is not None
+        and label.count == 1
+        and label.outer_unit is None
+        and not _is_multiplier(label.unit)
+        and _unit(request.unit)[0] not in _WHOLE_CARTON_UNIT_COUNTS
+    ):
+        # 「规格：500ml/瓶，包装：整箱装」只说明每瓶容量与按箱出售，
+        # 箱内瓶数未知时不能把一份规格当成一瓶。
+        return None, (
+            f"页面只标注了整箱装，未写箱内「{request.unit}」数，无法换算；"
+            "可改用「箱」或省略 purchase.unit 按整份规格购买"
+        )
     if label is not None and _approximate_unit(label.unit):
         return None, (
             f"规格面板包装量「{label.text}」带约数，读不出单件数量，需在规格面板确认"
@@ -1978,6 +2057,8 @@ def _package_amount(
             amount, unit = quantity, detail_unit
     elif label is not None:
         amount, unit = label.total, label.unit
+    elif (conflict := _conflicting_carton_note(sku)):
+        return None, conflict
     elif unreadable := _unreadable_labels(sku):
         return None, (
             f"规格面板包装量「{unreadable[0]}」读不出单件数量，需在规格面板确认"

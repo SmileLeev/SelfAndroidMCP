@@ -4271,6 +4271,21 @@ def test_purchase_whole_box_without_inner_count_explains_the_gap() -> None:
     assert "未写箱内「袋」数" in reason
 
 
+def test_purchase_whole_box_with_only_a_bottle_size_does_not_count_one_bottle() -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="whole-box-bottle", attributes={"规格": "500ml/瓶", "包装": "整箱装"})
+    # 「500ml/瓶」只说明每瓶容量，整箱装又说明按箱出售，箱内瓶数仍未标注。
+    assert package_in_request_units(sku, PurchaseRequirements(unit="箱"), None) == Fraction(1)
+    assert package_in_request_units(sku, PurchaseRequirements(unit="瓶"), None) is None
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="瓶"), None)
+    assert reason is not None
+    assert "未写箱内「瓶」数" in reason
+
+
 def test_purchase_resume_keeps_verification_budget_after_later_page_failure() -> None:
     from models.product import ProductDetail
     from models.result import SearchParams
@@ -5270,6 +5285,90 @@ def test_purchase_approximate_extra_amount_is_not_guessed(
     reason = quantity_gap_reason(sku, PurchaseRequirements(unit="张"), None)
     assert reason is not None
     assert "读不出单件数量" in reason
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        # 内层件数带约数时，前面的精确包装量仍可换算，不能整条作废。
+        ({"规格": "500g 约20小包"}, "g", "500"),
+        ({"规格": "500g 20小包左右"}, "g", "500"),
+        ({"规格": "1kg 约10袋"}, "g", "1000"),
+        ({"规格": "500g×2袋 约100片"}, "g", "1000"),
+        # 只剩约数件数时仍读不出可下单的件数。
+        ({"规格": "500g 约20小包"}, "袋", None),
+    ],
+)
+def test_purchase_precise_amount_survives_an_approximate_inner_count(
+    attributes: dict[str, str], target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="approx-tail", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (Fraction(expected) if expected is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        # 同一量词同时写了单份件数与整箱件数，且两者一致时按一整箱读取。
+        ({"规格": "200抽×3盒 3盒/箱"}, "抽", "600"),
+        ({"规格": "200抽×3盒 3盒/箱"}, "盒", "3"),
+        ({"规格": "200抽×3盒 3盒/箱"}, "箱", "1"),
+    ],
+)
+def test_purchase_matching_pack_and_carton_counts_are_one_carton(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="box-match", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+def test_purchase_conflicting_pack_and_carton_counts_explain_the_choice() -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="box-conflict", attributes={"规格": "200抽×3盒 12盒/箱"})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="抽"), None)
+    assert reason is not None
+    assert "3盒" in reason and "12盒/箱" in reason
+    assert "还是整箱12盒" in reason
+    assert "确认" in reason
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        # 同一格写两个等价计量时按能换算的那种读取。
+        ({"规格": "2.5kg 5斤"}, "g", "2500"),
+        ({"规格": "2.5kg 5斤"}, "斤", "5"),
+        ({"规格": "1.5L 1500ml"}, "ml", "1500"),
+        # 两个计量对不上时保持待确认。
+        ({"规格": "2.5kg 4斤"}, "g", None),
+        ({"规格": "500g 5斤"}, "g", None),
+    ],
+)
+def test_purchase_equivalent_amounts_in_one_cell(
+    attributes: dict[str, str], target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="double-amount", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (Fraction(expected) if expected is not None else None)
 
 
 def test_purchase_graphics_spec_is_not_treated_as_an_approximate_amount() -> None:
