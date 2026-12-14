@@ -1501,6 +1501,31 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 )
             ]
 
+    class ContentChainAdapter(PurchaseAdapter):
+        """按包采购先写每包只数的劳保手套时回放真实 stdio 结果。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="一次性手套 100只",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="content-chain",
+                    attributes={"规格": "100只 3包/提 2提"},
+                    selected=True,
+                    available=True,
+                    price=10,
+                    price_verified=True,
+                )
+            ]
+
     def run(request: dict, adapter_type: type[FakeAdapter] = PurchaseAdapter) -> Run:
         adapter = adapter_type(load_fixture("taobao_list.xml"))
         service, _, _ = _service(adapter)
@@ -1622,6 +1647,15 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
         },
         CoffeeStickAdapter,
     )
+    content_chain_request = {"platforms": ["taobao"], "keyword": "手套"}
+    content_chain_baseline = run(content_chain_request, ContentChainAdapter)
+    content_chain_candidate = run(
+        {
+            **content_chain_request,
+            "purchase": {"region": "测试地区", "unit": "包", "quantity": 12},
+        },
+        ContentChainAdapter,
+    )
     comparison = Comparison(
         budget=Budget(
             platforms={"taobao"},
@@ -1698,17 +1732,23 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 baseline=coffee_baseline,
                 candidate=coffee_candidate,
             ),
+            # 先写每包只数的劳保手套按包采购时，首条建议就是两提 12 包的可下单报价。
+            "隐式每包只数的劳保手套按包采购": Sample(
+                offers={"verified": OfferLabel(status="purchasable", total=Decimal("22"))},
+                baseline=content_chain_baseline,
+                candidate=content_chain_candidate,
+            ),
         },
     )
     old, new = score(comparison, "baseline"), score(comparison, "candidate")
     assert old["unverified_recommendations"]["numerator"] == 1
     assert new["unverified_recommendations"]["numerator"] == 0
     assert old["top3_purchasable_hits"] == new["top3_purchasable_hits"]
-    # 首条建议在十一条任务上都是可购买报价。
-    assert new["top1_purchasable_hits"] == {"numerator": 11, "denominator": 11, "rate": 1.0}
+    # 首条建议在十二条任务上都是可购买报价。
+    assert new["top1_purchasable_hits"] == {"numerator": 12, "denominator": 12, "rate": 1.0}
     # 各面板换算后的成交总价与人工标注一致，简化检索的原价不算命中最低价。
-    assert new["confirmed_price_accuracy"]["numerator"] == 11
+    assert new["confirmed_price_accuracy"]["numerator"] == 12
     # 简化检索只在整份规格恰好够用的一盒咖啡与样例报价上命中，其余都按未核实原价计算。
     assert old["confirmed_price_accuracy"]["numerator"] == 2
-    assert new["lowest_verified_price_hits"]["numerator"] == 11
+    assert new["lowest_verified_price_hits"]["numerator"] == 12
     assert old["lowest_verified_price_hits"]["numerator"] == 2
