@@ -912,6 +912,7 @@ def test_purchase_search_scans_later_pages_independent_of_result_limit() -> None
     (product,) = result.products
     assert product.product_id == "2"
     assert result.excluded[0].reason == "purchase:stock"
+    assert result.excluded[0].product_ref == "offer-1"
     assert result.excluded[0].evidence_reasons["stock"] == "目标规格在详情页显示无货"
     assert adapter.opened_refs == ["offer-1", "offer-2"]
     assert result.purchase is not None

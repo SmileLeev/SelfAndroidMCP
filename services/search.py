@@ -239,6 +239,7 @@ class SearchService:
                 missing = missing_title_terms(product, params.purchase)
                 if missing:
                     return ExcludedItem(
+                        product_ref=product.source_ref,
                         title=product.title,
                         reason="purchase:missing_title_terms",
                         evidence_reasons={
@@ -247,7 +248,9 @@ class SearchService:
                     )
             reason = self._local_filter_reason(product, params.filters)
             if reason:
-                return ExcludedItem(title=product.title, reason=reason)
+                return ExcludedItem(
+                    product_ref=product.source_ref, title=product.title, reason=reason
+                )
             return None
 
         if coverage is not None:

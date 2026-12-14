@@ -471,6 +471,7 @@ def classify_purchase(
                 )
             excluded.append(
                 ExcludedItem(
+                    product_ref=product.source_ref,
                     title=product.title, reason="purchase:" + ",".join(rejected),
                     evidence_reasons=evidence_reasons,
                 )
