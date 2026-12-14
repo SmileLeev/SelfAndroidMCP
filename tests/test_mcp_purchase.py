@@ -1376,6 +1376,31 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 )
             ]
 
+    class SandpaperMeshAdapter(PurchaseAdapter):
+        """按张采购带目数前缀的砂纸时回放真实 stdio 结果。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="砂纸 120目",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="sandpaper-mesh",
+                    attributes={"规格": "120目 10张/包"},
+                    selected=True,
+                    available=True,
+                    price=10,
+                    price_verified=True,
+                )
+            ]
+
     class CountFirstAdapter(PurchaseAdapter):
         """按瓶采购先写箱内件数、再补每瓶容量的苏打水时回放真实 stdio 结果。"""
 
@@ -1486,6 +1511,15 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
         },
         CountFirstAdapter,
     )
+    sandpaper_request = {"platforms": ["taobao"], "keyword": "砂纸"}
+    sandpaper_baseline = run(sandpaper_request, SandpaperMeshAdapter)
+    sandpaper_candidate = run(
+        {
+            **sandpaper_request,
+            "purchase": {"region": "测试地区", "unit": "张", "quantity": 25},
+        },
+        SandpaperMeshAdapter,
+    )
     comparison = Comparison(
         budget=Budget(
             platforms={"taobao"},
@@ -1538,16 +1572,22 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 baseline=count_first_baseline,
                 candidate=count_first_candidate,
             ),
+            # 带目数前缀的砂纸按张采购时，首条建议就是 30 张加运费的可下单报价。
+            "带目数前缀的砂纸按张采购": Sample(
+                offers={"verified": OfferLabel(status="purchasable", total=Decimal("32"))},
+                baseline=sandpaper_baseline,
+                candidate=sandpaper_candidate,
+            ),
         },
     )
     old, new = score(comparison, "baseline"), score(comparison, "candidate")
     assert old["unverified_recommendations"]["numerator"] == 1
     assert new["unverified_recommendations"]["numerator"] == 0
     assert old["top3_purchasable_hits"] == new["top3_purchasable_hits"]
-    # 首条建议在七条任务上都是可购买报价。
-    assert new["top1_purchasable_hits"] == {"numerator": 7, "denominator": 7, "rate": 1.0}
+    # 首条建议在八条任务上都是可购买报价。
+    assert new["top1_purchasable_hits"] == {"numerator": 8, "denominator": 8, "rate": 1.0}
     # 各面板换算后的成交总价与人工标注一致，简化检索的原价不算命中最低价。
-    assert new["confirmed_price_accuracy"]["numerator"] == 7
+    assert new["confirmed_price_accuracy"]["numerator"] == 8
     assert old["confirmed_price_accuracy"]["numerator"] == 1
-    assert new["lowest_verified_price_hits"]["numerator"] == 7
+    assert new["lowest_verified_price_hits"]["numerator"] == 8
     assert old["lowest_verified_price_hits"]["numerator"] == 1
