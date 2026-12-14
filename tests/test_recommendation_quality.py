@@ -4315,6 +4315,61 @@ def test_purchase_approximate_package_label_is_not_guessed(
     assert "不能换算" not in reason
 
 
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "整箱12瓶"}, "瓶", "12"),
+        ({"规格": "整箱12瓶"}, "箱", "1"),
+        ({"规格": "12瓶整箱"}, "瓶", "12"),
+        ({"规格": "12瓶整箱"}, "箱", "1"),
+        ({"规格": "整箱500ml×6瓶", "净含量": "500ml"}, "箱", "1"),
+    ],
+)
+def test_purchase_carton_wording_is_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="carton", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+def test_purchase_carton_wording_gives_a_one_shot_order() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=12, unit="瓶", region="测试地区")
+    product = Product(
+        platform="taobao", title="气泡水 500ml", product_id="665",
+        product_url="https://item.taobao.com/item.htm?id=665",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="气泡水 500ml 整箱装", product_id="665",
+        product_url="https://item.taobao.com/item.htm?id=665", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="whole-carton", attributes={"规格": "整箱12瓶", "净含量": "500ml"},
+        selected=True, available=True, price=30, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 12, "瓶")
+    assert (choice.unit_price, choice.total) == (2.5, 30)
+
+
 def test_purchase_parenthetical_pack_count_gives_a_one_shot_order() -> None:
     from models.product import ProductDetail
     from models.sku import SKU

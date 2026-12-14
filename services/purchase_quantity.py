@@ -162,6 +162,20 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         inner = _parse_label(text[: -1])
         if inner is not None and _physical_unit(inner.unit):
             return inner
+    if normalized.startswith("整箱") or normalized.endswith("整箱"):
+        # 「整箱12瓶」「12瓶整箱」表示一份规格就是一整箱，箱内数量按标注读取。
+        inner = _parse_label(
+            (normalized[2:] if normalized.startswith("整箱") else normalized[:-2]).strip()
+        )
+        if (
+            inner is not None
+            and inner.outer_unit is None
+            and _physical_unit(inner.unit)
+        ):
+            return _ParsedLabel(
+                text, inner.amount, inner.unit, inner.count,
+                inner.pack_unit or "箱", "箱" if inner.pack_unit is not None else None,
+            )
     if match := _QUANTITY_LABEL.fullmatch(normalized):
         return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
     if match := _SLASH_COMBO_LABEL.fullmatch(normalized):
