@@ -1050,6 +1050,18 @@ def _pack_count(label: _ParsedLabel) -> bool:
     )
 
 
+def _layer_totals(label: _ParsedLabel) -> tuple[tuple[str, int], ...]:
+    """组合标注里每层在一份规格中的件数，从内到外；读不出层数时返回空。"""
+    if label.layers:
+        return label.layers
+    if label.pack_unit is None or label.outer_unit is None:
+        return ()
+    return (
+        (label.pack_unit, label.count * label.outer_count),
+        (label.outer_unit, label.outer_count),
+    )
+
+
 def _attach_pack_count(
     base: _ParsedLabel, extra: _ParsedLabel
 ) -> _ParsedLabel | None:
@@ -1064,10 +1076,14 @@ def _attach_pack_count(
                 return base
             if base.outer_count == 1:
                 # 「12瓶/箱」已标注箱内件数，再标「2箱」时说明一份规格含两箱。
+                layers = _layer_totals(base)
+                if extra.pack_unit is not None:
+                    # 「12瓶/盒」与「6盒/箱」拆成两个字段时，箱数写在最外层。
+                    layers = (*layers, (extra.pack_unit, extra.outer_count))
                 return _ParsedLabel(
                     f"{base.text}×{extra.text}", base.amount, base.unit,
                     base.count, base.pack_unit, base.outer_unit,
-                    base.outer_count * int(extra.amount),
+                    base.outer_count * int(extra.amount), layers,
                 )
         return None
     if base.pack_unit is None:
@@ -1077,12 +1093,35 @@ def _attach_pack_count(
             # 「500张×3包」已标件数，再写「20包」时读不出是替换还是叠加。
             return None
         return _combine_pack_count(base, extra)
+    if (
+        extra.pack_unit is not None
+        and extra.pack_unit in _CARTON_UNITS
+        and (_CONTAINER_RANK.get(_bare_unit(extra.unit)) or 0)
+        > (_CONTAINER_RANK.get(_bare_unit(base.pack_unit)) or 0)
+        > 0
+    ):
+        # 「500g×2袋」与「12盒/箱」分两个字段时，盒在袋外、箱在盒外。
+        count = base.count * int(extra.amount)
+        return _ParsedLabel(
+            f"{base.text}×{extra.text}", base.amount, base.unit, count,
+            base.pack_unit, extra.pack_unit, extra.outer_count,
+            (
+                (base.pack_unit, count * extra.outer_count),
+                (extra.unit, int(extra.amount) * extra.outer_count),
+                (extra.pack_unit, extra.outer_count),
+            ),
+        )
     if extra.outer_unit is not None or extra.unit not in _CARTON_UNITS:
         # 与内层包装不同类的量词只有整箱能套在外层，其余读不出上下层关系。
         return None
+    outer_count = int(extra.amount)
     return _ParsedLabel(
         f"{base.text}×{extra.text}", base.amount, base.unit,
-        base.count, base.pack_unit, extra.unit, int(extra.amount),
+        base.count, base.pack_unit, extra.unit, outer_count,
+        (
+            (base.pack_unit, base.count * outer_count),
+            (extra.unit, outer_count),
+        ),
     )
 
 
@@ -1112,8 +1151,10 @@ def _merge_pack_count_labels(labels: list[_ParsedLabel]) -> list[_ParsedLabel]:
     if sum(label.unit in _CARTON_UNITS for label in extras) > 1:
         # 两个字段都写的是箱子时读不出上下层关系，保持待确认。
         return labels
-    # 箱子这类外层量词总排在后面，其余按件数从小到大，内层包装在前。
-    extras.sort(key=lambda label: (label.unit in _CARTON_UNITS, label.amount))
+    # 小容器在内、大容器在外，量词大小读不出时再按件数从小到大。
+    extras.sort(key=lambda label: (
+        _CONTAINER_RANK.get(_bare_unit(label.unit), 6), label.amount,
+    ))
     merged = base_labels[0]
     for extra in extras:
         attached = _attach_pack_count(merged, extra)
