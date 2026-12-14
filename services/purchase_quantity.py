@@ -1217,6 +1217,21 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         elif (
             base_label is not None
             and base_label.pack_unit is not None
+            and base_label.outer_unit is None
+            and count is not None
+            and _same_pack_unit(base_label.unit, total["unit"])
+            and _bare_unit(base_label.pack_unit) in _CARTON_UNITS
+            and (per_case := base_label.amount * base_label.count) > 0
+            and count % per_case == 0
+        ):
+            # 「6卷/提 共30卷」「24包/箱 共120包」按总量折算成外层件数。
+            return _ParsedLabel(
+                text, base_label.amount, base_label.unit,
+                int(count / per_case), base_label.pack_unit,
+            )
+        elif (
+            base_label is not None
+            and base_label.pack_unit is not None
             and base_label.outer_unit is not None
             and count is not None
             and _same_pack_unit(base_label.pack_unit, total["unit"])
