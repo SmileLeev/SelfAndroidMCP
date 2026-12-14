@@ -208,6 +208,9 @@ def _expand_tail_parens(text: str) -> str | None:
         return None
     if _canonical_total(outer_label) != _canonical_total(inner_label):
         # 「500g×2袋(共1.2kg)」总量对不上时保持待确认，不能静默按一侧读取。
+        if _pack_count(inner_label) and outer_label.count > 1 and outer_label.outer_unit is None:
+            # 「500ml×12瓶（2箱）」括号里是整箱数，按组合包装继续读取。
+            return f"{outer}×{inner}"
         return None
     if inner_label.count > 1 or inner_label.outer_unit is not None:
         # 「1.5kg（500g×3袋）」外层是总量、括号内是包装组成，按组成读取。
@@ -322,6 +325,24 @@ def _digitize_chinese(text: str) -> str | None:
     return f"{value}{rest}"
 
 
+def _chain_order(
+    parts: list[tuple[Fraction, str]], physical: int
+) -> tuple[int | None, int | None]:
+    """按含量位置与外层量词判断哪一段是内层包装、哪一段是整箱。"""
+    if physical == 0:
+        if parts[1][1] in _OUTER_UNITS or parts[2][1] not in _OUTER_UNITS:
+            return None, None
+        return 1, 2
+    if physical == 2:
+        if parts[0][1] in _OUTER_UNITS and parts[1][1] not in _OUTER_UNITS:
+            return 1, 0
+        if parts[1][1] in _OUTER_UNITS and parts[0][1] not in _OUTER_UNITS:
+            return 0, 1
+        return None, None
+    # 含量写在中间时读不出内层包装与外箱的对应关系，保持待确认。
+    return None, None
+
+
 def _parse_chain(text: str, match: re.Match[str]) -> _ParsedLabel | None:
     """解析「500g×2包×3箱」这类三级包装：一箱含 2 包、每包 500g。"""
     parts = [
@@ -334,10 +355,12 @@ def _parse_chain(text: str, match: re.Match[str]) -> _ParsedLabel | None:
         for index, (_, unit) in enumerate(parts)
         if not _is_multiplier(unit) and _physical_unit(unit)
     ]
-    if len(physical) != 1 or physical[0] == 1:
-        # 含量写在中间时无法判断内层包装与外箱的对应关系，保持待确认。
+    if len(physical) != 1:
         return None
-    inner, outer = (1, 2) if physical[0] == 0 else (1, 0)
+    inner, outer = _chain_order(parts, physical[0])
+    if inner is None or outer is None:
+        # 含量位置与单位顺序读不出内层包装与外箱的对应关系时保持待确认。
+        return None
     if not _is_multiplier(parts[inner][1]) or not _is_multiplier(parts[outer][1]):
         return None
     inner_count = _positive_integer(str(parts[inner][0]))
@@ -544,6 +567,30 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         if second_unit in _MULTIPLIER_UNITS and _physical_unit(first_unit) and second_count:
             # 「500g 2袋」：数量在前、外层件数在后。
             return _ParsedLabel(text, Fraction(match[1]), first_unit, second_count, second_unit)
+    if joined := _parse_joined_labels(text, normalized):
+        return joined
+    return None
+
+
+_JOINED_SEPARATOR = re.compile(r"\s*[；;，,]\s*")
+
+
+def _parse_joined_labels(text: str, normalized: str) -> _ParsedLabel | None:
+    """「500ml；12瓶/箱」「500g×2袋，共1kg」这类把多重标注写在同一字段里。"""
+    parts = [part for part in _JOINED_SEPARATOR.split(normalized) if part.strip()]
+    if len(parts) != 2:
+        return None
+    first = _parse_label(_TOTAL_PREFIX.sub("", parts[0]))
+    second = _parse_label(_TOTAL_PREFIX.sub("", parts[1]))
+    if first is None or second is None:
+        return None
+    merged = _merge_pack_count_labels([first, second])
+    if len(merged) == 1:
+        return _ParsedLabel(text, *merged[0][1:])
+    if _canonical_total(first) == _canonical_total(second):
+        # 两侧写的是同一总量（如「500g×2袋，共1kg」），取标注更详细的一侧。
+        detailed = first if first.count > 1 or first.outer_unit is not None else second
+        return _ParsedLabel(text, *detailed[1:])
     return None
 
 
