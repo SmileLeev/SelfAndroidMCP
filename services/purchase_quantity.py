@@ -127,6 +127,10 @@ _PACK_CARTON_CONFLICT = re.compile(
 _CONTAINER_PACKAGING = re.compile(
     r"(?:单)?(?P<unit>瓶|罐|袋|桶|盒|包|听|坛|提|支|卷|板|排|筒)装"
 )
+# 「买2送1」「第2件半价」这类捆绑促销把件数与送赠混在一起，读不出一份规格的实发件数。
+_BUNDLE_PROMOTION = re.compile(
+    rf"买\s*{_NUMBER}\s*送\s*{_NUMBER}|第\s*{_NUMBER}\s*件|满\s*{_NUMBER}\s*件"
+)
 _CN_DIGITS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9,
@@ -2012,6 +2016,11 @@ def _unreadable_labels(sku: SKU) -> list[str]:
             unicodedata.normalize("NFKC", text)
         ):
             # 页面写了件数却读不出上下层时不能按一份一件猜测，否则会少算整箱件数。
+            labels.append(text)
+        elif parsed is None and _BUNDLE_PROMOTION.search(
+            unicodedata.normalize("NFKC", text)
+        ):
+            # 「500ml 买2送1」把件数与赠品混写，读不出一份规格的实发件数。
             labels.append(text)
     return sorted(labels)
 

@@ -5536,6 +5536,32 @@ def test_purchase_mismatched_layered_repeat_keeps_the_offer_pending() -> None:
     assert reason is not None and "确认" in reason
 
 
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        # 捆绑促销把件数与赠品混写时读不出一份规格的实发件数。
+        ({"规格": "500ml 买2送1"}, "瓶", None),
+        ({"规格": "第2件半价 500ml"}, "瓶", None),
+        # 已标清件数、赠品只写在括号说明里时仍按已标注读取。
+        ({"规格": "500ml×12瓶（买一箱送一瓶）"}, "瓶", "12"),
+    ],
+)
+def test_purchase_bundle_promotion_is_not_taken_as_the_pack_count(
+    attributes: dict[str, str], target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="bundle", attributes=attributes)
+    req = PurchaseRequirements(unit=target_unit)
+    amount = package_in_request_units(sku, req, None)
+    assert amount == (Fraction(expected) if expected is not None else None)
+    if expected is None:
+        assert quantity_gap_reason(sku, req, None) is not None
+
+
 def test_purchase_graphics_spec_is_not_treated_as_an_approximate_amount() -> None:
     from models.sku import SKU
     from services.purchase_quantity import quantity_gap_reason
