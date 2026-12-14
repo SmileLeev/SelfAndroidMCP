@@ -919,7 +919,7 @@ OCR 应优先处理局部区域，例如商品标题、价格、SKU 选择区域
 当前自动化测试与静态检查：
 
 ```
-python3 -m pytest      # 1427 passed（含 OpenCV 模板测试）
+python3 -m pytest      # 1430 passed（含 OpenCV 模板测试）
 python3 -m ruff check .  # All checks passed
 ```
 

@@ -108,6 +108,11 @@ _TOTAL_THEN_EACH = re.compile(
     rf"^(?:共|总|合计|总共)\s*(?P<total>{_NUMBER})\s*(?P<per_unit>{_UNIT})"
     rf"\s*每\s*(?P=per_unit)\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
+# 「10kg 2袋 5kg/袋」先写总量、再写件数与每件容量。
+_TOTAL_COUNT_PER = re.compile(
+    rf"^(?P<total>{_NUMBER})\s*(?P<tunit>{_UNIT})\s+(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})"
+    rf"\s+(?P<per>{_NUMBER})\s*(?P<punit>{_UNIT})\s*[/／]\s*(?P=cunit)$"
+)
 # 「500g+500g」「1kg+500g」这类把两份数量相加写在同一个字段里。
 _PLUS_AMOUNTS = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[+＋]\s*({_NUMBER})\s*({_UNIT})\s*"
@@ -1701,6 +1706,22 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         # 「共12包 每包500张」把总件数写在前面时同样按层数换算。
         if counted := _parse_each_then_total(text, each):
             return counted
+    if total_count := _TOTAL_COUNT_PER.fullmatch(normalized):
+        total_kind, total_scale = _unit(total_count["tunit"])
+        per_kind, per_scale = _unit(total_count["punit"])
+        count = _positive_integer(total_count["count"], minimum=1)
+        if (
+            total_kind == per_kind
+            and per_kind in {"mass", "volume", "length"}
+            and count is not None
+            and Fraction(total_count["total"]) * total_scale
+            == Fraction(total_count["per"]) * per_scale * count
+        ):
+            # 「10kg 2袋 5kg/袋」总量与每袋容量乘袋数一致时按两袋读取。
+            return _ParsedLabel(
+                text, Fraction(total_count["per"]), total_count["punit"],
+                count, total_count["cunit"],
+            )
     if folded := _parse_folded_chain(text, normalized):
         # 「500g/袋，2袋/盒，12盒/箱」按每层件数连乘、整箱收尾读取。
         return folded
