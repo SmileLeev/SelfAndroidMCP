@@ -2704,6 +2704,70 @@ def test_purchase_boxed_combo_package_becomes_a_one_shot_orderable_offer() -> No
     assert (choice.unit_price, choice.total) == (0.01, 200)
 
 
+def test_purchase_three_level_package_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=6000, unit="g", region="测试地区")
+    product = Product(
+        platform="taobao", title="东北大米 500g", product_id="658",
+        product_url="https://item.taobao.com/item.htm?id=658",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="东北大米 500g 真空装", product_id="658",
+        product_url="https://item.taobao.com/item.htm?id=658", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="chain-box", attributes={"包装量": "500g×2包×3箱"}, selected=True,
+        available=True, price=100, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 6000, "g")
+    assert choice.total == 200
+
+
+def test_purchase_three_level_package_matches_detail_box_quantity() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=6, unit="箱", region="测试地区")
+    product = Product(
+        platform="taobao", title="东北大米 500g", product_id="664",
+        product_url="https://item.taobao.com/item.htm?id=664",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="东北大米 500g 真空装", product_id="664",
+        product_url="https://item.taobao.com/item.htm?id=664", shipping=0,
+        specifications={"delivery_region": "测试地区", "quantity_unit": "箱"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="chain-detail-box", attributes={"包装量": "500g×2包×3箱"}, quantity=3,
+        selected=True, available=True, price=100, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 6, "箱")
+    assert choice.total == 200
+
+
 def test_purchase_attributes_split_into_size_and_pack_count_stay_orderable() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
