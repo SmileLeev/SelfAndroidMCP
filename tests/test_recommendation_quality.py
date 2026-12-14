@@ -3804,7 +3804,9 @@ def test_low_stock_label_stays_pending_when_the_selected_stock_is_unread() -> No
     assert "最后5件" in pending.checks["stock"]
 
 
-@pytest.mark.parametrize("label", ["仅剩最后2件", "库存只剩 2 个", "还剩2套", "最后2件！"])
+@pytest.mark.parametrize(
+    "label", ["仅剩最后2件", "库存只剩 2 个", "还剩2套", "最后2件！", "剩2件", "仅剩2袋"]
+)
 def test_combined_low_stock_labels_keep_the_remaining_count(label: str) -> None:
     from services.recommendation import classify_purchase, collect_purchase_evidence
 
