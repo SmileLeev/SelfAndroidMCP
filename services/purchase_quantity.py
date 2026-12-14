@@ -259,6 +259,11 @@ _PACK_CARTON_CONFLICT = re.compile(
     rf"(?:[×xX*＊]|\s)\s*(?P<inner>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
     rf"(?P<carton>{_NUMBER})\s*(?P=unit)\s*[/／]\s*(?P<box>箱|件|提|桶)"
 )
+# 「6瓶/箱 12瓶」把同一量词的每箱件数与单份件数倒序书写，同样是层级冲突。
+_CARTON_PACK_CONFLICT = re.compile(
+    rf"(?P<carton>{_NUMBER})\s*(?P<unit>{_UNIT})\s*[/／]\s*(?P<box>箱|件|提|桶)\s+"
+    rf"(?P<inner>{_NUMBER})\s*(?P=unit)"
+)
 # 「900g 罐装」「750ml 瓶装」里的容器说明就是一份规格的一件容器；
 # 「套装」「组」这类写法可能含多件，不在此列。
 _CONTAINER_SUFFIX_UNITS = "瓶|罐|袋|桶|盒|包|听|坛|提|支|卷|板|排|筒|杯"
@@ -3667,7 +3672,7 @@ def _conflicting_carton_note(sku: SKU) -> str | None:
         if not isinstance(raw, str):
             continue
         text = unicodedata.normalize("NFKC", raw)
-        match = _PACK_CARTON_CONFLICT.search(text)
+        match = _PACK_CARTON_CONFLICT.search(text) or _CARTON_PACK_CONFLICT.search(text)
         if match is None or match["inner"] == match["carton"]:
             continue
         return (
