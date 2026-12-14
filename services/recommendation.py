@@ -209,6 +209,19 @@ def _low_stock_label(prices: object) -> tuple[str, int] | None:
     return (label.strip(), int(match[1])) if match else None
 
 
+_STOCK_WARNINGS = ("即将售罄", "仅剩少量", "库存紧张")
+
+
+def _stock_hint(prices: object) -> str | None:
+    """页面只给出库存紧张提示时，复核项应引用原提示而不是笼统说未读到库存。"""
+    if low_stock := _low_stock_label(prices):
+        return low_stock[0]
+    if not isinstance(prices, dict):
+        return None
+    label = prices.get("stock_label")
+    return label.strip() if isinstance(label, str) and label.strip() in _STOCK_WARNINGS else None
+
+
 def _canonical_attribute(value: str) -> str:
     """统一全半角、大小写、空白与容量后缀，避免同义规格被当作不符。"""
     text = re.sub(r"[\s\-‐‑_]+", "", unicodedata.normalize("NFKC", value).casefold())
@@ -512,10 +525,15 @@ def collect_purchase_evidence(
                 checked_at=detail.collected_at,
             )
         else:
+            hint = _stock_hint(prices)
             evidence["stock"] = PurchaseEvidence(
                 source=detail.data_source,
                 checked_at=detail.collected_at,
-                reason="详情页未读到目标规格的库存状态，请在规格面板确认有货",
+                reason=(
+                    f"详情页提示「{hint}」，需在规格面板确认所选规格的实际库存"
+                    if hint
+                    else "详情页未读到目标规格的库存状态，请在规格面板确认有货"
+                ),
             )
         detail_unit = detail.specifications.get("quantity_unit")
         unit_hint = detail_unit if isinstance(detail_unit, str) else None

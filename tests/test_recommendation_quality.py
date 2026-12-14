@@ -3205,6 +3205,38 @@ def test_low_stock_label_asks_to_confirm_the_remaining_packages() -> None:
     )
 
 
+def test_stock_warning_is_quoted_when_the_selected_stock_is_unread() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="晨光 A4 打印纸 500张", stock_label="即将售罄",
+    )
+    skus[0].available = None
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (pending,) = result.pending
+    assert pending.missing == ["stock"]
+    assert pending.checks["stock"] == "详情页提示「即将售罄」，需在规格面板确认所选规格的实际库存"
+
+
+def test_low_stock_label_stays_pending_when_the_selected_stock_is_unread() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, skus, request = _purchase_probe(
+        detail_title="晨光 A4 打印纸 500张", stock_label="最后5件",
+    )
+    skus[0].available = None
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (pending,) = result.pending
+    assert pending.missing == ["stock"]
+    assert "最后5件" in pending.checks["stock"]
+
+
 def test_one_search_call_verifies_a_multi_package_offer() -> None:
     from models.product import ProductDetail
     from models.result import SearchParams
