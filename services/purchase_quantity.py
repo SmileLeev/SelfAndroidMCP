@@ -938,6 +938,10 @@ _PREFIX_GRADE = re.compile(rf"(?<!\d){_NUMBER}\s*级")
 _PREFIX_MATERIAL = re.compile(
     rf"(?<!\d){_NUMBER}\s*(?:不锈钢|碳钢|黄铜|锰钢|合金钢|钛钢)"
 )
+# 「70g 500张/包」「A4 80g 500张/包」里的纸张克重不是整包重量，件数按后面的标注读取。
+_PREFIX_AMOUNT = re.compile(
+    rf"{_NUMBER}\s*(?:毫克|千克|公斤|毫升|毫米|厘米|kg|mg|ml|mm|cm|g|克|升|l|米|m)"
+)
 _PREFIX_AMOUNT_START = re.compile(rf"{_NUMBER}\s*{_UNIT}")
 # 「5米/卷 12V」「220V 8W」里的电压、功率只是电气参数，不是包装量。
 _ELECTRIC_SPEC = re.compile(
@@ -969,6 +973,11 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         remainder = _PREFIX_STAGE.sub("", remainder)
         remainder = _PREFIX_GRADE.sub("", remainder)
         remainder = _PREFIX_MATERIAL.sub("", remainder)
+        # 只去掉单独成词的克重说明，「500g×」这类接包装层的数量仍算数字前缀。
+        remainder = " ".join(
+            token for token in remainder.split()
+            if not _PREFIX_AMOUNT.fullmatch(token)
+        )
         if (
             not prefix
             or re.search(r"\d", remainder)
