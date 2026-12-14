@@ -7404,6 +7404,30 @@ def test_purchase_tile_area_fields_merge_with_the_box_count(
 @pytest.mark.parametrize(
     ("label", "target_unit", "expected"),
     [
+        ("600×600 4片/箱", "片", "4"),
+        ("800*800 3片/箱 1.92㎡", "片", "3"),
+        ("800*800 3片/箱 1.92㎡", "平方米", "1.92"),
+        ("1.44㎡/箱 4片", "片", "4"),
+        ("1.44㎡/箱 4片", "平方米", "1.44"),
+        ("600×600mm 1.44㎡/箱 4片", "箱", "1"),
+    ],
+)
+def test_purchase_tile_size_and_area_writing_orders(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="tile-order", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
         ("8袋/盒 3盒 共24袋", "袋", "24"),
         ("8袋/盒 3盒 共24袋", "盒", "3"),
         ("5卷/提 3提 共15卷", "卷", "15"),
