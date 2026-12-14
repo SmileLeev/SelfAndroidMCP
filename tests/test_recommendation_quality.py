@@ -4814,6 +4814,9 @@ def test_purchase_variant_pack_notations_are_read(
         ("500g*2包共3箱", "g", "3000"),
         ("500g*2包共3箱", "包", "6"),
         ("500g*2包共3箱", "箱", "3"),
+        ("500ml整箱6瓶", "ml", "3000"),
+        ("500ml整箱6瓶", "瓶", "6"),
+        ("500ml整箱6瓶", "箱", "1"),
     ],
 )
 def test_purchase_whole_box_notations_are_read(

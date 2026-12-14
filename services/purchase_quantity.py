@@ -307,6 +307,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     ):
         # 「12瓶整箱×2」把整箱数并到组合标注里，按「12瓶×2箱」读取。
         normalized = f"{boxed[1].strip()}×{boxed[2]}箱"
+    elif boxed := re.fullmatch(
+        rf"(.+?)\s*整箱\s*({_NUMBER})\s*({_UNIT})", normalized
+    ):
+        # 「500ml整箱6瓶」把整箱写在单件容量与箱内件数之间，按「500ml×6瓶/箱」读取。
+        normalized = f"{boxed[1].strip()}×{boxed[2]}{boxed[3]}/箱"
     if "=" in normalized:
         left, _, right = normalized.partition("=")
         left_label = _parse_label(left.strip())
