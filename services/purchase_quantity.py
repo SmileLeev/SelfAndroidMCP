@@ -120,18 +120,22 @@ _PAREN_TAIL_LABEL = re.compile(r"(?P<outer>[^()（）]+)[(（](?P<inner>[^()（�
 _WHOLE_CARTON_PAREN = re.compile(rf"^(?:整箱|箱装)\s*装?\s*(?P<rest>{_NUMBER}.*)$")
 _TOTAL_PREFIX = re.compile(r"^(?:共|总|合计|总共)\s*")
 _TOTAL_COUNT_TAIL = re.compile(
-    rf"^(?P<base>.+?)\s*(?:共|总|合计|总共)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
+    rf"^(?P<base>.+?)\s*[，,;；]?\s*(?:共|总|合计|总共)\s*"
+    rf"(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
 _EACH_THEN_TOTAL = re.compile(
     rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
     rf"\s*[，,;；]?\s*(?:共\s*)?(?P<total>{_NUMBER})\s*(?P=per_unit)$"
 )
 # 「每箱6瓶 2箱」「每片1.2g 100片」先写每件含量、再写同一量词的件数；
-# 「共」只是总件数说明；末尾还可继续写外层件数，如「每片0.25g 24片 5盒」。
+# 总件数前缀和标点不改变层级；末尾还可写外层件数，如「每片0.25g 24片 5盒」。
 _EACH_THEN_COUNT = re.compile(
     rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
-    rf"\s*(?:共\s*)?(?P<count>{_NUMBER})\s*(?P=per_unit)"
-    rf"(?:\s+(?:共\s*)?(?P<outer_count>{_NUMBER})\s*(?P<outer_unit>{_UNIT}))?$"
+    rf"\s*[，,;；]?\s*(?:(?:共|总|合计|总共)\s*)?"
+    rf"(?P<count>{_NUMBER})\s*(?P=per_unit)"
+    rf"(?:(?:\s+[，,;；]?\s*|\s*[，,;；]\s*)"
+    rf"(?:(?:共|总|合计|总共)\s*)?"
+    rf"(?P<outer_count>{_NUMBER})\s*(?P<outer_unit>{_UNIT}))?$"
 )
 # 「每袋20g 每盒10袋」「每袋20g 每盒10袋 每箱6盒」逐层说明每层内容量。
 _EACH_CHAIN = re.compile(
@@ -2992,8 +2996,8 @@ def _each_container_label(
 
 # 「共5斤 500g/袋」先写总量、再写每件规格，可折算出件数。
 _TOTAL_LEAD_AMOUNT = re.compile(
-    rf"^(?:共|总|合计|总共)\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
-    rf"(?P<spec>.+)$"
+    rf"^(?:共|总|合计|总共)\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
+    rf"(?:\s+[，,;；]?\s*|\s*[，,;；]\s*)(?P<spec>.+)$"
 )
 # 「500g*5袋 2.5kg/箱」后一段用整箱总量复核袋数与单袋容量。
 _BOX_CHECK_TAIL = re.compile(
