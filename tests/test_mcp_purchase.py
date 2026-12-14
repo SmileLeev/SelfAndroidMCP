@@ -200,6 +200,8 @@ def test_verify_price_returns_one_shot_offer_for_prefixed_and_chinese_labels(
         ({"规格": "100只/包×6包/提×4提/箱"}, "包", 30, 24, 1.25),
         ({"规格": "1.2g×100片/盒", "净含量": "1.2g", "装箱": "10盒"}, "片", 20, 1000, 0.02),
         ({"规格": "1.2g×100片/盒", "净含量": "1.2g", "装箱": "10盒"}, "箱", 20, 1, 20),
+        ({"规格": "0.25g×24粒", "装箱": "10盒"}, "粒", 12, 240, 0.05),
+        ({"规格": "0.25g×24粒", "装箱": "10盒"}, "盒", 12, 10, 1.2),
     ],
 )
 def test_verify_price_returns_one_shot_offer_for_drug_and_layered_panels(
