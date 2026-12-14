@@ -17,6 +17,8 @@ _UNITS: dict[str, tuple[str, int]] = {
     "kg": ("mass", 1_000_000),
     "千克": ("mass", 1_000_000),
     "公斤": ("mass", 1_000_000),
+    "斤": ("mass", 500_000),
+    "两": ("mass", 50_000),
     "ml": ("volume", 1),
     "毫升": ("volume", 1),
     "l": ("volume", 1000),

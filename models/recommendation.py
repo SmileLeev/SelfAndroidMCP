@@ -38,7 +38,7 @@ class PurchaseRequirements(BaseModel):
     quantity: int = Field(default=1, gt=0, description="采购件数，按 unit 计量")
     unit: str | None = Field(
         default=None, min_length=1,
-        description="采购计量单位，如 张、件、毫升；省略时按整份规格购买",
+        description="采购计量单位，如 张、件、斤、毫升；省略时按整份规格购买",
     )
     max_total: float | None = Field(
         default=None, ge=0, description="含运费的最高可接受总价（元）",

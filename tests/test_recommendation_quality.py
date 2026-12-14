@@ -2457,6 +2457,9 @@ def test_purchase_parser_reads_the_selected_sku_stock_count() -> None:
         ("500张", "张", "500"),
         ("500张×3包", "张", None),
         ("500ml", "kg", None),
+        ("2斤", "kg", "1"),
+        ("500g", "斤", "1"),
+        ("1两", "g", "50"),
     ],
 )
 def test_purchase_size_converts_only_compatible_units(
@@ -2470,6 +2473,38 @@ def test_purchase_size_converts_only_compatible_units(
     sku = SKU(sku_id="pack", attributes={"包装量": package_label})
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == (Fraction(expected) if expected is not None else None)
+
+
+def test_purchase_weight_in_jin_keeps_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=2, unit="斤", region="测试地区")
+    product = Product(
+        platform="taobao", title="五常大米 500g", product_id="321",
+        product_url="https://item.taobao.com/item.htm?id=321",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="五常大米 500g 真空装", product_id="321",
+        product_url="https://item.taobao.com/item.htm?id=321", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="500g", attributes={"包装量": "500g"}, selected=True,
+        available=True, price=20, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 2, "斤")
+    assert (choice.unit_price, choice.total) == (20, 40)
 
 
 def test_purchase_price_reports_total_quantity_and_unit_cost_after_rounding_packs() -> None:
