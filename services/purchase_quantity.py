@@ -1045,12 +1045,14 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
     if base.pack_unit is not None and not _same_pack_unit(base.pack_unit, layers[0].unit):
         return None
     for previous, current in zip(layers, layers[1:], strict=False):
+        if previous.pack_unit is not None:
+            if not _same_pack_unit(previous.pack_unit, current.unit):
+                return None
+            # 「3包/袋」这类斜杠写法已写明这一层是下一层的件数，
+            # 即使「包」「袋」同义也能按层连乘。
+            continue
         if _same_pack_unit(previous.unit, current.unit):
             # 相邻两层是「包」「袋」这类同义量词时读不出各自件数。
-            return None
-        if previous.pack_unit is not None and not _same_pack_unit(
-            previous.pack_unit, current.unit
-        ):
             return None
     count = 1
     outer_count = 1
