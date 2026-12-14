@@ -98,6 +98,12 @@ _EACH_THEN_TOTAL = re.compile(
     rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
     rf"\s*[，,;；]?\s*(?:共\s*)?(?P<total>{_NUMBER})\s*(?P=per_unit)$"
 )
+# 「每袋20g 每盒10袋」「每袋20g 每盒10袋 每箱6盒」逐层说明每层内容量。
+_EACH_CHAIN = re.compile(
+    rf"^\s*每\s*(?P<unit1>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})"
+    rf"\s+每\s*(?P<unit2>{_UNIT})\s*(?P<count>{_NUMBER})\s*(?P=unit1)"
+    rf"(?:\s+每\s*(?P<unit3>{_UNIT})\s*(?P<count3>{_NUMBER})\s*(?P=unit2))?\s*$"
+)
 _TOTAL_THEN_EACH = re.compile(
     rf"^(?:共|总|合计|总共)\s*(?P<total>{_NUMBER})\s*(?P<per_unit>{_UNIT})"
     rf"\s*每\s*(?P=per_unit)\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})$"
@@ -1071,6 +1077,17 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         normalized = f"{boxed[1].strip()}×{boxed[2]}{boxed[3]}/箱"
     # 「12瓶 整箱」把整箱说明用空格隔开时按「12瓶整箱」读取。
     normalized = re.sub(r"\s+整箱$", "整箱", normalized)
+    if (each_chain := _EACH_CHAIN.fullmatch(normalized)) is not None:
+        # 「每袋20g 每盒10袋」按「20g×10袋/盒」读取，逐层连乘。
+        rewritten = (
+            f"{each_chain['amount']}{each_chain['measure']}"
+            f"×{each_chain['count']}{each_chain['unit1']}/{each_chain['unit2']}"
+        )
+        if each_chain["unit3"] is not None:
+            rewritten += (
+                f"×{each_chain['count3']}{each_chain['unit2']}/{each_chain['unit3']}"
+            )
+        normalized = rewritten
     if space_chain := _SPACE_CHAIN_LABEL.fullmatch(normalized):
         # 「500g 2袋 12盒」这类用空格分隔的三级包装，按「×」组合标注读取。
         normalized = "×".join(
