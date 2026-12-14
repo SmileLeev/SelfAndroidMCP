@@ -7500,6 +7500,32 @@ def test_purchase_total_count_matches_the_stated_layers(
 @pytest.mark.parametrize(
     ("label", "target_unit", "expected"),
     [
+        ("20片/包 10包/盒 6盒/箱 2箱", "片", "2400"),
+        ("20片/包 10包/盒 6盒/箱 2箱", "包", "120"),
+        ("20片/包 10包/盒 6盒/箱 2箱", "盒", "12"),
+        ("20片/包 10包/盒 6盒/箱 2箱", "箱", "2"),
+        ("100只/包×6包/提×4提/箱 2箱", "提", "8"),
+        ("100只/包×6包/提×4提/箱 2箱", "包", "48"),
+        ("500g×2袋 12盒/箱 2箱", "盒", "24"),
+        ("500g×2袋 12盒/箱 2箱", "袋", "48"),
+    ],
+)
+def test_purchase_trailing_carton_count_keeps_the_middle_layers(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="trailing-carton", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
         ("100只 3包/提 2提", "只", "600"),
         ("100只 3包/提 2提", "包", "6"),
         ("100只 3包/提 2提", "提", "2"),

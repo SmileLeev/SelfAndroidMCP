@@ -917,9 +917,19 @@ def _parse_carton_tail(text: str, normalized: str) -> _ParsedLabel | None:
     if base.outer_unit is not None:
         if not _same_kind(base.outer_unit, match["unit"]):
             return None
+        # 「20片/包 10包/盒 6盒/箱 2箱」末尾再写整箱数时，一份规格按该箱数放大，
+        # 中间各层件数同步乘上箱数，按中间层采购时不能读不出件数。
+        outer_total = base.outer_count * count
+        layers = [(unit, frames * count) for unit, frames in base.layers]
+        for index, (unit, _) in enumerate(layers):
+            if _same_pack_unit(unit, base.outer_unit):
+                layers[index] = (unit, outer_total)
+                break
+        else:
+            layers.append((base.outer_unit, outer_total))
         return _ParsedLabel(
             text, base.amount, base.unit, base.count, base.pack_unit,
-            base.outer_unit, base.outer_count * count,
+            base.outer_unit, outer_total, tuple(layers),
         )
     if base.pack_unit is not None and _same_pack_unit(base.pack_unit, match["unit"]):
         if base.count > 1:
