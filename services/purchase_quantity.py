@@ -25,7 +25,7 @@ _COMBO_LABEL = re.compile(
 _COUNT_FIRST_LABEL = re.compile(rf"\s*({_NUMBER})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*")
 _COUNT_LAST_LABEL = re.compile(rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*")
 _LABEL_KEYS = ("数量", "包装量", "净含量")
-_EXTRA_AMOUNT_KEYS = ("规格", "商品规格")
+_EXTRA_AMOUNT_KEYS = ("规格", "商品规格", "长度", "尺寸", "线长", "重量")
 
 _UNITS: dict[str, tuple[str, int]] = {
     "mg": ("mass", 1),
@@ -41,6 +41,12 @@ _UNITS: dict[str, tuple[str, int]] = {
     "毫升": ("volume", 1),
     "l": ("volume", 1000),
     "升": ("volume", 1000),
+    "mm": ("length", 1),
+    "毫米": ("length", 1),
+    "cm": ("length", 10),
+    "厘米": ("length", 10),
+    "m": ("length", 1000),
+    "米": ("length", 1000),
 }
 
 # 一件商品按一个计量单位出售的量词：规格未标包装量时，一份规格就是一件。

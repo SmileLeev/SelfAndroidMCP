@@ -2468,6 +2468,8 @@ def test_purchase_parser_reads_the_selected_sku_stock_count() -> None:
         ("2斤", "kg", "1"),
         ("500g", "斤", "1"),
         ("500g", "ＫＧ", "1/2"),
+        ("1.5米", "厘米", "150"),
+        ("200厘米", "米", "2"),
         ("1两", "g", "50"),
         ("500g/袋", "kg", "1/2"),
         ("500张/包", "张", "500"),
@@ -2562,6 +2564,38 @@ def test_purchase_weight_in_jin_keeps_a_one_shot_orderable_offer() -> None:
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (2, 2, "斤")
     assert (choice.unit_price, choice.total) == (20, 40)
+
+
+def test_purchase_length_in_meters_keeps_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=5, unit="米", region="测试地区")
+    product = Product(
+        platform="taobao", title="数据线 1.5米", product_id="322",
+        product_url="https://item.taobao.com/item.htm?id=322",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="数据线 1.5米 快充", product_id="322",
+        product_url="https://item.taobao.com/item.htm?id=322", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="1.5米", attributes={"长度": "1.5米"}, selected=True,
+        available=True, price=12, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (4, 6, "米")
+    assert (choice.unit_price, choice.total) == (8, 48)
 
 
 def test_purchase_combo_package_becomes_a_one_shot_orderable_offer() -> None:
