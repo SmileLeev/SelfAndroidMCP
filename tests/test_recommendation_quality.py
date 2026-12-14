@@ -976,7 +976,9 @@ def test_sku_matching_still_rejects_a_different_capacity() -> None:
 
     collect_purchase_evidence(product, detail, [sku], request)
 
-    assert product.purchase_evidence["sku"].status != "confirmed"
+    evidence = product.purchase_evidence["sku"]
+    assert evidence.status == "rejected"
+    assert "sku_option_prefix" in evidence.reason
 
 
 def test_verified_choice_keeps_the_observed_identity_without_a_link_id() -> None:

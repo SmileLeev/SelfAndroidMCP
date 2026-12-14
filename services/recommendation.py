@@ -369,7 +369,10 @@ def collect_purchase_evidence(
     ):
         evidence["sku"] = PurchaseEvidence(
             status="rejected", source=detail.data_source, checked_at=detail.collected_at,
-            reason="当前选中规格与采购条件冲突",
+            reason=(
+                "当前选中规格与采购条件冲突；"
+                "可在 purchase.sku_option_prefix 指定目标规格文案后重新核价"
+            ),
         )
     elif sku is None and request.sku_option_prefix:
         evidence["sku"] = PurchaseEvidence(
