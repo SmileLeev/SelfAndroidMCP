@@ -2527,6 +2527,48 @@ def test_purchase_parser_reads_the_selected_sku_stock_count() -> None:
         ("500g×2袋，共1.2kg", "g", None),
         ("500ml×12瓶（2箱）", "毫升", "12000"),
         ("500ml×12瓶（2箱）", "箱", "2"),
+        ("500g 2袋 12盒", "g", "12000"),
+        ("500g 2袋 12盒", "袋", "24"),
+        ("500g 2袋 12盒", "盒", "12"),
+        ("1件 6瓶 500g", "g", "3000"),
+        ("1件 6瓶 500g", "瓶", "6"),
+        ("500ml/瓶×12瓶/箱（整箱）", "毫升", "6000"),
+        ("500ml/瓶×12瓶/箱（整箱）", "瓶", "12"),
+        ("500ml/瓶×12瓶/箱（整箱）", "箱", "1"),
+        ("1件12瓶500ml", "毫升", "6000"),
+        ("1件12瓶500ml", "瓶", "12"),
+        ("1件12瓶500ml", "件", "1"),
+        ("12瓶500ml/箱", "毫升", "6000"),
+        ("12瓶500ml/箱", "瓶", "12"),
+        ("12瓶500ml/箱", "箱", "1"),
+        ("20包500g/箱", "g", "10000"),
+        ("500g×12瓶/箱 2箱", "g", "12000"),
+        ("500g×12瓶/箱 2箱", "瓶", "24"),
+        ("500g×12瓶/箱 2箱", "箱", "2"),
+        ("500ml×12瓶/箱×2箱", "毫升", "12000"),
+        ("500ml×12瓶/箱×2箱", "瓶", "24"),
+        ("500ml×12瓶/箱×2箱", "箱", "2"),
+        ("500g×12袋/整箱", "g", "6000"),
+        ("500g×12袋/整箱", "箱", "1"),
+        ("500g×12袋/整箱装", "箱", "1"),
+        ("500g×12袋 共6000g", "g", "6000"),
+        ("500g×12袋 共6kg", "g", "6000"),
+        ("500g×12袋 共5kg", "g", None),
+        ("500g×2袋 12盒/箱", "g", "12000"),
+        ("500g×2袋 12盒/箱", "袋", "24"),
+        ("500g×2袋 12盒/箱", "箱", "1"),
+        ("500g×2袋 12盒/箱", "盒", None),
+        ("500g×2袋×6提/箱", "g", "6000"),
+        ("500g×2袋×6提/箱", "袋", "12"),
+        ("500g×2袋×6提/箱", "箱", "1"),
+        ("500g×2袋（6提/箱）", "g", "6000"),
+        ("500g×2袋（6提/箱）", "箱", "1"),
+        ("500g×2袋装×3箱", "g", "3000"),
+        ("500g×2袋装×3箱", "袋", "6"),
+        ("500g×2袋装×3箱", "箱", "3"),
+        ("净含量500g×12袋/箱", "g", "6000"),
+        ("500g×2袋*整箱", "g", "1000"),
+        ("500g×2袋*整箱", "箱", "1"),
     ],
 )
 def test_purchase_size_converts_only_compatible_units(
@@ -2809,6 +2851,70 @@ def test_purchase_three_level_package_becomes_a_one_shot_orderable_offer() -> No
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (2, 6000, "g")
     assert choice.total == 200
+
+
+def test_purchase_count_chain_panel_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=12, unit="瓶", region="测试地区")
+    product = Product(
+        platform="taobao", title="饮用天然水 500ml", product_id="659",
+        product_url="https://item.taobao.com/item.htm?id=659",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="饮用天然水 500ml 整件装", product_id="659",
+        product_url="https://item.taobao.com/item.htm?id=659", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="case", attributes={"包装量": "1件12瓶500ml"}, selected=True,
+        available=True, price=48, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (1, 12, "瓶")
+    assert (choice.unit_price, choice.total) == (4.0, 48)
+
+
+def test_purchase_three_level_slash_box_becomes_a_one_shot_orderable_offer() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=2, unit="箱", region="测试地区")
+    product = Product(
+        platform="taobao", title="东北大米 500g", product_id="660",
+        product_url="https://item.taobao.com/item.htm?id=660",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="东北大米 500g 真空装", product_id="660",
+        product_url="https://item.taobao.com/item.htm?id=660", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="chain-slash-box", attributes={"包装量": "500g×2袋 12盒/箱"},
+        selected=True, available=True, price=120, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 2, "箱")
+    assert choice.total == 240
 
 
 def test_purchase_bag_wording_reads_as_the_same_package() -> None:
