@@ -261,7 +261,12 @@ def test_verify_price_choice_explains_the_applied_promotion(monkeypatch):
                     amount=Decimal("2"),
                     eligible=True,
                     checked_at=now_cn(),
-                )
+                ),
+                PurchasePromotion(
+                    label="新人价",
+                    kind="order_discount",
+                    amount=Decimal("3"),
+                ),
             ],
         )
     ]
@@ -278,6 +283,7 @@ def test_verify_price_choice_explains_the_applied_promotion(monkeypatch):
     assert (choice["base_total"], choice["total"]) == (10, 8)
     assert choice["applied_promotion"] == "会员价"
     assert choice["applied_discount"] == 2
+    assert choice["conditional_totals"] == {"新人价": 7}
 
 
 def test_verify_price_url_keeps_a_rejected_link_evidence(monkeypatch):

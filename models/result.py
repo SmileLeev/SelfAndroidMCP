@@ -131,6 +131,7 @@ class PurchaseChoice(BaseModel):
     base_total: float | None = None
     applied_promotion: str | None = None
     applied_discount: float = 0
+    conditional_totals: dict[str, float] = Field(default_factory=dict)
     checked_at: datetime | None = None
     matching_preferences: list[str] = Field(default_factory=list)
 
