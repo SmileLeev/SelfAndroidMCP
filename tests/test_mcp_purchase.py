@@ -311,6 +311,7 @@ def test_verify_price_url_without_detail_id_reports_the_missing_identity(monkeyp
     (pending,) = result["purchase"]["pending"]
     assert "identity" in pending["missing"]
     assert "详情页未读到商品编号" in pending["checks"]["identity"]
+    assert "换用能显示商品编号的商品链接" in pending["checks"]["identity"]
     assert "已从输入链接打开详情" in pending["checks"]["link"]
 
 

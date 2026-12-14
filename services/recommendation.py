@@ -323,10 +323,16 @@ def collect_purchase_evidence(
         )
     elif "identity" not in evidence:
         if not detail.product_id:
-            reason = (
-                "详情页未读到商品编号，无法核对列表与详情的商品身份；"
-                "可用 verifyPrice 打开商品链接复核"
-            )
+            if listed_id and not card_relocated:
+                reason = (
+                    "详情页未读到商品编号，无法确认与输入链接为同一商品；"
+                    "可换用能显示商品编号的商品链接复核"
+                )
+            else:
+                reason = (
+                    "详情页未读到商品编号，无法核对列表与详情的商品身份；"
+                    "可用 verifyPrice 打开商品链接复核"
+                )
         elif not listed_id:
             reason = (
                 "列表卡片未带商品编号，无法与详情编号比对；"
