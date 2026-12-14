@@ -3827,6 +3827,26 @@ def _conflicting_total_note(sku: SKU) -> str | None:
                 f"「{match['count']}{match['cunit']}×{match['per']}{match['punit']}」，"
                 "两者对不上，读不出一份规格的件数与容量；需在规格面板确认"
             )
+        lead = _TOTAL_LEAD_AMOUNT.fullmatch(text)
+        if lead is not None and _parse_label(text) is None:
+            total = f"{lead['amount']}{lead['unit']}"
+            spec = lead["spec"].strip()
+            if _parse_label(total) is not None and _parse_label(spec) is not None:
+                return (
+                    f"规格面板总量「{total}」与组合包装「{spec}」对不上，"
+                    "读不出单件数量；需在规格面板确认"
+                )
+        box = _BOX_CHECK_TAIL.fullmatch(text)
+        if box is not None and _parse_label(text) is None:
+            base = box["base"].strip()
+            check = f"{box['amount']}{box['unit']}/{box['box']}"
+            if _parse_label(base) is not None and _parse_label(
+                f"{box['amount']}{box['unit']}"
+            ) is not None:
+                return (
+                    f"规格面板组合包装「{base}」与装箱总量「{check}」对不上，"
+                    "读不出单件数量；需在规格面板确认"
+                )
     return None
 
 

@@ -284,6 +284,7 @@ def test_verify_price_returns_one_shot_offer_for_drug_and_layered_panels(
         ("500ml 6瓶/箱 12瓶", "瓶", "瓶", 12, None, "6瓶/箱"),
         ("2.5kg 4斤", "g", "g", 2500, None, "两种计量"),
         ("500ml×6瓶 每瓶250ml", "瓶", "瓶", 6, None, "每件复核"),
+        ("共5斤 500g×2袋", "袋", "袋", 2, None, "总量"),
         ("500ml 6瓶/箱 2箱", "瓶", "箱", 2, 12, ""),
     ],
 )
