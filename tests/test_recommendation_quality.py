@@ -4526,3 +4526,66 @@ def test_purchase_half_jin_labels_are_read(
     sku = SKU(sku_id="half-jin", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("500g×2包×3箱", "g", "3000"),
+        ("500g×2包×3箱", "包", "6"),
+        ("500g×2包×3箱", "箱", "3"),
+        ("500g*2包*3箱", "kg", "3"),
+        ("3箱×2包×500g", "g", "3000"),
+        ("3箱×2包×500g", "箱", "3"),
+        ("500张×2包×3箱", "张", "3000"),
+        ("10片×3包×2盒", "片", "60"),
+        ("10片×3包×2盒", "盒", "2"),
+        ("500g×0包×3箱", "g", None),
+        ("2包×500g×3箱", "g", None),
+    ],
+)
+def test_purchase_three_level_pack_labels_are_read(
+    label: str, target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="chain", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (Fraction(expected) if expected is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("12瓶×2箱", "瓶", "24"),
+        ("12瓶×2箱", "箱", "2"),
+        ("2盒×12瓶", "瓶", "24"),
+        ("2盒×12瓶", "盒", "2"),
+    ],
+)
+def test_purchase_item_count_times_outer_box_labels_are_read(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="outer-box", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+def test_purchase_three_level_label_matches_detail_box_count() -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    label = "500g×2包×3箱"
+    sku = SKU(sku_id="chain-detail", attributes={"规格": label}, quantity=3)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit="g"), "箱")
+    assert amount == Fraction(3000)

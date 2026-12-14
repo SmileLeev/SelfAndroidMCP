@@ -30,6 +30,10 @@ _OUTER_INNER_LABEL = re.compile(
 _COUNT_FIRST_SLASH_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*"
 )
+_CHAIN_LABEL = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})"
+    rf"\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
+)
 _PAREN_TAIL_LABEL = re.compile(r"(?P<outer>[^()（）]+)[(（](?P<inner>[^()（）]*)[)）]")
 _GIFT_TAIL = re.compile(r"\s*[+＋]\s*(?:赠品?|送|附赠|加赠)\s*$")
 _DESCRIPTIVE_TAIL = re.compile(r"\s*[(（]([^()（）]*)[)）]\s*$")
@@ -84,6 +88,9 @@ _MULTIPLIER_UNITS = {
 # 即使规格面板同时标注了净含量也不影响件数。
 _ITEM_UNITS = {"件", "个", "套", "台", "只", "副", "支", "根", "条", "颗", "枚"}
 
+# 组合包装里明显处于外层的计量单位，用于判断「2盒×12瓶」的阅读顺序。
+_OUTER_UNITS = {"箱", "盒", "提", "桶", "件"}
+
 
 class _ParsedLabel(NamedTuple):
     """一份规格标注的单件量，以及可选的组合包装件数与整箱外层单位。"""
@@ -94,10 +101,11 @@ class _ParsedLabel(NamedTuple):
     count: int = 1
     pack_unit: str | None = None
     outer_unit: str | None = None
+    outer_count: int = 1
 
     @property
     def total(self) -> Fraction:
-        return self.amount * self.count
+        return self.amount * self.count * self.outer_count
 
 
 def _unit(value: str) -> tuple[str, int]:
@@ -189,6 +197,40 @@ def _digitize_chinese(text: str) -> str | None:
     return f"{value}{rest}"
 
 
+def _parse_chain(text: str, match: re.Match[str]) -> _ParsedLabel | None:
+    """解析「500g×2包×3箱」这类三级包装：一箱含 2 包、每包 500g。"""
+    parts = [
+        (Fraction(match[1]), match[2]),
+        (Fraction(match[3]), match[4]),
+        (Fraction(match[5]), match[6]),
+    ]
+    physical = [
+        index
+        for index, (_, unit) in enumerate(parts)
+        if not _is_multiplier(unit) and _physical_unit(unit)
+    ]
+    if len(physical) != 1 or physical[0] == 1:
+        # 含量写在中间时无法判断内层包装与外箱的对应关系，保持待确认。
+        return None
+    inner, outer = (1, 2) if physical[0] == 0 else (1, 0)
+    if not _is_multiplier(parts[inner][1]) or not _is_multiplier(parts[outer][1]):
+        return None
+    inner_count = _positive_integer(str(parts[inner][0]))
+    outer_count = _positive_integer(str(parts[outer][0]))
+    if inner_count is None or outer_count is None:
+        return None
+    index = physical[0]
+    return _ParsedLabel(
+        text,
+        parts[index][0],
+        parts[index][1],
+        inner_count,
+        parts[inner][1],
+        parts[outer][1],
+        outer_count,
+    )
+
+
 def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
@@ -206,7 +248,8 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         inner = _parse_label(digitized)
         if inner is not None and _physical_unit(inner.unit):
             return _ParsedLabel(
-                text, inner.amount, inner.unit, inner.count, inner.pack_unit, inner.outer_unit
+                text, inner.amount, inner.unit, inner.count, inner.pack_unit,
+                inner.outer_unit, inner.outer_count,
             )
     if normalized.endswith("装"):
         # 「10片装」「3件装」「500张*3包装」这类以「装」结尾的规格按去掉该字后的数量读取。
@@ -229,6 +272,8 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             )
     if match := _QUANTITY_LABEL.fullmatch(normalized):
         return _ParsedLabel(text, Fraction(match[1]), match[2], 1, match[3])
+    if match := _CHAIN_LABEL.fullmatch(normalized):
+        return _parse_chain(text, match)
     if match := _SLASH_COMBO_LABEL.fullmatch(normalized):
         # 「500张/包×3包」按每包数量乘包装件数换算。
         pack_unit, outer_unit = match[3], match[5]
@@ -253,6 +298,14 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             amount, factor = second, first
         elif _is_multiplier(second[1]) and not _is_multiplier(first[1]):
             amount, factor = first, second
+        elif _is_multiplier(first[1]) and _is_multiplier(second[1]):
+            # 「12瓶×2箱」「2盒×12瓶」：两种量词都按件计数时，外层单位决定顺序。
+            if _unit(first[1])[0] == _unit(second[1])[0]:
+                return None
+            if first[1] in _OUTER_UNITS and second[1] not in _OUTER_UNITS:
+                amount, factor = second, first
+            else:
+                amount, factor = first, second
         else:
             return None
         count = _positive_integer(str(factor[0]))
@@ -400,11 +453,13 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
     else:
         parsed = _merge_pack_count_labels(parsed)
     unique: dict[
-        tuple[Fraction, str, int, str | None, str | None], _ParsedLabel
+        tuple[Fraction, str, int, str | None, str | None, int], _ParsedLabel
     ] = {}
     for label in parsed:
         unique.setdefault(
-            (*_canonical_total(label), label.count, label.pack_unit, label.outer_unit), label
+            (*_canonical_total(label), label.count, label.pack_unit,
+             label.outer_unit, label.outer_count),
+            label,
         )
     labels = list(unique.values())
     detailed: set[tuple[Fraction, str]] = set()
@@ -492,10 +547,10 @@ def _package_amount(
             label_kind, label_scale = _unit(label.unit)
             if label.outer_unit is not None and _unit(label.outer_unit)[0] == kind:
                 # 详情数量按整箱计数时，一份规格就是整箱标注的总量。
-                consistent = quantity == 1
+                consistent = quantity == label.outer_count
                 amount, unit = label.total, label.unit
             elif label.pack_unit is not None and _unit(label.pack_unit)[0] == kind:
-                consistent = quantity == label.count
+                consistent = quantity == label.count * label.outer_count
                 # 详情数量按外层包装计数时，保留组合包装的内层单件量。
                 amount, unit = label.total, label.unit
             else:
@@ -533,14 +588,14 @@ def _package_amount(
         converted = amount * source_scale / target_scale
     elif label is not None and label.pack_unit is not None and _unit(label.pack_unit)[0] == target:
         # 按包装个数采购时，一份规格就是标注的包装件数。
-        converted = Fraction(label.count)
+        converted = Fraction(label.count * label.outer_count)
     elif (
         label is not None
         and label.outer_unit is not None
         and _unit(label.outer_unit)[0] == target
     ):
-        # 按整箱采购时，一份规格就是标注的一个外层箱。
-        converted = Fraction(1)
+        # 按整箱采购时，一份规格就是标注的外层箱数。
+        converted = Fraction(label.outer_count)
     elif target in _ITEM_UNITS:
         # 按件数采购时，一份规格就是一件，规格里标注的净含量不改变件数。
         converted = Fraction(1)
