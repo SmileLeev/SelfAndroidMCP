@@ -223,6 +223,7 @@ def test_verify_price_returns_one_shot_offer_for_prefixed_and_chinese_labels(
         ({"规格": "1kg 500g/袋 2袋"}, "袋", 20, 2, 10),
         ({"规格": "2袋 500g/袋 1kg"}, "袋", 20, 2, 10),
         ({"规格": "500g*2袋 送1袋"}, "袋", 10, 2, 5),
+        ({"规格": "500ml×6瓶【赠2瓶】"}, "瓶", 30, 6, 5),
     ],
 )
 def test_verify_price_returns_one_shot_offer_for_drug_and_layered_panels(

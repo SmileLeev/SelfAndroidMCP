@@ -7270,6 +7270,12 @@ def test_purchase_conflicting_per_unit_or_ambiguous_piece_count_stays_pending(
         ("500ml/瓶 250ml/瓶", "ml", "500ml/瓶", "250ml/瓶"),
         ("500ml/瓶；250ml/瓶", "瓶", "500ml/瓶", "250ml/瓶"),
         ("0.25g/片 0.5g/片", "片", "0.25g/片", "0.5g/片"),
+        ("500ml/瓶【250ml/瓶】", "ml", "500ml/瓶", "250ml/瓶"),
+        ("500ml/瓶【250ml/瓶】", "瓶", "500ml/瓶", "250ml/瓶"),
+        ("500ml/瓶【250ml/瓶】", "件", "500ml/瓶", "250ml/瓶"),
+        ("500ml/瓶[250ml/瓶]", "ml", "500ml/瓶", "250ml/瓶"),
+        ("500ml/瓶[250ml/瓶]", "瓶", "500ml/瓶", "250ml/瓶"),
+        ("0.25g/片【0.5g/片】", "片", "0.25g/片", "0.5g/片"),
     ],
 )
 def test_purchase_conflicting_per_unit_labels_never_fall_back_to_one(
@@ -7284,6 +7290,36 @@ def test_purchase_conflicting_per_unit_labels_never_fall_back_to_one(
     reason = quantity_gap_reason(sku, request, None)
     assert reason is not None
     assert first in reason and second in reason and "对不上" in reason
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("500ml/瓶【赠250ml/瓶】", "ml", 500),
+        ("500ml/瓶【赠250ml/瓶】", "瓶", 1),
+        ("500ml/瓶[赠250ml/瓶]", "ml", 500),
+        ("500ml/瓶[赠250ml/瓶]", "瓶", 1),
+        ("500ml×6瓶【赠2瓶】", "ml", 3000),
+        ("500ml×6瓶【赠2瓶】", "瓶", 6),
+        ("500ml×6瓶[赠2瓶]", "ml", 3000),
+        ("500ml×6瓶[赠2瓶]", "瓶", 6),
+        ("【50ml/瓶+15ml/瓶】", "ml", 65),
+        ("【50ml/瓶+15ml/瓶】", "瓶", 2),
+        ("500ml/瓶【0.5L/瓶】", "ml", 500),
+        ("500ml/瓶【0.5L/瓶】", "瓶", 1),
+    ],
+)
+def test_purchase_square_brackets_preserve_gifts_and_explicit_addition(
+    label: str, target_unit: str, expected: int
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="square-bracket", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
 
 
 @pytest.mark.parametrize(

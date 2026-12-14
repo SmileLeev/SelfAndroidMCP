@@ -239,9 +239,9 @@ _GIFT_ADDEND = re.compile(
     rf"(?:赠品?|赠送|附赠|加赠|小样|试用装|旅行装)\s*$"
 )
 _DESCRIPTIVE_TAIL = re.compile(r"\s*[(（]([^()（）]*)[)）]\s*$")
-# 「500ml×6瓶（赠1瓶）」「500ml×6瓶（赠品随机）」整段括号只写赠品，不计入成交件数。
+# 「500ml×6瓶（赠1瓶）」「500ml×6瓶【赠1瓶】」整段括号只写赠品，不计入成交件数。
 _GIFT_PAREN = re.compile(
-    r"[(（]\s*(?:赠品?|赠送|附赠|加赠|送)(?P<inner>[^()（）]*)[)）]"
+    r"[(（【\[]\s*(?:赠品?|赠送|附赠|加赠|送)(?P<inner>[^()（）【】\[\]]*)[)）】\]]"
 )
 # 「500g 约20小包」「1kg 10袋左右」里的件数带约数，读不出准确件数，
 # 但前面的精确包装量仍可用于换算。
@@ -1416,6 +1416,16 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             ),
             normalized,
         )
+    # 括号里只写赠品时不计入成交件数；促销规则仍保留并转待确认。
+    # 必须在款式括号提取之前处理，否则会把括号内的赠品当成主规格。
+    normalized = _GIFT_PAREN.sub(
+        lambda match: (
+            ""
+            if not re.search(r"买|拍|满|第|折|减", match["inner"])
+            else match[0]
+        ),
+        normalized,
+    )
     # 「白色【2件装】」「黑色（2件装）」括号前只是款式说明，按括号里的规格读取。
     if (
         (
@@ -1553,16 +1563,6 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             # 赠品换成另一套计量单位（「500g×2袋+赠品200g」）时，读不出赠品量
             # 是不是成交内容的一部分，不能把赠品量当成一份规格。
             return None
-    # 「500ml×6瓶（赠1瓶）」「500ml×6瓶（赠品随机）」括号里只写赠品时不计入成交件数；
-    # 括号里写了「买」「拍」「满」「第」这类促销规则时仍按待确认处理。
-    normalized = _GIFT_PAREN.sub(
-        lambda match: (
-            ""
-            if not re.search(r"买|拍|满|第|折|减", match["inner"])
-            else match[0]
-        ),
-        normalized,
-    )
     if (
         (electric := _ELECTRIC_TAIL.search(normalized)) is not None
         and normalized[: electric.start()].strip()
@@ -3672,10 +3672,14 @@ def _conflicting_per_unit_note(sku: SKU) -> str | None:
         if not isinstance(raw, str):
             continue
         text = unicodedata.normalize("NFKC", raw)
-        if _parse_label(text) is not None:
-            # 显式相加等已解析结构允许不同容器容量，不能当成重复标注冲突。
+        scan_text = _GIFT_PAREN.sub("", text)
+        parsed = _parse_label(text)
+        if parsed is not None and (
+            re.search(r"[+＋]", scan_text) or not re.search(r"[【\[]", scan_text)
+        ):
+            # 显式相加允许不同容器容量；赠品括号已剥离，不参与冲突判断。
             continue
-        matches = list(pattern.finditer(text))
+        matches = list(pattern.finditer(scan_text))
         for index, first in enumerate(matches):
             first_kind, first_scale = _unit(first["unit"])
             for second in matches[index + 1:]:
