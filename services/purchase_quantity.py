@@ -117,6 +117,11 @@ _PACK_CARTON_CONFLICT = re.compile(
     rf"[×xX*＊]\s*(?P<inner>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
     rf"(?P<carton>{_NUMBER})\s*(?P=unit)\s*[/／]\s*(?P<box>箱|件|提|桶)"
 )
+# 「900g 罐装」「750ml 瓶装」里的容器说明就是一份规格的一件容器；
+# 「套装」「组」这类写法可能含多件，不在此列。
+_CONTAINER_PACKAGING = re.compile(
+    r"(?:单)?(?P<unit>瓶|罐|袋|桶|盒|包|听|坛|提|支|卷|板|排|筒)装"
+)
 _CN_DIGITS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9,
@@ -1069,6 +1074,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         inner = _parse_label(normalized[: -1])
         if inner is not None and _physical_unit(inner.unit):
             return inner
+    if (container := _CONTAINER_PACKAGING.fullmatch(normalized)) is not None:
+        # 「900g 罐装」「750ml 瓶装」里的容器说明是一份规格的一件容器，
+        # 单件容量另在别的字段标注时按「容量×1件」合并。
+        return _ParsedLabel(text, 1, container["unit"])
     if normalized.startswith(("整箱", "箱装")) or normalized.endswith(("整箱", "箱装")):
         # 「整箱12瓶」「12瓶整箱」「500ml×12瓶 箱装」表示一份规格就是一整箱，
         # 箱内数量按标注读取。
@@ -1616,6 +1625,9 @@ def _attach_pack_count(
         return _combine_pack_count(base, extra)
     if _same_pack_unit(base.pack_unit, extra.unit):
         if base.count > 1:
+            if extra.amount == 1 and extra.text.endswith("装"):
+                # 「500g×2袋」与「包装：袋装」同时出现时，后者只是重复说明容器。
+                return base
             # 「500张×3包」已标件数，再写「20包」时读不出是替换还是叠加。
             return None
         return _combine_pack_count(base, extra)

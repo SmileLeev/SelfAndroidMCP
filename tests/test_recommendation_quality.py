@@ -5442,6 +5442,32 @@ def test_purchase_reads_package_amount_behind_a_stage_or_gross_weight_prefix(
     assert amount == Fraction(expected)
 
 
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        # 「900g 罐装」「750ml 瓶装」里的容器就是一份规格的一件容器。
+        ({"规格": "900g", "包装": "罐装"}, "罐", "1"),
+        ({"规格": "900g", "包装": "罐装"}, "g", "900"),
+        ({"规格": "750ml", "包装": "瓶装"}, "瓶", "1"),
+        ({"规格": "750ml", "包装": "单瓶装"}, "ml", "750"),
+        # 已写件数时，「袋装」「瓶装」只是重复说明容器，不改变件数。
+        ({"规格": "500g×2袋", "包装": "袋装"}, "袋", "2"),
+        ({"规格": "500ml×2瓶", "包装": "瓶装"}, "瓶", "2"),
+    ],
+)
+def test_purchase_container_suffix_adds_one_container(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="container-suffix", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
 def test_purchase_graphics_spec_is_not_treated_as_an_approximate_amount() -> None:
     from models.sku import SKU
     from services.purchase_quantity import quantity_gap_reason
