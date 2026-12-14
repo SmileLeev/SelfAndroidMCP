@@ -82,6 +82,8 @@ def tool_specs(
         updates = {}
         if "limit" not in provided:
             updates["limit"] = search_config.limit
+        if "scan_limit" not in provided and "limit" not in provided:
+            updates["scan_limit"] = search_config.limit
         if "verify_sku" not in provided:
             updates["verify_sku"] = search_config.verify_sku
         if "verify_limit" not in provided:
@@ -100,11 +102,13 @@ def tool_specs(
         if not platform or not keyword:
             raise ValueError("platform and keyword are required")
         default_limit = search_config.limit if search_config is not None else 50
+        scan_limit = arguments.get("scan_limit")
         params = SearchParams(
             platforms=[platform],
             keyword=keyword,
             filters=arguments.get("filters") or {},
             limit=int(arguments.get("limit", default_limit)),
+            scan_limit=int(scan_limit) if scan_limit is not None else None,
             verify_sku=False,
             sort_by=None,
         )
@@ -304,6 +308,7 @@ def tool_specs(
                     "filters": {"type": "object"},
                     "purchase": PurchaseRequirements.model_json_schema(),
                     "limit": {"type": "integer"},
+                    "scan_limit": {"type": "integer"},
                     "verify_sku": {"type": "boolean"},
                     "verify_limit": {"type": "integer"},
                     "deduplicate": {"type": "boolean"},
@@ -323,6 +328,7 @@ def tool_specs(
                     "keyword": {"type": "string"},
                     "filters": {"type": "object"},
                     "limit": {"type": "integer"},
+                    "scan_limit": {"type": "integer"},
                 },
                 "required": ["platform", "keyword"],
             },

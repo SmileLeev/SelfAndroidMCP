@@ -135,6 +135,7 @@ class SearchService:
         else:
             sort_by = params.sort_by or "unit_price"
             products = Comparator().compare(all_products, sort_by, excluded=excluded).products
+            products = products[: max(0, params.limit)]
 
         return SearchResult(
             keyword=params.keyword,
@@ -361,7 +362,7 @@ class SearchService:
                 page_interval=self.page_interval,
             )
             page_limit = self.max_pages
-            scan_limit = params.limit
+            scan_limit = params.scan_limit if params.scan_limit is not None else params.limit
             if params.purchase is not None:
                 scan_limit = params.purchase.scan_limit
                 if params.purchase.max_pages is not None:

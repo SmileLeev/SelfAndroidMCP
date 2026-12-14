@@ -63,6 +63,7 @@ class SearchParams(BaseModel):
     filters: dict[str, Any] = Field(default_factory=dict)
     purchase: PurchaseRequirements | None = None
     limit: int = 50
+    scan_limit: int | None = None
     verify_sku: bool = True
     verify_limit: int = 10
     deduplicate: bool = True
@@ -76,9 +77,14 @@ class SearchParams(BaseModel):
             data = dict(data)
             options = data.pop("options", None)
             if isinstance(options, dict):
-                for key in ("limit", "verify_sku", "verify_limit", "deduplicate", "sort_by"):
+                for key in (
+                    "limit", "scan_limit", "verify_sku", "verify_limit",
+                    "deduplicate", "sort_by",
+                ):
                     if key in options and key not in data:
                         data[key] = options[key]
+            if data.get("scan_limit") is None:
+                data["scan_limit"] = data.get("limit", 50)
         return data
 
 
