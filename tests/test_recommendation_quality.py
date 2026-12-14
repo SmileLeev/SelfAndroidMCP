@@ -5316,6 +5316,50 @@ def test_purchase_precise_amount_survives_an_approximate_inner_count(
 
 
 @pytest.mark.parametrize(
+    "attributes",
+    [
+        # 页面把所需量词的件数写成约数时，按一份一件会少算或多算件数。
+        {"净含量": "2.5kg", "规格": "12个左右"},
+        {"净含量": "2.5kg", "备注": "约12个"},
+        {"净含量": "2.5kg", "规格": "10-12个"},
+        {"包装量": "12个左右"},
+        {"净含量": "2.5kg", "规格": "至少12个"},
+    ],
+)
+def test_purchase_approximate_piece_count_of_the_requested_unit_is_not_guessed(
+    attributes: dict[str, str],
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="approx-piece", attributes=attributes)
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="个"), None)
+    assert reason is not None
+    assert "约数" in reason and "确认" in reason
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit"),
+    [
+        # 约数写的是别的量词时，按件数采购仍是一份规格一件。
+        ({"包装量": "500张左右"}, "件"),
+        ({"净含量": "2.5kg", "规格": "约12个"}, "件"),
+    ],
+)
+def test_purchase_item_count_ignores_an_approximate_other_unit(
+    attributes: dict[str, str], target_unit: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="approx-other", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(1)
+
+
+@pytest.mark.parametrize(
     ("attributes", "target_unit", "expected"),
     [
         # 同一量词同时写了单份件数与整箱件数，且两者一致时按一整箱读取。
@@ -5372,6 +5416,30 @@ def test_purchase_equivalent_amounts_in_one_cell(
     sku = SKU(sku_id="double-amount", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == (Fraction(expected) if expected is not None else None)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        # 「1段 400g×2」里的段数是奶粉适用阶段，不是件数。
+        ({"规格": "1段 400g×2"}, "g", "800"),
+        ({"规格": "2段 900g"}, "g", "900"),
+        # 「毛重2kg」只是快递重量，商品净重另标时按净重换算。
+        ({"规格": "毛重2kg", "净含量": "1.5kg"}, "g", "1500"),
+        ({"规格": "毛重2kg", "净含量": "1.5kg"}, "kg", "1.5"),
+    ],
+)
+def test_purchase_reads_package_amount_behind_a_stage_or_gross_weight_prefix(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="prefix-amount", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
 
 
 def test_purchase_graphics_spec_is_not_treated_as_an_approximate_amount() -> None:

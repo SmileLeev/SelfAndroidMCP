@@ -835,6 +835,8 @@ _PREFIX_DIMENSION = re.compile(
 )
 # 前缀里的「5号」「7号」是电池等商品的型号，不是件数。
 _PREFIX_SIZE = re.compile(rf"(?<!\d){_NUMBER}\s*号")
+# 「1段 400g」「2段 900g」里的段数是奶粉的适用阶段，不是件数。
+_PREFIX_STAGE = re.compile(rf"(?<!\d){_NUMBER}\s*段")
 _PREFIX_AMOUNT_START = re.compile(rf"{_NUMBER}\s*{_UNIT}")
 
 
@@ -847,6 +849,7 @@ def _parse_prefixed_label(text: str, normalized: str) -> _ParsedLabel | None:
         remainder = _PREFIX_DIMENSION.sub("", _PREFIX_PERCENT.sub("", prefix))
         remainder = _PREFIX_LENGTH.sub("", remainder)
         remainder = _PREFIX_SIZE.sub("", remainder)
+        remainder = _PREFIX_STAGE.sub("", remainder)
         if (
             not prefix
             or re.search(r"\d", remainder)
@@ -1834,6 +1837,7 @@ def _label_text(raw: str, key_unit: str | None) -> str:
 
 def _labels(sku: SKU) -> list[_ParsedLabel]:
     parsed: list[_ParsedLabel] = []
+    gross: list[_ParsedLabel] = []
     whole_box = False
     for key, raw in sku.attributes.items():
         if not isinstance(raw, str) or not raw.strip():
@@ -1853,11 +1857,13 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             base in _EXTRA_AMOUNT_KEYS
             and (_physical_unit(label.unit) or _physical_unit(label.pack_unit))
         ):
-            parsed.append(label)
+            # 「规格：毛重2kg」写的是快递重量，商品净重另标时按净重换算。
+            (gross if text.strip().startswith("毛重") else parsed).append(label)
         elif _is_whole_box_key(base):
             # 「整箱数量：24瓶」「装箱数：24瓶」同时说明箱内件数与整箱出售。
             parsed.append(label)
             whole_box = True
+    parsed = parsed or gross
     if len(parsed) == 1 and parsed[0].count == 1 and not _pack_count(parsed[0]):
         parsed = _combined_with_pack_count(sku, parsed[0])
     else:
@@ -1960,6 +1966,49 @@ def _has_count_of(sku: SKU, target: str) -> bool:
     return False
 
 
+# 「约12个」「12个左右」「10-12个」把所需量词的件数写成约数时，
+# 一份规格到底是几件读不准，不能按一份一件下单。
+_APPROXIMATE_BEFORE = (
+    "约", "大约", "大概", "近", "多于", "不少于", "至少", "超过",
+    "不到", "不足", "最多", "不超过",
+)
+_APPROXIMATE_AFTER = ("左右", "上下", "以上", "以内", "以下", "起")
+
+
+def _piece_counts_by_unit(sku: SKU) -> tuple[dict[str, str], dict[str, str]]:
+    """按量词汇总页面写出的件数，精确写法与约数写法分开，约数不能当作准确件数。"""
+    exact: dict[str, str] = {}
+    approximate: dict[str, str] = {}
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw)
+        for match in re.finditer(
+            rf"(?P<range>{_NUMBER}\s*[-~～－—至到]\s*)?{_NUMBER}\s*(?P<unit>{_UNIT})",
+            text,
+        ):
+            unit = match["unit"]
+            base = unit
+            for word in _APPROXIMATE_AFTER:
+                if base.endswith(word):
+                    base = base[: -len(word)]
+                    break
+            if not base or not (_physical_unit(base) or base in _COUNT_UNITS):
+                continue
+            before = text[: match.start()].rstrip()
+            after = text[match.end():].lstrip()
+            is_approximate = (
+                match["range"] is not None
+                or base != unit
+                or after.startswith(_APPROXIMATE_AFTER)
+                or any(before.endswith(word) for word in _APPROXIMATE_BEFORE)
+            )
+            target = approximate if is_approximate else exact
+            target.setdefault(_unit(base)[0], text.strip())
+    return exact, approximate
+
+
+
 def _exact_layer_count(label: _ParsedLabel, request_unit: str) -> Fraction | None:
     """量词与请求完全同形的一层优先，避免「包」「袋」同义合并时把内层件数读成外层。"""
     target = _bare_unit(request_unit)
@@ -1994,6 +2043,17 @@ def _package_amount(
 
     labels = _labels(sku)
     target_unit, _ = _unit(request.unit)
+    exact_pieces, approximate_pieces = _piece_counts_by_unit(sku)
+    if (
+        (approximate := approximate_pieces.get(target_unit)) is not None
+        and target_unit not in exact_pieces
+    ):
+        # 页面把所需量词的件数写成约数、又没有精确写法时，
+        # 一份规格到底是几件读不准，不能按一份一件或约数下单。
+        return None, (
+            f"规格面板把「{approximate}」写成约数，读不出单件数量，"
+            "需在规格面板确认准确件数"
+        )
     if (
         target_unit in _ITEM_UNITS
         and not (
