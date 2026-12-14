@@ -27,6 +27,7 @@ _COUNT_LAST_LABEL = re.compile(rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_N
 _OUTER_INNER_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*({_NUMBER})\s*({_UNIT})\s*"
 )
+_PAREN_TAIL_LABEL = re.compile(r"(?P<outer>[^()（）]+)[(（](?P<inner>[^()（）]*)[)）]")
 _LABEL_KEYS = ("数量", "包装量", "净含量")
 _EXTRA_AMOUNT_KEYS = (
     "规格", "商品规格", "长度", "尺寸", "线长", "重量", "净重", "容量", "包装", "装箱",
@@ -60,13 +61,13 @@ _UNITS: dict[str, tuple[str, int]] = {
 _COUNT_UNITS = {
     "件", "个", "台", "套", "只", "张", "块", "条", "根", "支", "颗", "枚",
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷", "箱", "提", "桶", "捆",
-    "组", "筒", "板", "排",
+    "组", "筒", "板", "排", "听", "坛",
 }
 
 # 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
 _MULTIPLIER_UNITS = {
     "件", "个", "套", "只", "包", "袋", "盒", "箱", "罐", "瓶", "桶", "提",
-    "条", "支", "卷", "组", "捆", "筒", "板", "排",
+    "条", "支", "卷", "组", "捆", "筒", "板", "排", "听", "坛",
 }
 
 # 「件」「个」这类按商品件数计数的单位，一份规格本身就是一件，
@@ -109,6 +110,24 @@ def _same_kind(first: str, second: str) -> bool:
     return _unit(first)[0] == _unit(second)[0]
 
 
+def _expand_tail_parens(text: str) -> str | None:
+    """把尾部括号并入标注：「500克(g)」是单位别名，「500g(2袋)」是包装件数。"""
+    match = _PAREN_TAIL_LABEL.fullmatch(text)
+    if match is None:
+        return None
+    outer, inner = match["outer"].strip(), match["inner"].strip().removesuffix("装")
+    amount = _QUANTITY_LABEL.fullmatch(outer)
+    if amount is None or not inner:
+        return None
+    if _QUANTITY_LABEL.fullmatch(inner) is not None:
+        # 括号里是「2袋」「6瓶」这类件数时，按「容量×件数」的组合包装读取。
+        return f"{outer}×{inner}"
+    if _physical_unit(inner) and _same_kind(inner, amount[2]):
+        # 括号里只是同一计量单位的别名，例如「500克(g)」「1.5L(升)」。
+        return outer
+    return None
+
+
 def _parse_mixed_slash(text: str, match: re.Match[str]) -> _ParsedLabel | None:
     """解析「3包×500张/包」「500张×20包/箱」这类带斜杠的组合标注。"""
     left_unit, right_unit, box_unit = match[2], match[4], match[5]
@@ -136,6 +155,8 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
     normalized = re.sub(r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]\s*", "", normalized)
+    if expanded := _expand_tail_parens(normalized):
+        normalized = expanded
     if normalized.endswith("装"):
         # 「10片装」「3件装」「500张*3包装」这类以「装」结尾的规格按去掉该字后的数量读取。
         inner = _parse_label(text[: -1])
@@ -214,6 +235,12 @@ _QUANTITY_LIKE = re.compile(
     rf"{_NUMBER}(?:\s*[-–—~～至到]\s*{_NUMBER})?\s*({_UNIT})"
     rf"(?:\s*[/／×xX*＊]\s*{_NUMBER}\s*{_UNIT})*"
 )
+
+
+def _approximate_unit(value: str) -> bool:
+    """「500张左右」「300抽上下」里的量词带约数修饰，不能当作准确单件数量。"""
+    unit = unicodedata.normalize("NFKC", value).strip()
+    return any(word in unit for word in _APPROX_WORDS)
 
 
 def _quantity_like(label: str) -> bool:
@@ -365,6 +392,10 @@ def _package_amount(
             "也可省略 purchase.unit 按整份规格购买"
         )
     label = labels[0] if labels else None
+    if label is not None and _approximate_unit(label.unit):
+        return None, (
+            f"规格面板包装量「{label.text}」带约数，读不出单件数量，需在规格面板确认"
+        )
 
     amount: Fraction
     unit: str

@@ -227,7 +227,7 @@ def orderable_title(title: str) -> str:
 _LOW_STOCK_MODIFIERS = ("库存", "仅剩", "只剩", "还剩", "剩余", "最后", "剩")
 _LOW_STOCK_SUFFIXES = ("左右", "上下", "以内", "以上", "起")
 _LOW_STOCK_TAIL = re.compile(
-    r"(\d{1,6})\s*[件个套台份包箱盒瓶条张枚袋罐桶提卷支根块片本组]"
+    r"(\d{1,6})\s*[件个套台份包箱盒瓶条张枚袋罐桶提卷支根块片本组听坛]"
 )
 
 

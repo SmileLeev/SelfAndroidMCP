@@ -3842,7 +3842,11 @@ def test_low_stock_label_stays_pending_when_the_selected_stock_is_unread() -> No
 
 
 @pytest.mark.parametrize(
-    "label", ["仅剩最后2件", "库存只剩 2 个", "还剩2套", "最后2件！", "剩2件", "仅剩2袋"]
+    "label",
+    [
+        "仅剩最后2件", "库存只剩 2 个", "还剩2套", "最后2件！", "剩2件", "仅剩2袋",
+        "最后2听", "只剩2坛",
+    ],
 )
 def test_combined_low_stock_labels_keep_the_remaining_count(label: str) -> None:
     from services.recommendation import classify_purchase, collect_purchase_evidence
@@ -4227,3 +4231,117 @@ def test_purchase_flat_combo_label_gives_a_one_shot_order_by_bottle() -> None:
     (choice,) = result.choices
     assert (choice.packages, choice.quantity, choice.unit) == (2, 12, "瓶")
     assert (choice.unit_price, choice.total) == (5, 60)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"净含量": "500克(g)"}, "克", "500"),
+        ({"规格": "1.5L(升)"}, "ml", "1500"),
+        ({"规格": "330ml（毫升）"}, "ml", "330"),
+    ],
+)
+def test_purchase_parenthetical_unit_alias_is_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="alias", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "500g(2袋)"}, "袋", "2"),
+        ({"规格": "500g（2袋）"}, "g", "1000"),
+        ({"净含量": "330ml(6瓶)"}, "瓶", "6"),
+        ({"规格": "500g(2袋装)"}, "袋", "2"),
+        ({"规格": "3包(500张)"}, "张", "1500"),
+    ],
+)
+def test_purchase_parenthetical_pack_count_is_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="paren", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "10听"}, "听", "10"),
+        ({"规格": "2坛"}, "坛", "2"),
+        ({"规格": "330ml×10听"}, "听", "10"),
+        ({"规格": "12听", "净含量": "500ml"}, "听", "12"),
+    ],
+)
+def test_purchase_can_and_jar_quantifiers_are_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="can", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    "attributes", [{"净含量": "500张左右"}, {"数量": "300抽上下"}]
+)
+def test_purchase_approximate_package_label_is_not_guessed(
+    attributes: dict[str, str],
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="approx-label", attributes=attributes)
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="张"), None)
+    assert reason is not None
+    assert "读不出单件数量" in reason
+    assert "不能换算" not in reason
+
+
+def test_purchase_parenthetical_pack_count_gives_a_one_shot_order() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=3, unit="袋", region="测试地区")
+    product = Product(
+        platform="taobao", title="大米 500g", product_id="664",
+        product_url="https://item.taobao.com/item.htm?id=664",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="大米 500g 双袋装", product_id="664",
+        product_url="https://item.taobao.com/item.htm?id=664", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="paren-double", attributes={"规格": "500g（2袋）"}, selected=True,
+        available=True, price=25, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 4, "袋")
+    assert (choice.unit_price, choice.total) == (12.5, 50)
