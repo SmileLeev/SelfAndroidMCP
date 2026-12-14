@@ -67,6 +67,10 @@ _MULTIPLIER_UNITS = {
     "条", "支", "卷", "组", "捆", "筒", "板", "排",
 }
 
+# 「件」「个」这类按商品件数计数的单位，一份规格本身就是一件，
+# 即使规格面板同时标注了净含量也不影响件数。
+_ITEM_UNITS = {"件", "个", "套", "台", "只", "副", "支", "根", "条", "颗", "枚"}
+
 
 class _ParsedLabel(NamedTuple):
     """一份规格标注的单件量，以及可选的组合包装件数与整箱外层单位。"""
@@ -380,6 +384,9 @@ def _package_amount(
         and _unit(label.outer_unit)[0] == target
     ):
         # 按整箱采购时，一份规格就是标注的一个外层箱。
+        converted = Fraction(1)
+    elif target in _ITEM_UNITS:
+        # 按件数采购时，一份规格就是一件，规格里标注的净含量不改变件数。
         converted = Fraction(1)
     else:
         return None, (

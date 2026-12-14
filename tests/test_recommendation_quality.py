@@ -4024,3 +4024,47 @@ def test_stock_shortage_warning_is_quoted_when_the_stock_is_unread(label: str) -
     assert pending.checks["stock"] == (
         f"详情页提示「{label}」，需在规格面板确认所选规格的实际库存"
     )
+
+
+@pytest.mark.parametrize("target_unit", ["件", "个", "套", "台", "只", "支"])
+def test_purchase_item_units_count_one_spec_as_one_item(target_unit: str) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="pack", attributes={"包装量": "500g"})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(1)
+
+
+def test_purchase_item_unit_with_a_package_label_keeps_a_one_shot_order() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=2, unit="件", region="测试地区")
+    product = Product(
+        platform="taobao", title="洗衣液 500g", product_id="661",
+        product_url="https://item.taobao.com/item.htm?id=661",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="洗衣液 500g 家庭装", product_id="661",
+        product_url="https://item.taobao.com/item.htm?id=661", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="bag", attributes={"包装量": "500g"}, selected=True,
+        available=True, price=20, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity, choice.unit) == (2, 2, "件")
+    assert (choice.unit_price, choice.total) == (20, 40)
