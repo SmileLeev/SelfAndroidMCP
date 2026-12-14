@@ -3793,6 +3793,32 @@ def _same_layer_conflict_note(sku: SKU) -> str | None:
     return None
 
 
+def _gift_unit_conflict_note(sku: SKU) -> str | None:
+    """赠品换了计量单位时，详情数量也不能把成交品与赠品混为一谈。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        text = unicodedata.normalize("NFKC", raw)
+        gift = _GIFT_AMOUNT_TAIL.search(text)
+        if gift is None:
+            continue
+        base = text[: gift.start()].strip()
+        base_label = _parse_label(base) if base else None
+        if base_label is None:
+            continue
+        base_unit = base_label.pack_unit or base_label.unit
+        gift_unit = gift["unit"].removesuffix("同款")
+        if (
+            base_unit is not None and _same_pack_unit(base_unit, gift_unit)
+        ) or _bare_unit(gift_unit) in _COUNT_UNITS:
+            continue
+        return (
+            f"赠品「{gift[0].strip()}」与成交规格「{base}」使用的单位不同，"
+            "读不出单件数量；需在规格面板确认赠品是否计入成交数量"
+        )
+    return None
+
+
 def _bundle_promotion_note(sku: SKU) -> str | None:
     """件数与赠品写在一起时，说明读不出一份规格的实发件数。"""
     for raw in sku.attributes.values():
@@ -4032,6 +4058,8 @@ def _package_amount(
     if (bundle := _bundle_promotion_note(sku)) is not None:
         # 促销把件数与赠品写在一起时，页面已标的容量也不能确定一份规格的实发件数。
         return None, bundle
+    if gift_conflict := _gift_unit_conflict_note(sku):
+        return None, gift_conflict
     if per_conflict := _conflicting_per_unit_note(sku):
         return None, per_conflict
     if bracket_conflict := _conflicting_bracket_note(sku):
