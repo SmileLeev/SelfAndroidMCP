@@ -27,7 +27,12 @@ _COUNT_LAST_LABEL = re.compile(rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_N
 _OUTER_INNER_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*({_NUMBER})\s*({_UNIT})\s*"
 )
+_COUNT_FIRST_SLASH_LABEL = re.compile(
+    rf"\s*({_NUMBER})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*"
+)
 _PAREN_TAIL_LABEL = re.compile(r"(?P<outer>[^()（）]+)[(（](?P<inner>[^()（）]*)[)）]")
+_GIFT_TAIL = re.compile(r"\s*[+＋]\s*(?:赠品?|送|附赠|加赠)\s*$")
+_DESCRIPTIVE_TAIL = re.compile(r"\s*[(（]([^()（）]*)[)）]\s*$")
 _CN_DIGITS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9,
@@ -127,6 +132,9 @@ def _expand_tail_parens(text: str) -> str | None:
     if _QUANTITY_LABEL.fullmatch(inner) is not None:
         # 括号里是「2袋」「6瓶」这类件数时，按「容量×件数」的组合包装读取。
         return f"{outer}×{inner}"
+    if inner == "整箱":
+        # 「12瓶（整箱装）」按整箱读取，箱内数量仍取括号前的标注。
+        return f"{outer}整箱"
     if _physical_unit(inner) and _same_kind(inner, amount[2]):
         # 括号里只是同一计量单位的别名，例如「500克(g)」「1.5L(升)」。
         return outer
@@ -180,8 +188,14 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
     normalized = re.sub(r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]\s*", "", normalized)
+    normalized = _GIFT_TAIL.sub("", normalized)
     if expanded := _expand_tail_parens(normalized):
         normalized = expanded
+    elif (tail := _DESCRIPTIVE_TAIL.search(normalized)) is not None:
+        description = tail[1].strip().removesuffix("装")
+        if description and not re.search(r"\d", description) and not _physical_unit(description):
+            # 「（赠品）」「（新包装）」这类说明不影响包装量，去掉后继续读数量。
+            normalized = normalized[: tail.start()].strip()
     if (digitized := _digitize_chinese(normalized)) is not None:
         inner = _parse_label(digitized)
         if inner is not None and _physical_unit(inner.unit):
@@ -220,6 +234,12 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         return _ParsedLabel(text, Fraction(match[1]), match[2], count, pack_unit)
     if match := _MIXED_SLASH_LABEL.fullmatch(normalized):
         return _parse_mixed_slash(text, match)
+    if match := _COUNT_FIRST_SLASH_LABEL.fullmatch(normalized):
+        # 「2×500g/袋」：件数在前，单件容量与包装单位写在后面。
+        count = _positive_integer(match[1], minimum=1)
+        if count is None:
+            return None
+        return _ParsedLabel(text, Fraction(match[2]), match[3], count, match[4])
     if match := _COMBO_LABEL.fullmatch(normalized):
         first = (Fraction(match[1]), match[2])
         second = (Fraction(match[3]), match[4])
@@ -292,6 +312,12 @@ def _quantity_like(label: str) -> bool:
     """额外规格字段整段就是在描述数量时，读不出包装量不能按一份一件猜测。"""
     text = unicodedata.normalize("NFKC", label).strip()
     text = re.sub(r"^(?:净含量|含量|规格|重量|包装|容量|数量)\s*[:：]\s*", "", text)
+    # 「500g×2袋（赠品）」「500g×2袋+赠品200g」里的说明或赠品不改变已标出的数量结构。
+    if (tail := _DESCRIPTIVE_TAIL.search(text)) is not None:
+        description = tail[1].strip().removesuffix("装")
+        if not _physical_unit(description):
+            text = text[: tail.start()].strip()
+    text = re.sub(r"\s*[+＋].*$", "", text)
     changed = True
     while changed:
         changed = False

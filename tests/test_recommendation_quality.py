@@ -4456,3 +4456,49 @@ def test_purchase_chinese_count_labels_are_read(
     sku = SKU(sku_id="chinese-count", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "target_unit", "expected"),
+    [
+        ({"规格": "2×500g/袋"}, "袋", "2"),
+        ({"规格": "2×500g/袋"}, "g", "1000"),
+        ({"规格": "500g×2袋（赠品）"}, "袋", "2"),
+        ({"规格": "500克×2袋+赠品"}, "袋", "2"),
+        ({"规格": "500g×3瓶（新包装）"}, "瓶", "3"),
+        ({"规格": "500g(净含量)"}, "g", "500"),
+    ],
+)
+def test_purchase_promo_suffix_labels_are_read(
+    attributes: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="promo", attributes=attributes)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize("label", ["500g×2袋(含赠品200g)", "500g×2袋+赠品200g"])
+def test_purchase_quantity_with_a_gift_amount_is_not_guessed(label: str) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="gift", attributes={"规格": label})
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="袋"), None)
+    assert reason is not None
+    assert "读不出单件数量" in reason
+
+
+def test_purchase_packaging_word_in_parentheses_keeps_the_item_fallback() -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="bottled", attributes={"规格": "500g(瓶装)"})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit="瓶"), None)
+    assert amount == Fraction(1)
