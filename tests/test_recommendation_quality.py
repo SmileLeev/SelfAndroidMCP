@@ -7011,7 +7011,34 @@ def test_purchase_shipping_note_is_not_a_count(
     assert amount == Fraction(expected)
 
 
-@pytest.mark.parametrize("label", ["2件75折", "买2件8折", "3件8.5折"])
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        # 「500g 两袋」「500ml 六瓶」用汉语数字写件数时同样按容量乘件数换算。
+        ({"规格": "500g 两袋"}, "g", "1000"),
+        ({"规格": "500g 三袋装"}, "g", "1500"),
+        ({"规格": "500ml 六瓶"}, "毫升", "3000"),
+        # 件数写在每件内容量前面时按件数乘内容量读取。
+        ({"规格": "两盒 每盒10片"}, "片", "20"),
+        ({"规格": "3包 每包100抽"}, "抽", "300"),
+        # 开头的鞋码只说明尺码，包装件数仍按后面读取。
+        ({"规格": "42码 2双装"}, "只", "4"),
+    ],
+)
+def test_purchase_count_written_in_chinese_or_before_the_content_is_read(
+    label: dict[str, str], target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="count-order", attributes=label)
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize("label", ["2件75折", "买2件8折", "3件8.5折", "三件八折"])
 def test_purchase_discount_promotion_explains_the_pending_reason(label: str) -> None:
     from models.sku import SKU
     from services.purchase_quantity import quantity_gap_reason

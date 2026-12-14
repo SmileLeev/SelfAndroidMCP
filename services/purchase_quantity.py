@@ -261,13 +261,16 @@ _BUNDLE_PROMOTION = re.compile(
 # 「第N件」「满N件」这类整件促销仍按捆绑促销说明处理。
 _DISCOUNT_PROMOTION = re.compile(
     rf"(?<![第满])(?:买|拍)?\s*{_BUNDLE_NUMBER}\s*件\s*"
-    rf"(?:[0-9]{{1,2}}(?:\.[0-9])?\s*折|半价)"
+    r"(?:[0-9]{1,2}(?:\.[0-9])?\s*折|[一二三四五六七八九]折|半价)"
 )
 # 「500g 真空 2袋」「1kg 冷冻 4袋」中间的状态说明不是数量，去掉后按容量乘件数读取。
 _FILLER_BETWEEN_AMOUNT_AND_COUNT = re.compile(
     rf"^(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})\s+(?P<filler>[^\d\s]{{1,6}})\s+"
     rf"(?P<count>{_NUMBER})\s*(?P<cunit>{_UNIT})$"
 )
+# 「500g 两袋」「500ml 六瓶」用汉语数字写件数。
+# 「2盒 每盒10片」「两盒 每盒10片」把件数写在每件内容量前面。
+# 「42码 2双装」开头的鞋码只说明尺码。
 # 「2件包邮」「500g现货」末尾的促销与物流说明不是数量。
 _TRAILING_NOISE = re.compile(
     rf"({_NUMBER}\s*{_UNIT})\s*"
@@ -281,6 +284,19 @@ _CN_ZERO = "零"
 _CN_MAGNITUDES = {"十": 10, "百": 100, "千": 1000, "万": 10000}
 _CN_NUMBER_CHARS = "".join(_CN_DIGITS) + _CN_ZERO + "".join(_CN_MAGNITUDES)
 _CN_LEADING = re.compile(rf"^([{_CN_NUMBER_CHARS}]+)(?={_UNIT})")
+# 「500g 两袋」「500ml 六瓶」用汉语数字写件数。
+_CN_COUNT_AFTER_AMOUNT = re.compile(
+    rf"^(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
+    rf"(?P<count>[{_CN_NUMBER_CHARS}]+)\s*(?P<cunit>{_UNIT})(?:装)?$"
+)
+# 「2盒 每盒10片」「两盒 每盒10片」把件数写在每件内容量前面。
+_COUNT_BEFORE_EACH = re.compile(
+    rf"^(?P<count>{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*(?P<unit>{_UNIT})\s+"
+    rf"每\s*(?P<same>{_UNIT})\s*"
+    rf"(?P<amount>{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*(?P<measure>{_UNIT})$"
+)
+# 「42码 2双装」开头的鞋码只说明尺码。
+_SIZE_PREFIX = re.compile(rf"^{_NUMBER}\s*码\s+(?P<rest>.+)$")
 _JIN_LIANG = re.compile(
     rf"^(?P<jin>{_NUMBER}|[一二两三四五六七八九十]+)\s*斤\s*"
     rf"(?P<liang>{_NUMBER}|[一二三四五六七八九十两]+)\s*两\s*(?:装)?$"
@@ -1846,6 +1862,40 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             return _ParsedLabel(
                 text, Fraction(jin * 10 + liang, 10), "斤", count, jin_count["unit"],
             )
+    if (cn_count := _CN_COUNT_AFTER_AMOUNT.fullmatch(normalized)) is not None:
+        count = _chinese_number(cn_count["count"])
+        if count is not None and count >= 1:
+            # 「500g 两袋」「500g 三袋装」用汉语数字写件数时按容量乘件数读取。
+            normalized = (
+                f"{cn_count['amount']}{cn_count['unit']} "
+                f"{count}{cn_count['cunit']}"
+            )
+    if (before_each := _COUNT_BEFORE_EACH.fullmatch(normalized)) is not None:
+        count = (
+            _positive_integer(before_each["count"], minimum=1)
+            if re.fullmatch(_NUMBER, before_each["count"])
+            else _chinese_number(before_each["count"])
+        )
+        amount = (
+            _positive_integer(before_each["amount"], minimum=1)
+            if re.fullmatch(_NUMBER, before_each["amount"])
+            else _chinese_number(before_each["amount"])
+        )
+        if (
+            count is not None
+            and amount is not None
+            and _same_pack_unit(before_each["unit"], before_each["same"])
+        ):
+            # 「2盒 每盒10片」把件数写在每件内容量前，按「每盒10片 2盒」读取。
+            normalized = (
+                f"每{before_each['unit']}{amount}"
+                f"{before_each['measure']} {count}{before_each['unit']}"
+            )
+    if (sized := _SIZE_PREFIX.fullmatch(normalized)) is not None:
+        inner = _parse_label(sized["rest"].strip())
+        if inner is not None and _physical_unit(inner.unit):
+            # 「42码 2双装」开头的鞋码只说明尺码，包装件数按后面读取。
+            return _ParsedLabel(text, *inner[1:])
     if (digitized := _digitize_chinese(normalized)) is not None:
         inner = _parse_label(digitized)
         if inner is not None and _physical_unit(inner.unit):
