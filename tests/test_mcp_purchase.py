@@ -974,6 +974,10 @@ def test_stdio_purchase_returns_one_shot_offer_for_a_two_layer_spec() -> None:
         ({"规格": "2.5kg 5斤"}, "斤", 6, 20, 2, 10),
         # 两级件数一致时一份规格就是一整箱。
         ({"规格": "200抽×3盒 3盒/箱"}, "盒", 4, 30, 2, 6),
+        # 规格前缀里的奶粉段数不挡住包装量，按克一次即可下单。
+        ({"规格": "1段 400g×2"}, "g", 1000, 20, 2, 1600),
+        # 快递毛重与商品净重同时出现时按净重换算。
+        ({"净含量": "1.5kg", "规格": "毛重2kg"}, "kg", 2, 20, 2, 3),
     ],
 )
 def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(
@@ -1035,6 +1039,62 @@ def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(
     )
     # 夹具配送费为 2 元，一次下单的总价按份数累计。
     assert choice["total"] == price * packages + 2
+
+
+def test_stdio_purchase_explains_an_approximate_piece_count_of_the_requested_unit() -> None:
+    class ApproximatePieceAdapter(PurchaseAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="苹果 净重2.5kg",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="piece",
+                    attributes={"净含量": "2.5kg", "规格": "12个左右"},
+                    selected=True,
+                    available=True,
+                    price=30,
+                    price_verified=True,
+                )
+            ]
+
+    adapter = ApproximatePieceAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    server = McpServer(tool_specs(lambda: service, lambda: adapter.device))
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "searchProducts",
+            "arguments": {
+                "platforms": ["taobao"],
+                "keyword": "苹果",
+                "purchase": {"region": "测试地区", "unit": "个", "quantity": 12},
+            },
+        },
+    }
+    stdout = io.StringIO()
+    server.serve(io.StringIO(json.dumps(message) + "\n"), stdout)
+    response = json.loads(stdout.getvalue())["result"]
+    assert not response["isError"]
+    purchase = json.loads(response["content"][0]["text"])["purchase"]
+
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert "quantity" in pending["missing"]
+    # 一件规格到底是几个读不准时，引用原标注并说明要在规格面板确认。
+    assert "12个左右" in pending["checks"]["quantity"]
+    assert "约数" in pending["checks"]["quantity"]
+    assert "确认" in pending["checks"]["quantity"]
 
 
 def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
