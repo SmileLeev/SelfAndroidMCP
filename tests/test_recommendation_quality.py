@@ -309,6 +309,16 @@ def test_taobao_rechecks_the_card_against_the_original_item_id(reopened_id, stat
     assert driver.foreground_intent() == listing
 
 
+def test_taobao_identity_recheck_ignores_cards_without_ocr_reference():
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    adapter = TaobaoAdapter(DeviceController(FakeDriver("<hierarchy />")), sleep=lambda _: None)
+    listed = Product(platform="taobao", title="测试商品", data_source="accessibility")
+    assert adapter.recheck_purchase_identity(listed, "123") is None
+
+
 def test_pdd_purchase_detail_distinguishes_title_from_reviews():
     from adapters.pdd import PDDAdapter
     from core.device import DeviceController

@@ -251,7 +251,7 @@ class TaobaoAdapter(BaseShoppingAdapter):
             or origin.activity != "com.taobao.search.sf.MainSearchResultActivity"
             or listed.data_source != "ocr"
         ):
-            return PurchaseEvidence(reason="返回后未能确认仍在原淘宝搜索页面")
+            return None
         if not self.open_purchase_product(listed):
             return PurchaseEvidence(reason="返回列表后未能再次唯一定位原报价卡片")
         observed = None
