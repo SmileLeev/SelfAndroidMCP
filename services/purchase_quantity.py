@@ -1218,6 +1218,27 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
     if len(physical) == 1 and _physical_unit(labels[physical[0]].unit):
         base = labels[physical[0]]
         layers = [label for index, label in enumerate(labels) if index != physical[0]]
+    elif len(physical) == 2:
+        # 「24粒/盒 0.25g/粒」：一处写每粒剂量、另一处写盒内粒数，按内容层衔接。
+        first, second = (labels[index] for index in physical)
+        for amount_label, count_label in ((first, second), (second, first)):
+            count = _positive_integer(str(count_label.amount), minimum=1)
+            if (
+                _physical_unit(amount_label.unit)
+                and amount_label.pack_unit is not None
+                and count_label.pack_unit is not None
+                and count is not None
+                and _same_pack_unit(amount_label.pack_unit, count_label.unit)
+            ):
+                return _ParsedLabel(
+                    text, amount_label.amount, amount_label.unit, count,
+                    count_label.unit, count_label.pack_unit, 1,
+                    (
+                        (count_label.unit, count),
+                        (count_label.pack_unit, 1),
+                    ),
+                )
+        return None
     elif not physical:
         # 每层都写斜杠时按斜杠关系还原上下层；否则按容器大小由内到外。
         ordered = _ordered_by_slash_chain(labels)
@@ -1465,12 +1486,17 @@ def _attach_pack_count(
             # 「500张×3包」已标件数，再写「20包」时读不出是替换还是叠加。
             return None
         return _combine_pack_count(base, extra)
+    base_rank = _CONTAINER_RANK.get(_bare_unit(base.pack_unit))
+    extra_rank = _CONTAINER_RANK.get(_bare_unit(extra.unit))
     if (
         extra.pack_unit is not None
         and extra.pack_unit in _CARTON_UNITS
-        and (_CONTAINER_RANK.get(_bare_unit(extra.unit)) or 0)
-        > (_CONTAINER_RANK.get(_bare_unit(base.pack_unit)) or 0)
-        > 0
+        and extra_rank is not None
+        and (
+            (base_rank is not None and base_rank < extra_rank)
+            # 「0.25g×24粒」与「装箱：10盒」的内层是内容件数，盒可以套在外层。
+            or (base_rank is None and _bare_unit(base.pack_unit) in _CONTENT_UNITS)
+        )
     ):
         # 「500g×2袋」与「12盒/箱」分两个字段时，盒在袋外、箱在盒外。
         count = base.count * int(extra.amount)
