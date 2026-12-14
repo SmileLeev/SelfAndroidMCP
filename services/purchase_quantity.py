@@ -19,6 +19,14 @@ _SLASH_COMBO_LABEL = re.compile(
 _MIXED_SLASH_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})?\s*[/／]\s*({_UNIT})\s*"
 )
+_INNER_SLASH_CHAIN_LABEL = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})"
+    rf"\s*[/／]\s*({_UNIT})\s*"
+)
+_SPLIT_SLASH_PAIR_LABEL = re.compile(
+    rf"\s*({_NUMBER})\s*({_UNIT})\s*[/／]\s*({_UNIT})\s+({_NUMBER})\s*({_UNIT})"
+    rf"\s*[/／]\s*({_UNIT})\s*"
+)
 _COMBO_LABEL = re.compile(
     rf"\s*({_NUMBER})\s*({_UNIT})\s*[×xX*＊]\s*({_NUMBER})\s*({_UNIT})\s*"
 )
@@ -85,7 +93,7 @@ _UNITS: dict[str, tuple[str, int]] = {
 _COUNT_UNITS = {
     "件", "个", "台", "套", "只", "张", "块", "条", "根", "支", "颗", "枚",
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷", "箱", "提", "桶", "捆",
-    "组", "筒", "板", "排", "听", "坛",
+    "组", "筒", "板", "排", "听", "坛", "抽",
 }
 
 # 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
@@ -165,7 +173,24 @@ def _expand_tail_parens(text: str) -> str | None:
     if not outer or not inner:
         return None
     if amount is not None:
-        if _QUANTITY_LABEL.fullmatch(inner) is not None:
+        inner_quantity = _QUANTITY_LABEL.fullmatch(inner)
+        if inner_quantity is not None:
+            outer_label = _parse_label(outer)
+            inner_label = _parse_label(inner)
+            same_measure = _same_kind(inner_quantity[2], amount[2]) or (
+                outer_label is not None
+                and inner_label is not None
+                and _physical_unit(inner_quantity[2])
+                and _unit(outer_label.unit)[0] == _unit(inner_label.unit)[0]
+            )
+            if same_measure:
+                # 括号里是同一计量的另一种写法：「500g/袋(500g)」「2.5kg/袋(5斤)」。
+                if outer_label is None or inner_label is None:
+                    return None
+                if _canonical_total(outer_label) != _canonical_total(inner_label):
+                    # 「500g(1kg)」总量对不上时保持待确认。
+                    return None
+                return outer
             # 括号里是「2袋」「6瓶」这类件数时，按「容量×件数」的组合包装读取。
             return f"{outer}×{inner}"
         if inner == "整箱":
@@ -184,10 +209,8 @@ def _expand_tail_parens(text: str) -> str | None:
     if inner_label.count > 1 or inner_label.outer_unit is not None:
         # 「1.5kg（500g×3袋）」外层是总量、括号内是包装组成，按组成读取。
         return inner
-    if outer_label.count > 1 or outer_label.outer_unit is not None:
-        # 「500g×2袋（共1kg）」括号内是总量，与标注一致时照常读取。
-        return outer
-    return None
+    # 「500g×2袋（共1kg）」括号内是总量，与标注一致时照常读取。
+    return outer
 
 
 def _parse_mixed_slash(text: str, match: re.Match[str]) -> _ParsedLabel | None:
@@ -224,6 +247,21 @@ def _parse_mixed_slash(text: str, match: re.Match[str]) -> _ParsedLabel | None:
             text, Fraction(match[1]), left_unit, count, right_unit, box_unit,
         )
     return None
+
+
+def _parse_slash_pair(text: str, match: re.Match[str]) -> _ParsedLabel | None:
+    """解析「500ml/瓶×12瓶/箱」「500张/包 20包/箱」这类每件量与整箱写法。"""
+    amount, unit, per_unit, count_text, count_unit, box_unit = match.groups()
+    if not _same_pack_unit(per_unit, count_unit):
+        return None
+    if count_unit not in _MULTIPLIER_UNITS or box_unit not in _MULTIPLIER_UNITS:
+        return None
+    if _same_pack_unit(count_unit, box_unit):
+        return None
+    count = _positive_integer(count_text, minimum=1)
+    if count is None:
+        return None
+    return _ParsedLabel(text, Fraction(amount), unit, count, count_unit, box_unit)
 
 
 def _small_count(text: str) -> int | None:
@@ -383,7 +421,7 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             )
     if normalized.endswith("装"):
         # 「10片装」「3件装」「500张*3包装」这类以「装」结尾的规格按去掉该字后的数量读取。
-        inner = _parse_label(text[: -1])
+        inner = _parse_label(normalized[: -1])
         if inner is not None and _physical_unit(inner.unit):
             return inner
     if normalized.startswith("整箱") or normalized.endswith("整箱"):
@@ -415,6 +453,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         return _ParsedLabel(text, Fraction(match[1]), match[2], count, pack_unit)
     if match := _MIXED_SLASH_LABEL.fullmatch(normalized):
         return _parse_mixed_slash(text, match)
+    if match := _INNER_SLASH_CHAIN_LABEL.fullmatch(normalized):
+        return _parse_slash_pair(text, match)
+    if match := _SPLIT_SLASH_PAIR_LABEL.fullmatch(normalized):
+        return _parse_slash_pair(text, match)
     if match := _COUNT_FIRST_SLASH_LABEL.fullmatch(normalized):
         # 「2×500g/袋」：件数在前，单件容量与包装单位写在后面。
         count = _positive_integer(match[1], minimum=1)
