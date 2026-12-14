@@ -123,6 +123,9 @@ _TOTAL_COUNT_TAIL = re.compile(
     rf"^(?P<base>.+?)\s*[，,;；]?\s*(?:共|总|合计|总共)\s*"
     rf"(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
+_TOTAL_COUNT_SEGMENT = re.compile(
+    rf"(?:共|总|合计|总共)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})"
+)
 _EACH_THEN_TOTAL = re.compile(
     rf"^每\s*(?P<per_unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
     rf"\s*[，,;；]?\s*(?:共\s*)?(?P<total>{_NUMBER})\s*(?P=per_unit)$"
@@ -140,9 +143,12 @@ _EACH_THEN_COUNT = re.compile(
 # 「每袋20g 每盒10袋」「每袋20g 每盒10袋 每箱6盒」逐层说明每层内容量。
 _EACH_CHAIN = re.compile(
     rf"^\s*每\s*(?P<unit1>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})"
-    rf"\s+每\s*(?P<unit2>{_UNIT})\s*(?P<count>{_NUMBER})\s*(?P<inner>{_UNIT})"
-    rf"(?:\s+每\s*(?P<unit3>{_UNIT})\s*(?P<count3>{_NUMBER})\s*(?P<inner2>{_UNIT}))?"
-    rf"(?:\s+每\s*(?P<unit4>{_UNIT})\s*(?P<count4>{_NUMBER})\s*(?P<inner3>{_UNIT}))?\s*$"
+    rf"(?:\s+[，,;；]?\s*|\s*[，,;；]\s*)每\s*"
+    rf"(?P<unit2>{_UNIT})\s*(?P<count>{_NUMBER})\s*(?P<inner>{_UNIT})"
+    rf"(?:(?:\s+[，,;；]?\s*|\s*[，,;；]\s*)每\s*"
+    rf"(?P<unit3>{_UNIT})\s*(?P<count3>{_NUMBER})\s*(?P<inner2>{_UNIT}))?"
+    rf"(?:(?:\s+[，,;；]?\s*|\s*[，,;；]\s*)每\s*"
+    rf"(?P<unit4>{_UNIT})\s*(?P<count4>{_NUMBER})\s*(?P<inner3>{_UNIT}))?\s*$"
 )
 _TOTAL_THEN_EACH = re.compile(
     rf"^(?:共|总|合计|总共)\s*(?P<total>{_NUMBER})\s*(?P<per_unit>{_UNIT})"
@@ -1382,6 +1388,19 @@ def _roll_length_label(text: str, normalized: str) -> _ParsedLabel | None:
     )
 
 
+def _total_count_chain_parts(normalized: str) -> tuple[str, re.Match[str]] | None:
+    """拆出总件数与其余每层说明，供换序解析和冲突复核共用。"""
+    total = _TOTAL_COUNT_SEGMENT.search(normalized)
+    if total is None:
+        return None
+    before = normalized[: total.start()].rstrip(" \t，,;；")
+    after = normalized[total.end() :].lstrip(" \t，,;；")
+    chain = " ".join(part for part in (before, after) if part)
+    if _EACH_CHAIN.fullmatch(chain) is None:
+        return None
+    return chain, total
+
+
 def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
@@ -1711,6 +1730,19 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             ):
                 # 末尾只是用同一计量复核每件含量，组合件数仍按前面的标注读取。
                 return _ParsedLabel(text, *base[1:])
+    if (total_parts := _total_count_chain_parts(normalized)) is not None:
+        chain, total_count = total_parts
+        if (
+            total_count.end() < len(normalized)
+            and (
+                _is_multiplier(total_count["unit"])
+                or _bare_unit(total_count["unit"]) in _COUNT_UNITS
+            )
+        ):
+            # 「共2盒 每盒3片 每片500g」及总件数夹在每层说明中间时，
+            # 移到末尾复用同一层级和总件数一致性校验，不按单侧复核阻挡报价。
+            if counted := _parse_label(f"{chain} {total_count.group(0)}"):
+                return _ParsedLabel(text, *counted[1:])
     if (total_lead := _TOTAL_LEAD_AMOUNT.fullmatch(normalized)) is not None:
         if (lead_label := _total_lead_label(text, total_lead)) is not None:
             return lead_label
@@ -2966,7 +2998,8 @@ _EACH_CONTAINER_LEAD = re.compile(
 # 「每箱12瓶 每瓶500ml」先写箱内件数、再补每件容量。
 _EACH_COUNT_THEN_CONTENT = re.compile(
     rf"^每\s*(?P<outer>{_UNIT})\s*(?P<count>{_NUMBER})\s*(?P<inner>{_UNIT})"
-    rf"\s+每\s*(?P<same>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s*$"
+    rf"(?:\s+[，,;；]?\s*|\s*[，,;；]\s*)每\s*"
+    rf"(?P<same>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s*$"
 )
 # 「500g/袋 整箱装」把整箱说明写在同一条标注末尾。
 _WHOLE_BOX_SUFFIX = re.compile(r"整箱(?:装)?\s*[)）]?\s*$")
@@ -3663,10 +3696,12 @@ def _has_unreadable_count_structure(sku: SKU) -> bool:
             continue
         _, key_unit = _split_label_key(key)
         text = _label_text(raw, key_unit)
-        if (
-            _COUNT_STRUCTURE.search(unicodedata.normalize("NFKC", text))
+        normalized = unicodedata.normalize("NFKC", text)
+        if _parse_label(text) is None and (
+            _total_count_chain_parts(normalized) is not None
+            or _COUNT_STRUCTURE.search(normalized)
             or _added_quantity_structure(text)
-        ) and _parse_label(text) is None:
+        ):
             return True
     return False
 
@@ -3786,6 +3821,9 @@ def _conflicting_each_container_note(sku: SKU) -> str | None:
         text = unicodedata.normalize("NFKC", raw)
         if _parse_label(text) is not None:
             continue
+        if _total_count_chain_parts(text) is not None:
+            # 总件数与每层说明的关系由总件数冲突说明，不能误报成单侧每件复核。
+            continue
         base = review = None
         if (tail := _EACH_CONTAINER_TAIL.search(text)) is not None:
             candidate = text[: tail.start()].strip()
@@ -3857,6 +3895,15 @@ def _conflicting_total_note(sku: SKU) -> str | None:
             " ",
             unicodedata.normalize("NFKC", raw),
         ).strip()
+        if _parse_label(text) is None and (
+            total_parts := _total_count_chain_parts(text)
+        ) is not None:
+            chain, total = total_parts
+            if _parse_label(chain) is not None:
+                return (
+                    f"规格面板每层说明「{chain}」与总件数「{total.group(0)}」对不上，"
+                    "读不出一份规格的件数与容量；需在规格面板确认"
+                )
         total_count = _TOTAL_COUNT_TAIL.fullmatch(text)
         if total_count is not None:
             base = total_count["base"].strip()
