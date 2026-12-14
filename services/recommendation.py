@@ -224,7 +224,9 @@ def orderable_title(title: str) -> str:
     return title if _informative_title(title) else ""
 
 
-_LOW_STOCK = re.compile(r"(?:最后|仅剩|只剩|库存仅剩?)\s*(\d{1,6})\s*件")
+_LOW_STOCK = re.compile(
+    r"(?:最后|仅剩|只剩|还剩|剩余|库存仅剩|库存剩余|库存还剩)\s*(\d{1,6})\s*件"
+)
 
 
 def _region_covers(requested: str, observed: object) -> bool:
