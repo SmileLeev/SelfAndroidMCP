@@ -113,6 +113,51 @@ def test_pause_stops_after_page_and_resume_completes() -> None:
     assert tasks.load(context.task_id).status is TaskStatus.COMPLETED
 
 
+def test_paused_purchase_candidates_point_to_resume() -> None:
+    from models.recommendation import PurchaseRequirements
+    from tests.test_search_service import FakeAdapter
+
+    database = Database(":memory:")
+    control = TaskControl()
+    tasks = TaskRepository(database)
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    reads = []
+
+    def read_offer():
+        reads.append(1)
+        control.request_pause(tasks.list_all()[0].task_id)
+        return adapter.get_purchase_detail(), adapter.get_purchase_skus()
+
+    adapter.read_purchase_offer = read_offer
+    service = SearchService(
+        adapters={"taobao": adapter},  # type: ignore[dict-item]
+        repository=ProductRepository(database),
+        task_repository=tasks,
+        sleep=lambda _: None,
+        page_interval=0,
+        control=control,
+    )
+
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            purchase=PurchaseRequirements(region="测试地区", scan_limit=2),
+        )
+    )
+
+    assert result.stats[0].status == "paused"
+    assert len(reads) == 1
+    assert result.purchase is not None
+    assert result.purchase.coverage["taobao"].stop_reason == "paused"
+    interrupted = [
+        item for item in result.purchase.pending
+        if item.verification_stage == "interrupted"
+    ]
+    assert len(interrupted) == 1
+    assert "resumeSearch" in interrupted[0].next_action
+
+
 def test_cancel_is_terminal_and_blocks_resume() -> None:
     database = Database(":memory:")
     control = TaskControl()

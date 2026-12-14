@@ -35,6 +35,7 @@ _STAGE_ACTIONS = {
     "missing_card_reference": "列表卡片缺少可定位引用，可用 verifyPrice 打开商品链接核价",
     "card_not_relocated": "未能重新定位列表卡片，请重试或改用商品链接核价",
     "not_attempted": "本轮未进入核价，可重试或提高核价预算",
+    "interrupted": "任务在核价过程中被暂停，调用 resumeSearch 续采后重新核价",
     "verification_error": "核价读取失败，可重试该商品或改用商品链接核价",
     "evidence_collected": "详情已打开但证据不完整，请按 checks 补齐后重试",
     "evidence_stale": "证据已过期，请重新检索该商品，或用商品链接调用 verifyPrice 复核",

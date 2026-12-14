@@ -323,6 +323,11 @@ class SearchService:
                 coverage.stop_reason = target.value
                 if target is TaskStatus.PAUSED:
                     available = prior_purchase_products + purchase_products
+                    for product in available:
+                        if product.specifications.get("verification_stage") in {
+                            None, "not_attempted", "opening_detail", "reading_detail",
+                        }:
+                            product.specifications["verification_stage"] = "interrupted"
                     note_verify_budget(available)
                     return available, excluded, stat
             return result
