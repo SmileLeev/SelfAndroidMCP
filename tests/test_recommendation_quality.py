@@ -745,6 +745,45 @@ def test_required_title_terms_share_sku_normalization(term, title, missing) -> N
     assert bool(missing_title_terms(product, request)) is missing
 
 
+def test_unread_stock_state_stays_pending_with_a_specific_check() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    evidence = {
+        "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+    }
+    product = Product(
+        platform="taobao",
+        product_id="1",
+        title="RTX3060 12G 显卡",
+        product_url="https://example.com/item",
+    )
+    detail = ProductDetail(
+        platform="taobao",
+        product_id="1",
+        title="RTX3060 12G 显卡",
+        product_url="https://example.com/item",
+        shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence=evidence,
+    )
+    sku = SKU(
+        sku_id="12g", attributes={"显存": "12GB"}, selected=True, price=10, price_verified=True
+    )
+
+    collect_purchase_evidence(product, detail, [sku], PurchaseRequirements(region="测试地区"))
+    verified, result = classify_purchase(
+        [product], PurchaseRequirements(region="测试地区"), []
+    )
+
+    assert not verified
+    (pending,) = result.pending
+    assert pending.missing == ["stock"]
+    assert pending.checks["stock"] == "详情页未读到目标规格的库存状态，请在规格面板确认有货"
+
+
 def test_blank_list_title_is_not_treated_as_a_title_mismatch() -> None:
     from services.recommendation import missing_title_terms
 

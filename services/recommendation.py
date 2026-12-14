@@ -84,7 +84,7 @@ def _check_text(
     if key == "delivery" and request.region is None:
         return "未提供收货地区，无法核验配送和运费；请在 purchase.region 指定"
     if (
-        key in {"total", "identity", "sku", "delivery", "link"}
+        key in {"total", "identity", "sku", "stock", "delivery", "link", "quantity", "condition"}
         and key in evidence
         and evidence[key].reason
     ):
@@ -459,6 +459,12 @@ def collect_purchase_evidence(
                 source=detail.data_source,
                 checked_at=detail.collected_at,
             )
+        else:
+            evidence["stock"] = PurchaseEvidence(
+                source=detail.data_source,
+                checked_at=detail.collected_at,
+                reason="详情页未读到目标规格的库存状态，请在规格面板确认有货",
+            )
         detail_unit = detail.specifications.get("quantity_unit")
         package_quantity = package_in_request_units(
             sku, request, detail_unit if isinstance(detail_unit, str) else None
@@ -488,6 +494,10 @@ def collect_purchase_evidence(
                         status="rejected" if type(stock) is int else "unknown",
                         source=detail.data_source,
                         checked_at=detail.collected_at,
+                        reason=(
+                            None if type(stock) is int
+                            else f"详情页未读到可购数量，无法确认一次购买 {packages} 件"
+                        ),
                     )
                 total_price, breakdown = price_purchase_offer(
                     package_price=package_price,
