@@ -260,7 +260,7 @@ _COUNT_STRUCTURE = re.compile(
 _OUTER_UNITS = {"箱", "盒", "提", "桶", "件"}
 
 # 一箱装多件商品时，只有这些量词代表外层整箱，用于排列多个件数字段的上下层。
-_CARTON_UNITS = {"箱", "件", "提", "桶", "条"}
+_CARTON_UNITS = {"箱", "件", "提", "桶", "条", "礼盒"}
 
 # 写在标注末尾、可以代表一份整份规格的外层容器；中包常见于药品与抽纸。
 _OUTERMOST_UNITS = _CARTON_UNITS | {"中包"}

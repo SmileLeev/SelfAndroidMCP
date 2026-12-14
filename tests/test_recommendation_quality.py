@@ -7264,3 +7264,24 @@ def test_purchase_tile_box_reads_the_piece_count(
     sku = SKU(sku_id="tile", attributes={"规格": label})
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("100g×10袋 1礼盒", "袋", "10"),
+        ("100g×10袋 1礼盒", "克", "1000"),
+        ("500ml×6瓶 礼盒装", "瓶", "6"),
+    ],
+)
+def test_purchase_gift_box_is_an_outer_container(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="gift-box", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)
