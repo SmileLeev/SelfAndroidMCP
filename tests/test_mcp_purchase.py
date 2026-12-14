@@ -974,6 +974,61 @@ def test_stdio_purchase_returns_one_shot_offer_for_a_two_layer_spec() -> None:
     assert (choice["unit_price"], choice["total"]) == (0.5, 12)
 
 
+def test_stdio_purchase_returns_one_shot_offer_for_whole_packages_without_a_unit() -> None:
+    class WholePackageAdapter(PurchaseAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    title="抽纸整箱装",
+                    platform="taobao",
+                    product_id="verified",
+                    source_ref="verified",
+                )
+            ]
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="whole",
+                    attributes={"规格": "500g×2袋"},
+                    selected=True,
+                    available=True,
+                    price=10,
+                    price_verified=True,
+                )
+            ]
+
+    adapter = WholePackageAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    server = McpServer(tool_specs(lambda: service, lambda: adapter.device))
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "searchProducts",
+            "arguments": {
+                "platforms": ["taobao"],
+                "keyword": "抽纸",
+                "purchase": {"region": "测试地区", "quantity": 2},
+            },
+        },
+    }
+    stdout = io.StringIO()
+    server.serve(io.StringIO(json.dumps(message) + "\n"), stdout)
+    response = json.loads(stdout.getvalue())["result"]
+    assert not response["isError"]
+    purchase = json.loads(response["content"][0]["text"])["purchase"]
+
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"]
+    (choice,) = purchase["choices"]
+    # 省略 purchase.unit 时按整份规格购买两份，单位价留给按计量单位比价的请求。
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (2, 2, None)
+    assert choice["unit_price"] is None
+    assert choice["total"] == 22
+
+
 @pytest.mark.parametrize(
     ("attributes", "unit", "request_quantity", "price", "packages", "quantity"),
     [
