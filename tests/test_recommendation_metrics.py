@@ -9,6 +9,8 @@ def test_metrics_report_paired_denominators_and_reject_wrong_cheapest_quote() ->
     comparison = Comparison.model_validate_json(FIXTURE.read_text(encoding="utf-8"))
     baseline = score(comparison, "baseline")
     candidate = score(comparison, "candidate")
+    assert baseline["top1_purchasable_hits"] == {"numerator": 0, "denominator": 3, "rate": 0.0}
+    assert candidate["top1_purchasable_hits"] == {"numerator": 2, "denominator": 3, "rate": 2 / 3}
     assert baseline["top3_purchasable_hits"] == {"numerator": 1, "denominator": 3, "rate": 1 / 3}
     assert candidate["top3_purchasable_hits"]["numerator"] == 2
     assert candidate["lowest_verified_price_hits"] == {
