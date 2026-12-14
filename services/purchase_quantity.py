@@ -146,6 +146,7 @@ _CONTAINER_PACKAGING = re.compile(
 # 「买2送1」「第2件半价」这类捆绑促销把件数与送赠混在一起，读不出一份规格的实发件数。
 _BUNDLE_PROMOTION = re.compile(
     rf"买\s*{_NUMBER}\s*送\s*{_NUMBER}|第\s*{_NUMBER}\s*件|满\s*{_NUMBER}\s*件"
+    rf"|拍\s*{_NUMBER}\s*件?\s*发\s*{_NUMBER}\s*件?"
 )
 _CN_DIGITS = {
     "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
@@ -1046,8 +1047,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     )
     # 「净含量：500ml 整箱：12瓶」把整箱字段用空格接在净含量后面时按两段标注读取。
     normalized = re.sub(r"(?<=\S)\s+整箱\s*[:：]\s*(?=\d)", "；整箱", normalized)
-    if per_box := re.fullmatch(rf"每箱\s*装?\s*(?P<inner>{_NUMBER}.*)", normalized):
-        # 「每箱24瓶」说明每箱件数，按「24瓶/箱」读取。
+    if (per_box := re.fullmatch(rf"每箱\s*装?\s*(?P<inner>{_NUMBER}.*)", normalized)) and (
+        "每" not in per_box["inner"]
+    ):
+        # 「每箱24瓶」说明每箱件数，按「24瓶/箱」读取；
+        # 「每箱12瓶 每瓶500ml」还有第二段每件容量，交给逐层解析。
         normalized = f"{per_box['inner'].strip()}/箱"
     if "±" in normalized:
         # 「500g±5g」「500g±5%」里的公差只是误差说明，按标称量读取。
@@ -1128,6 +1132,27 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     if (box_check := _BOX_CHECK_TAIL.fullmatch(normalized)) is not None:
         if (checked := _box_check_label(text, box_check)) is not None:
             return checked
+    if (count_first := _EACH_COUNT_THEN_CONTENT.fullmatch(normalized)) is not None:
+        outer, inner = count_first["outer"], count_first["inner"]
+        count = _positive_integer(count_first["count"], minimum=1)
+        measure_kind = _unit(count_first["measure"])[0]
+        if (
+            count is not None
+            and _is_multiplier(outer)
+            and (
+                _bare_unit(inner) in _COUNT_UNITS
+                or _bare_unit(inner) in _MULTIPLIER_UNITS
+            )
+            and not _same_pack_unit(outer, inner)
+            and _same_pack_unit(inner, count_first["same"])
+            and measure_kind in {"mass", "volume", "length"}
+        ):
+            # 「每箱12瓶 每瓶500ml」箱内件数与每瓶容量分开写时按件数乘容量读取。
+            return _ParsedLabel(
+                text, Fraction(count_first["amount"]), count_first["measure"],
+                count, inner, outer, 1,
+                ((inner, count), (outer, 1)),
+            )
     if (each_chain := _EACH_CHAIN.fullmatch(normalized)) is not None:
         same_layers = _same_pack_unit(each_chain["inner"], each_chain["unit1"]) and (
             each_chain["unit3"] is None
@@ -1786,6 +1811,11 @@ _EACH_CONTAINER_LEAD = re.compile(
     rf"^每\s*(?P<unit>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s+"
     rf"(?P<rest>.+)$"
 )
+# 「每箱12瓶 每瓶500ml」先写箱内件数、再补每件容量。
+_EACH_COUNT_THEN_CONTENT = re.compile(
+    rf"^每\s*(?P<outer>{_UNIT})\s*(?P<count>{_NUMBER})\s*(?P<inner>{_UNIT})"
+    rf"\s+每\s*(?P<same>{_UNIT})\s*(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT})\s*$"
+)
 # 「500g/袋 整箱装」把整箱说明写在同一条标注末尾。
 _WHOLE_BOX_SUFFIX = re.compile(r"整箱(?:装)?\s*[)）]?\s*$")
 
@@ -2433,6 +2463,19 @@ def _mentions_unit(label: _ParsedLabel, target: str) -> bool:
     )
 
 
+def _known_amount_unit(unit: str) -> bool:
+    """标注单位是已知计量或件数量词时，整份规格才好按一件读取。"""
+    text = unicodedata.normalize("NFKC", unit).strip().casefold()
+    return (
+        text in _UNITS
+        or text in _COUNT_UNITS
+        or text in _MULTIPLIER_UNITS
+        or text in _ITEM_UNITS
+        or text in _PAIR_UNITS
+        or _approximate_unit(text)
+    )
+
+
 def _package_amount(
     sku: SKU, request: PurchaseRequirements, detail_unit: str | None
 ) -> tuple[Fraction | None, str | None]:
@@ -2463,6 +2506,7 @@ def _package_amount(
         and not any(_mentions_unit(label, target_unit) for label in labels)
         and not _has_count_of(sku, target_unit)
         and not any(_bare_unit(label.unit) in _PAIR_UNITS for label in labels)
+        and all(_known_amount_unit(label.unit) for label in labels)
     ):
         # 按件数采购时，一份规格就是一件，页面标注的净含量或约数不影响件数。
         return Fraction(1), None
@@ -2575,7 +2619,9 @@ def _package_amount(
     elif label is not None and (layer := _layer_count(label, request.unit)) is not None:
         # 多层包装按中间一层采购时，取该层在一份规格中的件数。
         converted = layer
-    elif target in _ITEM_UNITS:
+    elif target in _ITEM_UNITS and all(
+        _known_amount_unit(label.unit) for label in labels
+    ):
         # 按件数采购时，一份规格就是一件，规格里标注的净含量不改变件数。
         converted = Fraction(1)
     elif whole_box_only and _unit(request.unit)[0] in _WHOLE_CARTON_UNIT_COUNTS:
