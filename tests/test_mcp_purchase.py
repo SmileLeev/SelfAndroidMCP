@@ -180,6 +180,7 @@ def test_verify_price_url_enforces_required_title_terms(monkeypatch):
     assert excluded["reason"] == "purchase:missing_title_terms"
     assert excluded["evidence_reasons"] == {"title": "标题未包含必要条件：12GB"}
     assert result["purchase"]["coverage"]["taobao"]["verify_attempts"] == 1
+    assert "purchase.required_title_terms" in result["purchase"]["next_action"]
 
 
 def test_verify_price_url_keeps_the_offer_when_the_selected_sku_proves_the_terms(monkeypatch):

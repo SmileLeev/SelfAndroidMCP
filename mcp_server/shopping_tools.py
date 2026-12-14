@@ -23,6 +23,7 @@ from services.recommendation import (
     collect_purchase_evidence,
     missing_title_terms,
     note_option_selection,
+    result_next_action,
 )
 from services.search import SearchService
 from storage.database import Database
@@ -331,7 +332,10 @@ def tool_specs(
                         evidence_reasons={"title": "标题未包含必要条件：" + "、".join(missing)},
                     )
                 )
-                verified, report = [], PurchaseResult(status="empty")
+                verified, report = [], PurchaseResult(
+                    status="empty",
+                    next_action=result_next_action("empty", [], excluded),
+                )
             else:
                 verified, report = classify_purchase([product], request, excluded)
             report.coverage = {

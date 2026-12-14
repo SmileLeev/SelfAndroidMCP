@@ -31,6 +31,7 @@ from services.recommendation import (
     missing_title_terms,
     note_option_selection,
     offer_is_fresh,
+    result_next_action,
     verification_priority,
 )
 from services.task_control import TaskCancelled, TaskControl, TaskPaused
@@ -136,6 +137,9 @@ class SearchService:
             purchase.pending = purchase.pending[:max(0, result_limit - len(products))]
             purchase.pending_omitted = pending_total - len(purchase.pending)
             purchase.status = "verified" if products else "pending" if purchase.pending else "empty"
+            purchase.next_action = result_next_action(
+                purchase.status, purchase.pending, excluded
+            )
         else:
             sort_by = params.sort_by or "unit_price"
             products = Comparator().compare(all_products, sort_by, excluded=excluded).products

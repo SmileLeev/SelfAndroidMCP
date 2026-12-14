@@ -144,6 +144,14 @@ class PurchaseResult(BaseModel):
     pending_omitted: int = 0
     coverage: dict[str, PurchaseCoverage] = Field(default_factory=dict)
     choices: list[PurchaseChoice] = Field(default_factory=list)
+    next_action: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_missing_action(self, handler):
+        data = handler(self)
+        if data.get("next_action") is None:
+            data.pop("next_action", None)
+        return data
 
 
 class SearchResult(BaseModel):

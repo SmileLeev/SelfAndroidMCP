@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
+from collections import Counter
 from datetime import UTC, datetime
 from decimal import Decimal
 from urllib.parse import urlsplit
@@ -562,6 +563,51 @@ def _same_ocr_listing(product: Product, detail: ProductDetail) -> bool:
     return len(title) >= 14 and detail_title.startswith(title)
 
 
+_EMPTY_HINTS = {
+    "budget": "所有已核实候选都超出预算，可提高 purchase.max_total 后重试",
+    "missing_title_terms": (
+        "候选标题均未包含必要条件，可放宽 purchase.required_title_terms 或改用 verifyPrice 复核链接"
+    ),
+    "identity": "候选均无法确认与列表是同一商品，可改用商品链接调用 verifyPrice 复核",
+    "link": "候选均未能核实为可打开的商品链接，可改用商品链接调用 verifyPrice 复核",
+    "sku": "候选所选规格均不符合条件，可调整 purchase.sku 或 purchase.sku_option_prefix 后重试",
+    "stock": "候选目标规格均无货，可放宽规格或更换关键词后重试",
+    "delivery": "候选在目标地区均不可配送，可更换收货地区或关键词后重试",
+    "quantity": "候选均无法确认单件数量与单位，可补充 purchase.unit 或改用链接复核",
+    "condition": "候选新旧状态均不符合条件，可放宽 purchase.condition 后重试",
+    "promotion_eligibility": "候选只有满足优惠资格才在预算内，可确认账户资格后重试",
+}
+
+
+def result_next_action(
+    status: str,
+    pending: list[PurchaseCandidate],
+    excluded: list[ExcludedItem],
+) -> str | None:
+    """按整体结果给出唯一下一步，避免只留下逐项原因。"""
+    if status == "verified":
+        return None
+    if pending:
+        actions = {item.next_action for item in pending}
+        if len(actions) == 1 and (action := next(iter(actions))):
+            return f"{len(pending)} 个候选均待确认：{action}"
+        return f"有 {len(pending)} 个候选待确认，按 pending 各项的 next_action 逐项复核"
+    counts: Counter[str] = Counter()
+    for item in excluded:
+        if not item.reason.startswith("purchase:"):
+            continue
+        for key in item.reason.removeprefix("purchase:").split(","):
+            counts[key] += 1
+    for key, _ in counts.most_common():
+        if key.startswith("service:"):
+            return "候选均不满足售后条件，可放宽 purchase.services 后重试"
+        if hint := _EMPTY_HINTS.get(key):
+            return f"没有可下单候选：{hint}"
+    if counts:
+        return "没有可下单候选：候选均在核价阶段未通过，可调整采购条件后重试"
+    return "没有可下单候选：未扫描到匹配商品，可更换关键词或提高 scan_limit 与页数后重试"
+
+
 def classify_purchase(
     products: list[Product], request: PurchaseRequirements, excluded: list[ExcludedItem]
 ) -> tuple[list[Product], PurchaseResult]:
@@ -778,8 +824,10 @@ def classify_purchase(
         )
         for rank, product in enumerate(verified, 1)
     ]
+    status = "verified" if verified else "pending" if pending else "empty"
     return verified, PurchaseResult(
-        status="verified" if verified else "pending" if pending else "empty",
+        status=status,
         pending=pending,
         choices=choices,
+        next_action=result_next_action(status, pending, excluded),
     )

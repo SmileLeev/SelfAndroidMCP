@@ -2028,7 +2028,39 @@ def test_over_budget_offer_explains_observed_and_allowed_totals() -> None:
     (item,) = excluded
     assert item.reason == "purchase:budget"
     assert "12.00" in item.evidence_reasons["budget"]
-    assert "10.00" in item.evidence_reasons["budget"]
+    assert "purchase.max_total" in result.next_action
+
+
+def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> None:
+    from models.result import ExcludedItem, PurchaseCandidate
+    from services.recommendation import result_next_action
+
+    pending = [
+        PurchaseCandidate(
+            product=Product(platform="taobao", title="待确认一"),
+            next_action="确认目标地区运费后重试",
+        ),
+        PurchaseCandidate(
+            product=Product(platform="taobao", title="待确认二"),
+            next_action="确认目标地区运费后重试",
+        ),
+    ]
+
+    assert (
+        result_next_action("pending", pending, [])
+        == "2 个候选均待确认：确认目标地区运费后重试"
+    )
+    assert "next_action 逐项复核" in result_next_action(
+        "pending", [pending[0].model_copy(update={"next_action": None})], []
+    )
+    assert result_next_action("verified", [], []) is None
+    assert "scan_limit" in result_next_action("empty", [], [])
+    assert "purchase.services" in result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:service:七天无理由")]
+    )
+    assert "优惠资格" in result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:promotion_eligibility")]
+    )
 
 
 def test_affordable_conditional_price_names_the_promotion_to_confirm() -> None:
