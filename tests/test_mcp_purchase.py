@@ -1114,6 +1114,8 @@ def test_stdio_purchase_explains_an_approximate_piece_count_of_the_requested_uni
     assert "12个左右" in pending["checks"]["quantity"]
     assert "约数" in pending["checks"]["quantity"]
     assert "确认" in pending["checks"]["quantity"]
+    assert "规格面板确认单件数量" in pending["next_action"]
+    assert "规格面板确认单件数量" in purchase["next_action"]
 
 
 def test_stdio_purchase_explains_a_mismatched_per_container_note() -> None:

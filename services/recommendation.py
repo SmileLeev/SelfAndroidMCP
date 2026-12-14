@@ -1050,6 +1050,13 @@ def classify_purchase(
                 checks["promotion_eligibility"] = (
                     f"确认「{label}」资格后总价为 ¥{amount:.2f}；满足条件后再按该价格下单"
                 )
+            next_action = _STAGE_ACTIONS.get(stage)
+            if missing == ["quantity"] or set(missing) == {"quantity", "total"}:
+                # 只缺单件数量时给出可直接执行的下一步，而不是笼统的补齐证据。
+                next_action = (
+                    "在规格面板确认单件数量后，可用 verifyPrice 复核该商品；"
+                    "也可改用按件计数的单位或省略 purchase.unit 按整份规格购买"
+                )
             pending.append(
                 PurchaseCandidate(
                     product=product,
@@ -1057,7 +1064,7 @@ def classify_purchase(
                     stale=stale,
                     checks=checks,
                     verification_stage=stage,
-                    next_action=_STAGE_ACTIONS.get(stage),
+                    next_action=next_action,
                 )
             )
         else:
