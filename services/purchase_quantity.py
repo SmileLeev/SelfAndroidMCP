@@ -2967,6 +2967,13 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
         label = _parse_label(text)
         if label is None:
             continue
+        if (
+            label.pack_unit is not None
+            and label.outer_unit is not None
+            and _same_pack_unit(label.pack_unit, label.outer_unit)
+        ):
+            # 「12瓶 500ml 24瓶」把同一量词写成内外两层，读不出上下层关系。
+            continue
         if base == _CARTON_KEY:
             label = _carton_count_label(label) or label
         if base in _LABEL_KEYS or (
@@ -3129,6 +3136,28 @@ def _conflicting_total_note(sku: SKU) -> str | None:
                 f"「{match['count']}{match['cunit']}×{match['per']}{match['punit']}」，"
                 "两者对不上，读不出一份规格的件数与容量；需在规格面板确认"
             )
+    return None
+
+
+def _same_layer_conflict_note(sku: SKU) -> str | None:
+    """同一量词被写成内外两层时，说明读不出上下层关系。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str):
+            continue
+        label = _parse_label(raw)
+        if (
+            label is None
+            or label.pack_unit is None
+            or label.outer_unit is None
+            or not _same_pack_unit(label.pack_unit, label.outer_unit)
+        ):
+            continue
+        return (
+            f"规格面板把「{label.pack_unit}」同时写成内外两层"
+            f"（一份规格写 {label.count}{label.pack_unit} 又写 "
+            f"{label.outer_count}{label.outer_unit}），读不出一份规格的件数；"
+            "需在规格面板确认所选规格"
+        )
     return None
 
 
@@ -3348,6 +3377,8 @@ def _package_amount(
         amount, unit = label.total, label.unit
     elif (conflict := _conflicting_carton_note(sku)):
         return None, conflict
+    elif (layer_conflict := _same_layer_conflict_note(sku)):
+        return None, layer_conflict
     elif (total_conflict := _conflicting_total_note(sku)):
         return None, total_conflict
     elif unreadable := _unreadable_labels(sku):

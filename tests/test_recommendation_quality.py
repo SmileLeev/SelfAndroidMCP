@@ -3152,6 +3152,9 @@ def test_purchase_size_combines_pack_multiplier_attributes(
         ({"规格": "500g×2袋 1kg"}, "袋", "2"),
         ({"规格": "500张 5包 2500张"}, "张", "2500"),
         ({"规格": "500张 5包 2500张"}, "包", "5"),
+        # 板、盒、箱逐层用不同量词时仍按每层件数连乘。
+        ({"规格": "10片/板 12板/盒 10盒/箱"}, "片", "1200"),
+        ({"规格": "10片/板 12板/盒 10盒/箱"}, "箱", "1"),
         # 医药：片数分板时按板数连乘。
         ({"规格": "0.25g×24粒/盒 5盒/条"}, "盒", "5"),
         ({"规格": "0.5g×12片×2板/盒"}, "片", "24"),
@@ -6044,6 +6047,18 @@ def test_purchase_space_separated_pack_counts_explain_the_conflict() -> None:
     assert reason is not None
     assert "6包" in reason and "4包/提" in reason
     assert "还是整箱4包" in reason
+
+
+@pytest.mark.parametrize("label", ["12瓶 500ml 24瓶", "2袋 500g 3袋"])
+def test_purchase_same_unit_written_as_two_layers_stays_pending(label: str) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="same-layer", attributes={"包装量": label})
+    assert package_in_request_units(sku, PurchaseRequirements(unit="瓶"), None) is None
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit="瓶"), None)
+    assert reason is not None
+    assert "两层" in reason and "确认" in reason
 
 
 @pytest.mark.parametrize(
