@@ -276,6 +276,77 @@ def test_verify_price_returns_one_shot_offer_for_drug_and_layered_panels(
     assert (choice["unit_price"], choice["total"]) == (unit_price, price)
 
 
+@pytest.mark.parametrize(
+    ("label", "unit", "detail_unit", "detail_quantity", "expected_quantity", "reason_text"),
+    [
+        ("500ml×6瓶【12瓶】", "瓶", "瓶", 12, None, "6瓶"),
+        ("500g×2袋+赠品200g", "袋", "袋", 2, None, "赠品"),
+        ("500ml 6瓶/箱 12瓶", "瓶", "瓶", 12, None, "6瓶/箱"),
+        ("500ml 6瓶/箱 2箱", "瓶", "箱", 2, 12, ""),
+    ],
+)
+def test_verify_price_detail_quantity_respects_spec_panel(
+    monkeypatch,
+    label: str,
+    unit: str,
+    detail_unit: str,
+    detail_quantity: int,
+    expected_quantity: int | None,
+    reason_text: str,
+) -> None:
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+    detail = ProductDetail(
+        platform="taobao",
+        title="示例商品",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        specifications={"delivery_region": "测试地区", "quantity_unit": detail_unit},
+        purchase_evidence={"delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    sku = SKU(
+        sku_id="detail-quantity",
+        attributes={"规格": label},
+        selected=True,
+        available=True,
+        price=30,
+        price_verified=True,
+        quantity=detail_quantity,
+    )
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (detail, [sku]))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {"region": "测试地区", "unit": unit},
+    })
+
+    if expected_quantity is None:
+        assert not result["products"] and not result["excluded"]
+        assert result["purchase"]["status"] == "pending"
+        assert not result["purchase"]["choices"]
+        (pending,) = result["purchase"]["pending"]
+        assert "quantity" in pending["missing"]
+        assert reason_text in pending["checks"]["quantity"]
+        assert "确认" in pending["checks"]["quantity"]
+    else:
+        assert not result["purchase"]["pending"] and not result["excluded"]
+        (choice,) = result["purchase"]["choices"]
+        assert (choice["packages"], choice["quantity"], choice["unit"]) == (
+            1, expected_quantity, unit,
+        )
+        assert (choice["unit_price"], choice["total"]) == (30 / expected_quantity, 30)
+
+
 def test_verify_price_url_enforces_required_title_terms(monkeypatch):
     from adapters.taobao import TaobaoAdapter
     from core.device import DeviceController
