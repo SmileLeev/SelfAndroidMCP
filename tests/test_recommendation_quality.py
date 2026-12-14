@@ -7328,3 +7328,51 @@ def test_purchase_split_tile_fields_keep_the_area(
     sku = SKU(sku_id="split-tile", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("8袋/盒 3盒 共24袋", "袋", "24"),
+        ("8袋/盒 3盒 共24袋", "盒", "3"),
+        ("5卷/提 3提 共15卷", "卷", "15"),
+        ("5卷/提 3提 共15卷", "提", "3"),
+        ("3包/提 4提 共12包", "包", "12"),
+        ("10片/盒 3盒/箱 2箱 共60片", "片", "60"),
+        ("10片/盒 3盒/箱 2箱 共60片", "箱", "2"),
+        ("8袋/盒 3盒 共20袋", "袋", None),
+    ],
+)
+def test_purchase_total_count_matches_the_stated_layers(
+    label: str, target_unit: str, expected: str | None
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="total-count", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == (None if expected is None else Fraction(expected))
+
+
+@pytest.mark.parametrize(
+    ("label", "target_unit", "expected"),
+    [
+        ("12片装×4盒", "片", "48"),
+        ("12片装×4盒", "盒", "4"),
+        ("80抽装×3包", "抽", "240"),
+        ("4册/套 2套", "本", "8"),
+    ],
+)
+def test_purchase_packaging_suffix_before_a_multiplier_is_read(
+    label: str, target_unit: str, expected: str
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="suffix-times", attributes={"规格": label})
+    amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
+    assert amount == Fraction(expected)

@@ -171,6 +171,11 @@ _INLINE_CONTAINER_COUNT = re.compile(
 _DOUBLE_CONTAINER = re.compile(
     rf"(?<![一两二三四五六七八九十百千0-9])双(?=(?:{_CONTAINER_SUFFIX_UNITS})装)"
 )
+# 「12片装×4盒」里紧跟乘号的「装」只是包装说明，件数在前、盒数在后。
+_PACKAGING_SUFFIX_BEFORE_TIMES = re.compile(
+    rf"({_NUMBER}\s*(?:{_CONTAINER_SUFFIX_UNITS}|片|抽|只|张|块|颗|粒|枚|件|个))"
+    rf"装(?=\s*[×xX*＊])"
+)
 # 「买2送1」「第二件半价」这类捆绑促销把件数与送赠混在一起，读不出一份规格的实发件数。
 _BUNDLE_NUMBER = rf"(?:{_NUMBER}|[一二两三四五六七八九十百]+)"
 _BUNDLE_PROMOTION = re.compile(
@@ -230,7 +235,7 @@ _COUNT_UNITS = {
     "片", "瓶", "罐", "本", "袋", "盒", "包", "卷", "箱", "提", "桶", "捆",
     "组", "筒", "板", "排", "听", "坛", "抽", "中包", "双", "对", "粒", "杯",
     "顶", "把", "副", "棵", "株", "束", "串", "床", "辆", "部", "架", "扇", "节",
-    "小包", "小袋",
+    "小包", "小袋", "册",
 }
 
 # 组合包装里用于计数的外层量词，例如「500张×3包」中的「3包」。
@@ -309,7 +314,7 @@ class _ParsedLabel(NamedTuple):
 
 # 页面对同一层内容会用不同量词（「30颗/盒」与「30粒/盒」「10个」与「10只」），按同一量词换算。
 _UNIT_ALIASES = {
-    "粒": "颗", "丸": "颗", "个": "只", "根": "支", "枝": "支",
+    "粒": "颗", "丸": "颗", "个": "只", "根": "支", "枝": "支", "册": "本",
     # 「20小包」「10小袋」里的「小」只是包装大小的说明，件数仍按包、袋计。
     "小包": "包", "小袋": "袋",
 }
@@ -1084,6 +1089,8 @@ def _parse_label(label: str) -> _ParsedLabel | None:
     )
     # 「500g 双袋装」「双瓶装 500ml」是两件装，按「2袋装」读取。
     normalized = _DOUBLE_CONTAINER.sub("2", normalized)
+    # 「12片装×4盒」「80抽装×3包」里的「装」只是包装说明，去掉后按件数乘包装读取。
+    normalized = _PACKAGING_SUFFIX_BEFORE_TIMES.sub(r"\1", normalized)
     # 「1斤半」「2斤半」按 1.5 斤、2.5 斤读取。
     normalized = _HALF_JIN.sub(
         lambda match: f"{float(match['jin']) + 0.5:g}斤", normalized
@@ -1433,6 +1440,13 @@ def _parse_label(label: str) -> _ParsedLabel | None:
         base = total["base"].strip()
         base_label = _parse_label(base)
         count = _positive_integer(total["count"], minimum=1)
+        if (
+            base_label is not None
+            and _same_kind(base_label.unit, total["unit"])
+            and Fraction(total["count"]) == base_label.total
+        ):
+            # 「8袋/盒 3盒 共24袋」「10片/盒 3盒/箱 2箱 共60片」末尾总量与已标层数换算一致。
+            return _ParsedLabel(text, *base_label[1:])
         if (
             base_label is not None
             and base_label.pack_unit is not None
