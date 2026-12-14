@@ -6,7 +6,10 @@ from fractions import Fraction
 from models.recommendation import PurchaseRequirements
 from models.sku import SKU
 
-_QUANTITY_LABEL = re.compile(r"\s*([0-9]{1,9}(?:\.[0-9]{1,3})?)\s*([a-zA-Z\u4e00-\u9fff]+)\s*")
+_QUANTITY_LABEL = re.compile(
+    r"\s*([0-9]{1,9}(?:\.[0-9]{1,3})?)\s*([a-zA-Z\u4e00-\u9fff]+)"
+    r"(?:\s*[/／]\s*[a-zA-Z\u4e00-\u9fff]+)?\s*"
+)
 _LABEL_KEYS = ("数量", "包装量", "净含量")
 
 _UNITS: dict[str, tuple[str, int]] = {

@@ -2460,6 +2460,9 @@ def test_purchase_parser_reads_the_selected_sku_stock_count() -> None:
         ("2斤", "kg", "1"),
         ("500g", "斤", "1"),
         ("1两", "g", "50"),
+        ("500g/袋", "kg", "1/2"),
+        ("500张/包", "张", "500"),
+        ("1.5L/瓶", "毫升", "1500"),
     ],
 )
 def test_purchase_size_converts_only_compatible_units(
