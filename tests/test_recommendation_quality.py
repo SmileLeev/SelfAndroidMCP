@@ -1398,6 +1398,35 @@ def test_verify_time_budget_marks_remaining_candidates(
     assert "timeout_seconds" in skipped.next_action
 
 
+def test_empty_purchase_result_names_the_time_budget(monkeypatch) -> None:
+    from models.result import SearchParams
+    from services import search
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    clock = 0.0
+
+    def ticking() -> float:
+        nonlocal clock
+        clock += 2.0
+        return clock
+
+    monkeypatch.setattr(search.time, "monotonic", ticking)
+    adapter = FakeAdapter(load_fixture("taobao_list.xml"))
+    service, _, _ = _service(adapter)
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"], keyword="打印纸", limit=2, scan_limit=2,
+            purchase=PurchaseRequirements(region="测试地区", timeout_seconds=1),
+        )
+    )
+    assert result.purchase is not None
+    assert result.purchase.status == "empty"
+    assert result.purchase.coverage["taobao"].stop_reason == "time_budget"
+    assert "timeout_seconds" in result.purchase.next_action
+    assert "scan_limit" not in result.purchase.next_action
+
+
 def test_purchase_without_verification_explains_the_disabled_stage() -> None:
     from models.result import SearchParams
     from tests.helpers import load_fixture
@@ -2196,6 +2225,27 @@ def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> N
     )
     assert "已核实 1 个可下单报价" in result_next_action(
         "verified", [], [], choices_omitted=1
+    )
+
+
+def test_result_next_action_names_blocked_platform_coverage() -> None:
+    from models.result import PurchaseCoverage
+    from services.recommendation import result_next_action
+
+    assert "timeout_seconds" in result_next_action(
+        "empty", [], [], coverage={"taobao": PurchaseCoverage(stop_reason="time_budget")}
+    )
+    assert "resumeSearch" in result_next_action(
+        "empty", [], [], coverage={"taobao": PurchaseCoverage(stop_reason="paused")}
+    )
+    assert "resumeSearch" in result_next_action(
+        "empty", [], [], coverage={"taobao": PurchaseCoverage(stop_reason="manual_required")}
+    )
+    assert "适配器" in result_next_action(
+        "empty", [], [], coverage={"jd": PurchaseCoverage(stop_reason="adapter_not_registered")}
+    )
+    assert "scan_limit" in result_next_action(
+        "empty", [], [], coverage={"taobao": PurchaseCoverage(stop_reason="limit")}
     )
 
 

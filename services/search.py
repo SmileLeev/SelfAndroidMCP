@@ -145,6 +145,7 @@ class SearchService:
                 excluded,
                 purchase.pending_omitted,
                 purchase.choices_omitted,
+                coverage,
             )
         else:
             sort_by = params.sort_by or "unit_price"

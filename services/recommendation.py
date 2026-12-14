@@ -10,7 +10,13 @@ from urllib.parse import urlsplit
 
 from models.product import Product, ProductDetail
 from models.recommendation import PurchaseEvidence, PurchaseRequirements, sku_option_matches
-from models.result import ExcludedItem, PurchaseCandidate, PurchaseChoice, PurchaseResult
+from models.result import (
+    ExcludedItem,
+    PurchaseCandidate,
+    PurchaseChoice,
+    PurchaseCoverage,
+    PurchaseResult,
+)
 from models.sku import SKU
 from services.price_calculator import calculate_purchase_total, price_purchase_offer
 from services.product_parser import product_id_from_url
@@ -703,12 +709,41 @@ _EMPTY_HINTS = {
 }
 
 
+_COVERAGE_ACTIONS = {
+    "time_budget": "因时间预算用完未完成检索，可提高 purchase.timeout_seconds 后重试",
+    "paused": "检索被暂停，调用 resumeSearch 续采后继续",
+    "cancelled": "检索已取消，需重新发起检索",
+    "manual_required": "需人工完成平台验证，完成后调用 resumeSearch 续采",
+    "failed": "检索失败，可重试该平台",
+    "adapter_not_registered": "未注册适配器，需先启用该平台适配器",
+}
+_COVERAGE_ORDER = tuple(_COVERAGE_ACTIONS)
+
+
+def _coverage_action(coverage: dict[str, PurchaseCoverage] | None) -> str | None:
+    """平台未完成检索时说明真实阻塞原因，避免误报为未扫描到商品。"""
+    if not coverage:
+        return None
+    blocked: dict[str, list[str]] = {}
+    for platform, item in coverage.items():
+        if item.stop_reason in _COVERAGE_ACTIONS:
+            blocked.setdefault(item.stop_reason, []).append(platform)
+    if not blocked:
+        return None
+    return "；".join(
+        f"{'、'.join(blocked[reason])}：{_COVERAGE_ACTIONS[reason]}"
+        for reason in _COVERAGE_ORDER
+        if reason in blocked
+    )
+
+
 def result_next_action(
     status: str,
     pending: list[PurchaseCandidate],
     excluded: list[ExcludedItem],
     omitted: int = 0,
     choices_omitted: int = 0,
+    coverage: dict[str, PurchaseCoverage] | None = None,
 ) -> str | None:
     """按整体结果给出唯一下一步，避免只留下逐项原因。"""
     hidden_choices = (
@@ -747,6 +782,8 @@ def result_next_action(
             return "候选均不满足售后条件，可放宽 purchase.services 后重试"
         if hint := _EMPTY_HINTS.get(key):
             return f"没有可下单候选：{hint}"
+    if blocked := _coverage_action(coverage):
+        return f"没有可下单候选：{blocked}"
     if counts:
         return "没有可下单候选：候选均在核价阶段未通过，可调整采购条件后重试"
     return "没有可下单候选：未扫描到匹配商品，可更换关键词或提高 scan_limit 与页数后重试"
