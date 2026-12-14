@@ -315,6 +315,224 @@ def test_search_applies_price_filter_locally() -> None:
     assert all(item.reason == "price_above_max" for item in result.excluded)
 
 
+class VerifiedPriceAdapter(FakeAdapter):
+    """列表展示价与核价后的实际价方向相反，用于验证筛选时机。"""
+
+    def __init__(self) -> None:
+        super().__init__(load_fixture("taobao_list.xml"))
+        self.current_ref: str | None = None
+
+    def get_product_list(self) -> list[Product]:
+        return [
+            Product(
+                platform="taobao",
+                title="A4打印纸 80g 券后低价",
+                display_price=120,
+                source_ref="coupon",
+            ),
+            Product(
+                platform="taobao",
+                title="A4打印纸 80g 展示低价",
+                display_price=80,
+                source_ref="display",
+            ),
+        ]
+
+    def open_product(self, product_ref: str | None) -> bool:
+        self.current_ref = product_ref
+        return super().open_product(product_ref)
+
+    def get_product_detail(self) -> ProductDetail:
+        price = 80 if self.current_ref == "coupon" else 120
+        return ProductDetail(
+            platform="taobao",
+            title=f"A4打印纸 80g #{self.current_ref}",
+            display_price=price,
+            shop_name="示例旗舰店",
+            product_url=f"https://item.taobao.com/item.htm?id={self.current_ref}",
+            confidence=0.9,
+            collected_at=now_cn(),
+        )
+
+    def get_skus(self) -> list[SKU]:
+        price = 80 if self.current_ref == "coupon" else 120
+        return [
+            SKU(
+                sku_id="sku1",
+                attributes={"规格": "A4", "数量": "2500张"},
+                price=price,
+                available=True,
+                selected=True,
+            )
+        ]
+
+
+def test_price_filter_uses_verified_price() -> None:
+    adapter = VerifiedPriceAdapter()
+    service, _, _ = _service(adapter)
+
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            filters={"price_max": 100},
+            limit=10,
+            verify_limit=10,
+        )
+    )
+
+    assert [product.actual_price for product in result.products] == [80]
+    assert [item.reason for item in result.excluded] == ["price_above_max"]
+
+
+def test_weight_and_quantity_filters_are_enforced() -> None:
+    class Adapter(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(platform="taobao", title="A4打印纸 80g 2500张", display_price=10),
+                Product(platform="taobao", title="A4打印纸 70g 2500张", display_price=9),
+                Product(platform="taobao", title="A4打印纸 2500张", display_price=8),
+                Product(platform="taobao", title="A4打印纸 80g 500张", display_price=7),
+            ]
+
+    adapter = Adapter("<hierarchy />")
+    service, _, _ = _service(adapter)
+
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            filters={"weight": "80g", "quantity_min": 2500},
+            limit=10,
+            verify_sku=False,
+        )
+    )
+
+    assert [product.title for product in result.products] == ["A4打印纸 80g 2500张"]
+    assert [item.reason for item in result.excluded] == [
+        "weight_mismatch",
+        "weight_unverified",
+        "quantity_below_min",
+    ]
+
+
+def test_filter_keywords_are_normalized() -> None:
+    class Adapter(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(platform="taobao", title="Ａ４打印纸 ＲＴＸ ３０６０", display_price=10),
+                Product(platform="taobao", title="A4打印纸 80g", display_price=9),
+            ]
+
+    adapter = Adapter("<hierarchy />")
+    service, _, _ = _service(adapter)
+
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            filters={"exclude_keywords": ["rtx3060"]},
+            limit=10,
+            verify_sku=False,
+        )
+    )
+
+    assert [product.title for product in result.products] == ["A4打印纸 80g"]
+    assert [item.reason for item in result.excluded] == ["excluded_keyword"]
+
+
+def test_brand_filter_requires_evidence() -> None:
+    class Adapter(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(platform="taobao", title="显卡甲", display_price=10),
+                Product(platform="taobao", title="显卡乙", brand="技嘉", display_price=9),
+                Product(platform="taobao", title="显卡丙", brand="华硕", display_price=8),
+                Product(
+                    platform="taobao",
+                    title="显卡丁",
+                    specifications={"品牌": "华硕"},
+                    display_price=7,
+                ),
+            ]
+
+    adapter = Adapter("<hierarchy />")
+    service, _, _ = _service(adapter)
+
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="显卡",
+            filters={"brand": "华硕"},
+            limit=10,
+            verify_sku=False,
+        )
+    )
+
+    assert {product.title for product in result.products} == {"显卡丙", "显卡丁"}
+    assert [item.reason for item in result.excluded] == ["brand_unverified", "brand_mismatch"]
+
+
+def test_scan_limit_backfills_filtered_candidates() -> None:
+    class Adapter(FakeAdapter):
+        page = 1
+
+        def get_product_list(self) -> list[Product]:
+            if self.page == 1:
+                return [
+                    Product(
+                        platform="taobao",
+                        title="A4打印纸 80g 超预算",
+                        display_price=120,
+                        source_ref="page1",
+                    )
+                ]
+            if self.page == 2:
+                return [
+                    Product(
+                        platform="taobao",
+                        title="A4打印纸 80g 合格",
+                        display_price=80,
+                        source_ref="page2",
+                    )
+                ]
+            return []
+
+        def scroll_next(self) -> bool:
+            if self.page >= 2:
+                return False
+            self.page += 1
+            return True
+
+    service, _, _ = _service(Adapter("<hierarchy />"))
+
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            filters={"price_max": 100},
+            limit=1,
+            scan_limit=2,
+            verify_sku=False,
+        )
+    )
+
+    assert [product.title for product in result.products] == ["A4打印纸 80g 合格"]
+    assert [item.reason for item in result.excluded] == ["price_above_max"]
+
+
+def test_scan_limit_defaults_to_limit() -> None:
+    params = SearchParams(platforms=["taobao"], keyword="A4打印纸", limit=3)
+
+    assert params.scan_limit == 3
+    assert (
+        SearchParams(
+            platforms=["taobao"], keyword="A4打印纸", limit=3, scan_limit=5
+        ).scan_limit
+        == 5
+    )
+
+
 def test_search_enters_manual_state_on_captcha() -> None:
     adapter = FakeAdapter(MANUAL_XML)
     service, _, _ = _service(adapter)

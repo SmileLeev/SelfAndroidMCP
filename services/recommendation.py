@@ -28,6 +28,18 @@ _CHECKS = {
 }
 
 
+def _check_text(
+    key: str, stale: list[str], evidence: dict[str, PurchaseEvidence]
+) -> str:
+    if key in stale:
+        return "证据已过期，需重新核验"
+    if key.startswith("service:"):
+        return f"核对售后条款是否提供「{key.removeprefix('service:')}」"
+    if key in {"total", "identity", "sku"} and key in evidence and evidence[key].reason:
+        return evidence[key].reason
+    return _CHECKS[key]
+
+
 def _fresh(evidence: PurchaseEvidence, now: datetime, max_age: int) -> bool:
     return (
         evidence.checked_at is not None
@@ -410,18 +422,7 @@ def classify_purchase(
                     product=product,
                     missing=missing,
                     stale=stale,
-                    checks={
-                        key: f"核对售后条款是否提供「{key.removeprefix('service:')}」"
-                        if key.startswith("service:")
-                        else (
-                            evidence[key].reason
-                            if key in {"total", "identity", "sku"} and key in evidence
-                            and key not in stale
-                            and evidence[key].reason
-                            else _CHECKS[key]
-                        )
-                        for key in missing
-                    },
+                    checks={key: _check_text(key, stale, evidence) for key in missing},
                 )
             )
         else:
@@ -435,11 +436,25 @@ def classify_purchase(
         )
     )
     pending.sort(key=lambda item: (len(item.missing), stable_key(item.product)))
+
+    def checked_at(product: Product):
+        observed = [
+            product.purchase_evidence[key].checked_at
+            for key in required
+            if key in product.purchase_evidence
+            and product.purchase_evidence[key].checked_at is not None
+        ]
+        return min(observed) if observed else None
+
     choices = [
         PurchaseChoice(
             rank=rank,
             role="lowest_verified_price" if rank == 1 else "verified_alternative",
             total=product.actual_price or 0,
+            platform=product.platform,
+            product_id=product.product_id,
+            product_url=product.product_url,
+            checked_at=checked_at(product),
             matching_preferences=preferred(product),
         )
         for rank, product in enumerate(verified, 1)

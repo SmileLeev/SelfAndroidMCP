@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from threading import RLock
@@ -134,6 +135,7 @@ class SearchService:
         else:
             sort_by = params.sort_by or "unit_price"
             products = Comparator().compare(all_products, sort_by, excluded=excluded).products
+            products = products[: max(0, params.limit)]
 
         return SearchResult(
             keyword=params.keyword,
@@ -360,7 +362,7 @@ class SearchService:
                 page_interval=self.page_interval,
             )
             page_limit = self.max_pages
-            scan_limit = params.limit
+            scan_limit = params.scan_limit if params.scan_limit is not None else params.limit
             if params.purchase is not None:
                 scan_limit = params.purchase.scan_limit
                 if params.purchase.max_pages is not None:
@@ -379,7 +381,9 @@ class SearchService:
 
             products: list[Product] = list(prior_products)
             for product in collection.products if coverage is None else []:
-                reason = self._local_filter_reason(product, params.filters)
+                reason = self._local_filter_reason(
+                    product, params.filters, defer_unverified=params.verify_sku
+                )
                 if reason:
                     excluded_products.append(product)
                     excluded.append(
@@ -584,6 +588,23 @@ class SearchService:
                 continue
             keep.append(product)
 
+        if params.purchase is None:
+            filtered: list[Product] = []
+            for product in keep:
+                reason = self._local_filter_reason(
+                    product, params.filters, verified=product.price_verified
+                )
+                if reason:
+                    excluded_products.append(product)
+                    excluded.append(
+                        ExcludedItem(
+                            product_ref=product.source_ref, title=product.title, reason=reason
+                        )
+                    )
+                else:
+                    filtered.append(product)
+            keep = filtered
+
         return keep
 
     @staticmethod
@@ -730,23 +751,74 @@ class SearchService:
             adapter.device.invalidate()
 
     @staticmethod
+    def _normalize_text(value: str) -> str:
+        """统一全半角、大小写与空白，避免筛选受排版差异影响。"""
+        return "".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+    @staticmethod
     def _local_filter_reason(
-        product: Product, filters: dict, verified: bool = False
+        product: Product,
+        filters: dict,
+        verified: bool = False,
+        defer_unverified: bool = False,
     ) -> str | None:
-        value = product.actual_price if verified else product.display_price
-        price_max = filters.get("price_max")
-        price_min = filters.get("price_min")
-        if price_max is not None and value is not None and value > float(price_max):
-            return "price_above_max"
-        if price_min is not None and value is not None and value < float(price_min):
-            return "price_below_min"
-        brand = filters.get("brand")
-        if brand and product.brand and brand not in product.brand:
-            return "brand_mismatch"
+        if not defer_unverified:
+            value = (
+                product.actual_price
+                if verified and product.actual_price is not None
+                else product.display_price
+            )
+            price_max = filters.get("price_max")
+            price_min = filters.get("price_min")
+            if price_max is not None and value is not None and value > float(price_max):
+                return "price_above_max"
+            if price_min is not None and value is not None and value < float(price_min):
+                return "price_below_min"
+            brand = filters.get("brand")
+            if brand:
+                evidence = SearchService._brand_evidence(product)
+                if not evidence:
+                    return "brand_unverified"
+                expected = SearchService._normalize_text(str(brand))
+                if expected and not any(expected in item for item in evidence):
+                    return "brand_mismatch"
+        weight = filters.get("weight")
+        if weight:
+            matched = SearchService._match_weight(product, str(weight))
+            if matched is None:
+                return "weight_unverified"
+            if not matched:
+                return "weight_mismatch"
+        quantity_min = filters.get("quantity_min")
+        if quantity_min is not None:
+            quantity = SearchService._extract_product_quantity(product)
+            if quantity is None:
+                return "quantity_unverified"
+            if quantity < float(quantity_min):
+                return "quantity_below_min"
         exclude_keywords = filters.get("exclude_keywords") or []
-        if any(keyword in product.title for keyword in exclude_keywords):
+        title = SearchService._normalize_text(product.title)
+        if any(
+            keyword and keyword in title
+            for keyword in (
+                SearchService._normalize_text(str(item)) for item in exclude_keywords
+            )
+        ):
             return "excluded_keyword"
         return None
+
+    @staticmethod
+    def _brand_evidence(product: Product) -> list[str]:
+        evidence = []
+        if product.brand:
+            evidence.append(SearchService._normalize_text(product.brand))
+        for key, value in product.specifications.items():
+            if (
+                isinstance(value, str)
+                and SearchService._normalize_text(str(key)) in {"品牌", "brand"}
+            ):
+                evidence.append(SearchService._normalize_text(value))
+        return [item for item in evidence if item]
 
     @staticmethod
     def _extract_quantity(product: Product) -> int | None:
@@ -755,3 +827,68 @@ class SearchService:
             return None
         match = re.search(r"\d+", str(raw))
         return int(match.group()) if match else None
+
+    @staticmethod
+    def _extract_product_quantity(product: Product) -> float | None:
+        quantity = SearchService._extract_quantity(product)
+        if quantity is not None:
+            return float(quantity)
+        matches = _QUANTITY_PATTERN.findall(SearchService._normalize_text(product.title))
+        if not matches:
+            return None
+        return max(float(amount) for amount, _ in matches)
+
+    @staticmethod
+    def _match_weight(product: Product, expected: str) -> bool | None:
+        expected_match = _WEIGHT_CAPTURE.match(SearchService._normalize_text(expected))
+        if expected_match is None:
+            return None
+        expected_amount = float(expected_match.group(1))
+        expected_unit = expected_match.group(2)
+        texts = [product.title, *(
+            value for value in product.specifications.values() if isinstance(value, str)
+        )]
+        observed: list[tuple[str, float]] = []
+        for text in texts:
+            for amount, unit in _WEIGHT_PATTERN.findall(SearchService._normalize_text(text)):
+                observed.append((unit, float(amount)))
+        if expected_unit is None:
+            if not observed:
+                return None
+            return any(amount == expected_amount for _, amount in observed)
+        expected_kind, expected_value = _weight_value(expected_amount, expected_unit)
+        if expected_kind is None:
+            return None
+        comparable = [
+            _weight_value(amount, unit)
+            for unit, amount in observed
+            if _weight_value(amount, unit)[0] == expected_kind
+        ]
+        if not comparable:
+            return None
+        return any(abs(value - expected_value) < 0.001 for _, value in comparable)
+
+
+_WEIGHT_PATTERN = re.compile(
+    r"(\d+(?:\.\d+)?)(kg|千克|公斤|g|克|斤|ml|毫升|l|升)", re.IGNORECASE
+)
+_WEIGHT_CAPTURE = re.compile(
+    r"(\d+(?:\.\d+)?)(kg|千克|公斤|g|克|斤|ml|毫升|l|升)?", re.IGNORECASE
+)
+_QUANTITY_PATTERN = re.compile(
+    r"(\d+(?:\.\d+)?)(张|抽|片|包|卷|个|支|只|件|袋|盒|瓶|双|条|本|台|套|枚|粒|米)"
+)
+
+
+def _weight_value(amount: float, unit: str) -> tuple[str | None, float]:
+    if unit in {"g", "克"}:
+        return "mass", amount
+    if unit in {"kg", "千克", "公斤"}:
+        return "mass", amount * 1000
+    if unit == "斤":
+        return "mass", amount * 500
+    if unit in {"ml", "毫升"}:
+        return "volume", amount
+    if unit in {"l", "升"}:
+        return "volume", amount * 1000
+    return None, amount

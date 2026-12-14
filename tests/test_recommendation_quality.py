@@ -1082,6 +1082,68 @@ def test_stale_price_or_link_requires_revalidation() -> None:
     assert excluded[0].reason == "purchase:link"
 
 
+def test_purchase_choice_includes_platform_link_and_checked_at() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    now = now_cn()
+    required = ("identity", "sku", "stock", "delivery", "link", "total")
+    offsets = {"identity": 50, "sku": 10, "stock": 20, "delivery": 30, "link": 5, "total": 40}
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        actual_price=10,
+        purchase_evidence={
+            key: PurchaseEvidence(
+                status="confirmed", checked_at=now - timedelta(seconds=offsets[key])
+            )
+            for key in required
+        },
+    )
+
+    verified, result = classify_purchase([product], PurchaseRequirements(), [])
+
+    assert verified == [product]
+    (choice,) = result.choices
+    assert choice.platform == "taobao"
+    assert choice.product_id == "123"
+    assert choice.product_url == "https://item.taobao.com/item.htm?id=123"
+    assert choice.checked_at == now - timedelta(seconds=50)
+
+
+def test_stale_evidence_check_explains_revalidation() -> None:
+    from datetime import timedelta
+
+    from services.recommendation import classify_purchase
+
+    now = now_cn()
+    evidence = {
+        key: PurchaseEvidence(status="confirmed", checked_at=now)
+        for key in ("identity", "sku", "stock", "delivery", "link", "total")
+    }
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_url="https://example.com/item",
+        actual_price=5,
+        purchase_evidence=evidence,
+    )
+    for key in ("total", "link"):
+        product.purchase_evidence[key].checked_at = now - timedelta(seconds=60)
+
+    _, result = classify_purchase(
+        [product], PurchaseRequirements(evidence_max_age_seconds=30), []
+    )
+
+    (candidate,) = result.pending
+    assert candidate.stale == ["link", "total"]
+    assert candidate.checks["link"] == "证据已过期，需重新核验"
+    assert candidate.checks["total"] == "证据已过期，需重新核验"
+
+
 def test_purchase_promotions_respect_eligibility_threshold_and_no_implicit_stacking() -> None:
     from datetime import timedelta
 
@@ -1582,6 +1644,161 @@ def test_taobao_purchase_link_reopens_and_compares_product_id(
     assert detail.purchase_evidence["link"].status == expected
     assert driver.current == original
     assert driver.back_count == 1
+
+
+def test_documented_stock_and_delivery_states_are_excluded_or_pending() -> None:
+    from services.recommendation import classify_purchase
+
+    case = CASES["A03"]
+    now = now_cn()
+    required = ("identity", "sku", "stock", "delivery", "link", "total")
+
+    def product(index: int, **overrides: PurchaseEvidence) -> Product:
+        evidence = {
+            key: PurchaseEvidence(status="confirmed", checked_at=now) for key in required
+        }
+        evidence.update(overrides)
+        return Product(
+            platform="taobao",
+            title=f"测试商品{index}",
+            product_url=f"https://example.com/item/{index}",
+            actual_price=10,
+            purchase_evidence=evidence,
+        )
+
+    out_of_stock = product(1, stock=PurchaseEvidence(status="rejected", checked_at=now))
+    undeliverable = product(2, delivery=PurchaseEvidence(status="rejected", checked_at=now))
+    unknown_stock = product(3, stock=PurchaseEvidence(status="unknown", checked_at=now))
+    excluded = []
+    verified, result = classify_purchase(
+        [out_of_stock, undeliverable, unknown_stock],
+        PurchaseRequirements(region=case["request"]["region"]),
+        excluded,
+    )
+
+    assert not verified
+    assert [item.reason for item in excluded] == ["purchase:stock", "purchase:delivery"]
+    (candidate,) = result.pending
+    assert candidate.product is unknown_stock
+    assert candidate.missing == ["stock"]
+    assert candidate.checks["stock"] == "确认目标规格的可购数量满足采购量"
+
+
+def test_partial_platform_failure_keeps_completed_results() -> None:
+    from models.result import SearchParams
+    from services.search import SearchService
+    from storage.database import Database
+    from storage.repository import ProductRepository, TaskRepository
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter
+
+    case = CASES["A10"]
+
+    class TimeoutAdapter(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            raise RuntimeError("timeout")
+
+    class WorkingAdapter(FakeAdapter):
+        platform = "jd"
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="jd",
+                    title="A4打印纸 80g 500张",
+                    display_price=9,
+                    product_id="1",
+                    product_url="https://item.jd.com/1.html",
+                )
+            ]
+
+    database = Database(":memory:")
+    service = SearchService(
+        adapters={
+            "taobao": TimeoutAdapter(load_fixture("taobao_list.xml")),
+            "jd": WorkingAdapter(load_fixture("taobao_list.xml")),
+        },
+        repository=ProductRepository(database),
+        task_repository=TaskRepository(database),
+        sleep=lambda _: None,
+    )
+    result = service.search(
+        SearchParams(
+            platforms=list(case["observed"]),
+            keyword="A4打印纸",
+            purchase=PurchaseRequirements(region="测试地区"),
+        )
+    )
+
+    stats = {stat.platform: stat for stat in result.stats}
+    assert stats["taobao"].status == "failed"
+    assert stats["jd"].status == "completed"
+    assert set(case["expected"]["keep_platforms"]) == {
+        stat.platform for stat in result.stats if stat.status == "completed"
+    }
+    assert set(case["expected"]["report_platforms"]) == {
+        stat.platform for stat in result.stats if stat.status == "failed"
+    }
+    assert result.purchase is not None
+    assert [item.product.platform for item in result.purchase.pending] == ["jd"]
+    assert any("检索失败" in item.title for item in result.excluded)
+
+
+def test_conflicting_listing_ocr_and_detail_prices_need_unique_sku() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    case = CASES["A05"]
+    observed, expected = case["observed"], case["expected"]
+    request = PurchaseRequirements(region="测试地区", unit="张")
+
+    def listing_and_detail() -> tuple[Product, ProductDetail]:
+        product = Product(
+            platform="taobao",
+            title="A4打印纸 500张",
+            display_price=observed["listing_price"],
+            product_id="1",
+        )
+        detail = ProductDetail(
+            platform="taobao",
+            title="A4打印纸 500张",
+            product_id="1",
+            shipping=0,
+            product_url="https://item.taobao.com/item.htm?id=1",
+            specifications={
+                "delivery_region": "测试地区",
+                "observed_sku_prices": {"prominent_price": f"¥{observed['ocr_price']}"},
+            },
+            purchase_evidence={
+                key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+                for key in ("delivery", "link")
+            },
+        )
+        return product, detail
+
+    def selected_sku(suffix: str) -> SKU:
+        return SKU(
+            sku_id=suffix,
+            attributes={"数量": "500张"},
+            selected=True,
+            available=True,
+            price=observed["matched_detail_price"],
+            price_verified=True,
+        )
+
+    product, detail = listing_and_detail()
+    collect_purchase_evidence(product, detail, [selected_sku("a")], request)
+    assert product.actual_price == expected["sku_price"]
+    verified, _ = classify_purchase([product], request, [])
+    assert verified == [product]
+
+    product, detail = listing_and_detail()
+    collect_purchase_evidence(product, detail, [selected_sku("a"), selected_sku("b")], request)
+    assert product.actual_price is None
+    _, result = classify_purchase([product], request, [])
+    assert result.status == case["unmatched_expected"]["eligibility"]
+    assert "total" in result.pending[0].missing
 
 
 def test_ocr_listing_without_id_requires_matching_title_and_verified_link() -> None:
