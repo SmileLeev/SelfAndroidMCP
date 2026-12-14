@@ -192,6 +192,7 @@ def _physical_unit(value: str) -> bool:
 _APPROX_WORDS = (
     "一件装", "大约", "大概", "每件", "每个", "每包", "每盒", "每箱", "每桶",
     "每袋", "每瓶", "单个", "单件", "左右", "上下", "以内", "以上", "约", "起", "每",
+    "装",
 )
 _QUANTITY_LIKE = re.compile(
     rf"{_NUMBER}(?:\s*[-–—~～至到]\s*{_NUMBER})?\s*({_UNIT})"

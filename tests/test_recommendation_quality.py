@@ -3977,6 +3977,7 @@ def test_zero_limit_reports_verified_offers_that_were_not_shown() -> None:
         {"商品规格": "500-600张"},
         {"包装": "每包500张"},
         {"规格": "500张左右"},
+        {"规格": "约500张装"},
     ],
 )
 def test_purchase_approximate_extra_amount_is_not_guessed(
