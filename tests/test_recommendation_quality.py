@@ -4618,6 +4618,21 @@ def test_coverage_action_names_platforms_in_app_language() -> None:
     assert "taobao" not in action and "jd" not in action
 
 
+def test_verified_advice_reports_a_platform_that_failed() -> None:
+    """有平台检索失败时不能只给下单动作，否则会把部分覆盖当成全平台比价。"""
+    from models.result import PurchaseCoverage
+    from services.recommendation import result_next_action
+
+    coverage = {
+        "taobao": PurchaseCoverage(scanned=1, stop_reason="limit"),
+        "jd": PurchaseCoverage(stop_reason="failed"),
+    }
+    action = result_next_action("verified", [], [], coverage=coverage) or ""
+
+    assert "京东：检索失败" in action
+    assert "verifyPrice" in action
+
+
 def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> None:
     from models.result import ExcludedItem, PurchaseCandidate
     from services.recommendation import result_next_action

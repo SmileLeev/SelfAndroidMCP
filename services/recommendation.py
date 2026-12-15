@@ -1331,7 +1331,7 @@ _COVERAGE_ACTIONS = {
     "paused": "检索被暂停，调用 resumeSearch 续采后继续",
     "cancelled": "检索已取消，需重新发起检索",
     "manual_required": "需人工完成平台验证，完成后调用 resumeSearch 续采",
-    "failed": "检索失败，可重试该平台",
+    "failed": "检索失败，可重试该平台，或用 verifyPrice 复核该平台候选链接",
     "adapter_not_registered": "未注册适配器，需先启用该平台适配器",
 }
 _COVERAGE_ORDER = tuple(_COVERAGE_ACTIONS)
