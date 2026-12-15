@@ -12520,6 +12520,22 @@ def test_region_in_address_matches_a_province_qualified_request(
     assert region_in_address(requested, address) is matched
 
 
+@pytest.mark.parametrize(("requested", "address", "matched"), [
+    # 请求只写到区县时，完整地址行里的同一区县仍要能核对上。
+    ("西湖区", "浙江省杭州市西湖区 文三路88号", True),
+    ("西湖区", "浙江 杭州 西湖区 文三路88号", True),
+    ("浦东新区", "上海市 浦东新区 文三路88号", True),
+    # 别的区县、或只是同名的路名，不能当作目标地区。
+    ("余杭区", "浙江省杭州市西湖区 文三路88号", False),
+    ("西湖区", "浙江省杭州市西湖大道88号", False),
+])
+def test_region_in_address_matches_a_district_level_request(requested, address, matched):
+    """收货地区只写到区县时，京东地址行里带省市前缀的同一区县也要核对成功。"""
+    from services.recommendation import region_in_address
+
+    assert region_in_address(requested, address) is matched
+
+
 
 def _taobao_scripted_gpu_page(script, highlights):
     """按截图序号返回对应高亮面板，模拟默认选中 8G 后改选 12G。"""

@@ -740,13 +740,43 @@ def region_covers(requested: str, observed: object) -> bool:
     return bool(key) and _region_key(shown).startswith(key)
 
 
+_ADMIN_SUFFIXES = ("省", "市", "区", "县", "旗")
+
+
+def _region_boundary_match(shown: str, asked: str) -> bool:
+    """请求地区落在完整地址的行政区划边界上时才算同一地区。
+
+    地址行前面常带省/市前缀（浙江省杭州市西湖区文三路88号），调用方也可能只写到
+    区县（西湖区）；只有出现在省/市/区等边界处才算同一地区，避免「杭州」命中
+    「杭州湾新区」这类同名前缀。
+    """
+    start = 0
+    while (index := shown.find(asked, start)) != -1:
+        before = shown[index - 1] if index else ""
+        after = shown[index + len(asked):index + len(asked) + 1]
+        if not before or before in _ADMIN_SUFFIXES:
+            if (
+                not after
+                or after in _ADMIN_SUFFIXES
+                or asked.endswith(_ADMIN_SUFFIXES)
+                # 「上海」「北京」这类省级名后可以直接跟区县（上海浦东新区）。
+                or asked in _PROVINCE_NAMES
+            ):
+                return True
+        start = index + 1
+    return False
+
+
 def region_in_address(requested: str, address: str) -> bool:
     """完整地址行里包含请求地区时才算同一地区，用于核对整条收货地址。"""
     asked = _region_compact(requested)
     shown = _region_compact(address)
     if not asked or not shown:
         return False
-    if shown.startswith(asked) or (len(asked) >= 4 and asked in shown):
+    if _region_boundary_match(shown, asked):
+        return True
+    if asked.endswith(_ADMIN_SUFFIXES) and len(asked) >= 3 and asked in shown:
+        # 地址把市名连写而不带「市」（浙江杭州西湖区）时，区县名本身仍能定位到该地区。
         return True
     key = _region_key(asked)
     return bool(key) and _region_key(shown).startswith(key)
