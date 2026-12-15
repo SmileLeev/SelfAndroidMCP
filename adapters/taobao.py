@@ -31,6 +31,8 @@ _MONEY = re.compile(
     r"[¥￥]\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,7}(?:\.\d{1,2})?)"
 )
 _SUBSIDY_PRICE = re.compile(r"平台(?:加补|补贴)后\s*" + _MONEY.pattern)
+# 「券后¥2639」是领券后的条件价，没有资格证据时只能作为页面观测值。
+_COUPON_PRICE = re.compile(r"券后(?:价)?\s*" + _MONEY.pattern)
 _REFERENCE_PRICE = re.compile(r"[|｜一—-]?\s*优惠前\s*" + _MONEY.pattern)
 # 「¥2639起」是多规格面板的起价，只有所选行自己写着同一金额时才算该规格成交价。
 _STARTING_PRICE = re.compile(_MONEY.pattern + r"\s*起(?:价|售)?")
@@ -147,6 +149,7 @@ _STOCK_HINT = re.compile(
     r"(?:[\s，,、:：]*(?:库存|余量))?"
 )
 _SUBSIDY_LABEL = re.compile(r"平台(?:加补|补贴)后")
+_COUPON_LABEL = re.compile(r"券后(?:价)?")
 _REFERENCE_LABEL = re.compile(r"(?:优惠前|原价|划线价)(?:参考价)?")
 
 
@@ -221,6 +224,7 @@ def _panel_quote(image, header: list[OcrText]) -> tuple[Decimal, bool] | None:
     """面板顶部的成交价及其是否为普通售价；划线价与「优惠前」金额只是参考价。"""
     quotes: dict[Decimal, OcrText] = {}
     roles: dict[Decimal, str] = {}
+    conditional: dict[Decimal, str] = {}
     for line in header:
         text = line.text.strip()
         if match := _MONEY.fullmatch(text):
@@ -229,6 +233,8 @@ def _panel_quote(image, header: list[OcrText]) -> tuple[Decimal, bool] | None:
             quotes[_money_key(match[1])] = line
         elif match := _SUBSIDY_PRICE.fullmatch(text):
             roles[_money_key(match[1])] = "subsidy"
+        elif match := _COUPON_PRICE.fullmatch(text):
+            conditional[_money_key(match[1])] = "券后"
         elif match := _REFERENCE_PRICE.fullmatch(text):
             roles[_money_key(match[1])] = "reference"
     for label in header:
@@ -237,18 +243,45 @@ def _panel_quote(image, header: list[OcrText]) -> tuple[Decimal, bool] | None:
             "subsidy" if _SUBSIDY_LABEL.fullmatch(text)
             else "reference" if _REFERENCE_LABEL.fullmatch(text) else None
         )
-        if role is not None and (amount := _row_quote(header, label)) is not None:
+        quote = _row_quote(header, label)
+        amount = _MONEY.search(quote)[1] if quote else None
+        if amount is None:
+            continue
+        if role is not None:
             roles[_money_key(amount)] = role
+        elif _COUPON_LABEL.fullmatch(text):
+            conditional[_money_key(amount)] = text
     for amount, line in quotes.items():
         if amount not in roles and line.bounds and _struck_through(image, line.bounds):
             roles[amount] = "reference"
     candidates = (set(quotes) | {amount for amount, role in roles.items() if role == "subsidy"}) - {
         amount for amount, role in roles.items() if role == "reference"
     }
-    if len(candidates) != 1:
+    if len(candidates) == 1:
+        amount = candidates.pop()
+        return amount, roles.get(amount) != "subsidy"
+    if not candidates and len(conditional) == 1:
+        # 面板只有券后价时保留该金额，但它是条件价，不能当普通售价核出可下单建议。
+        return next(iter(conditional)), False
+    return None
+
+
+def _conditional_label(header: list[OcrText], amount: Decimal | None) -> str | None:
+    """面板给该金额加条件说明的原文标签，如「平台加补后」「券后」。"""
+    if amount is None:
         return None
-    amount = candidates.pop()
-    return amount, roles.get(amount) != "subsidy"
+    for line in header:
+        text = line.text.strip()
+        for pattern, labels in ((_SUBSIDY_PRICE, _SUBSIDY_LABEL), (_COUPON_PRICE, _COUPON_LABEL)):
+            if (match := pattern.fullmatch(text)) and _money_key(match[1]) == amount:
+                return labels.match(text)[0]
+    for label in header:
+        text = label.text.strip().rstrip("：:")
+        if _SUBSIDY_LABEL.fullmatch(text) or _COUPON_LABEL.fullmatch(text):
+            quote = _row_quote(header, label)
+            if quote is not None and _money_key(_MONEY.search(quote)[1]) == amount:
+                return text
+    return None
 
 
 def _visual_outlined_sku(
@@ -575,12 +608,11 @@ class TaobaoAdapter(BaseShoppingAdapter):
             panel = _sku_panel_header(lines)
             header = panel[1] if panel else []
             price_label = "淘宝规格面板单价" if selected.price_verified else "淘宝规格面板展示价"
-            if not selected.price_verified and price and any(
-                (match := _SUBSIDY_PRICE.fullmatch(line.text.strip()))
-                and _money_key(match[1]) == _money_key(price[1])
-                for line in header
+            if not selected.price_verified and price is not None and (
+                label := _conditional_label(header, _money_key(price[1]))
             ):
-                price_label = "平台加补后"
+                # 加补价、券后价的标签与金额可能分成两段 OCR 行，仍按页面原文写明这是条件价。
+                price_label = label
             fields = {
                 "selected_sku": selected.sku_id,
                 "price_label": price_label,

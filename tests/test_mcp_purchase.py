@@ -2061,7 +2061,8 @@ def _taobao_rtx3060_page(
     header: str | None = None,
     title: str = "映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
     price: str = "¥2639",
-    *, split_price: bool = False, price_label: str = "",
+    *, split_price: bool = False, price_label: str = "", label_split: bool = False,
+    coupon_price: str | None = None,
     reference_price: str | None = None, reference_label: bool = False,
     reference_struck: bool = True, stock: str = "有货", row_price: str | None = None,
     shipping_text: str = "包邮",
@@ -2110,7 +2111,12 @@ def _taobao_rtx3060_page(
 
     panel = lines([
         (header or option, [40, 560, 700, 640]),
-        (f"{price_label}{price}", [120, 700, 420, 780]),
+        *(
+            [(price_label, [120, 700, 420, 760]), (price, [440, 700, 600, 760])]
+            if label_split
+            else [(f"{price_label}{price}", [120, 700, 420, 780])]
+        ),
+        *([(f"券后{coupon_price}", [120, 740, 420, 800])] if coupon_price else []),
         *([("优惠前", [440, 700, 560, 780])] if reference_price and reference_label else []),
         *([(reference_price, [580, 700, 780, 780])] if reference_price else []),
         (stock, [60, 800, 300, 860]),
@@ -2593,6 +2599,57 @@ def test_verify_price_keeps_a_subsidy_only_panel_pending():
     assert not purchase["choices"]
     (pending,) = purchase["pending"]
     assert "total" in pending["missing"]
+
+
+def test_verify_price_quotes_a_coupon_only_panel_and_asks_for_coupon_eligibility():
+    """面板只写「券后」价时，保留页面观测金额，并说明需确认券后价是否可用。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", split_price=True, price_label="券后",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert pending["missing"] == ["total"]
+    assert "券后" in pending["checks"]["total"]
+    prices = pending["product"]["specifications"]["observed_sku_prices"]
+    assert prices["price_label"] == "券后"
+    assert prices["prominent_price"] == "¥2639"
+
+
+def test_verify_price_never_uses_a_coupon_price_as_the_total():
+    """面板同时写普通价与券后价时，券后价不能当成普通成交价。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", coupon_price="¥2099",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert pending["product"]["actual_price"] is None
+
+
+def test_verify_price_labels_a_subsidy_panel_written_as_two_lines():
+    """「平台加补后」标签与金额分成两段 OCR 行时，报价标签仍写明这是加补价。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        split_price=True, price_label="平台加补后", label_split=True,
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    (pending,) = purchase["pending"]
+    assert "平台加补后" in pending["checks"]["total"]
+    prices = pending["product"]["specifications"]["observed_sku_prices"]
+    assert prices["price_label"] == "平台加补后"
 
 
 def test_verify_price_orders_the_thousands_separator_price_of_a_3060_panel():
