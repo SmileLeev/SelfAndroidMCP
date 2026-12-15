@@ -3045,6 +3045,27 @@ def test_purchase_search_keeps_the_list_when_the_detail_never_opens():
     assert (choice.total, choice.delivery_region) == (2639.0, "杭州市 西湖区")
 
 
+def test_panel_quote_needs_a_single_unlabelled_price():
+    """面板同时出现两个不带标签的金额时无法确定成交价，不能随便取一个。"""
+    from decimal import Decimal
+
+    from PIL import Image
+
+    from adapters.taobao import _panel_quote
+    from perception.ocr import OcrText
+
+    image = Image.new("RGB", (1080, 600), "white")
+
+    def header(*items):
+        return [
+            OcrText(text=text, confidence=0.99, bounds=[40, 40 + 80 * index, 400, 110 + 80 * index])
+            for index, text in enumerate(items)
+        ]
+
+    assert _panel_quote(image, header("¥2699", "¥2799")) is None
+    assert _panel_quote(image, header("¥2699", "优惠前 ¥2799")) == (Decimal("2699"), True)
+
+
 def test_struck_price_needs_a_line_through_the_digits():
     """只有横线贯穿数字才算划线价；浅灰底与正常售价数字都不会被误判。"""
     from PIL import Image, ImageDraw
