@@ -2383,6 +2383,52 @@ def test_unread_specification_leads_the_multi_gap_action() -> None:
     assert "减少 purchase.quantity" not in action
 
 
+def test_delivery_gap_without_a_region_asks_to_confirm_one() -> None:
+    """未提供收货地区时，下一步应是补充 purchase.region，而不是更换一个不存在的地区。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    detail = ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123", shipping=0,
+        specifications={"observed_sku_prices": {"selected_sku": "RTX3060 12G"}},
+        purchase_evidence={"link": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    sku = SKU(
+        sku_id="RTX3060 12G", attributes={"型号": "RTX 3060", "显存": "12GB"},
+        selected=None, available=None, price=2639, price_verified=False,
+    )
+    request = PurchaseRequirements(sku={"显存": "12GB"}, unit="张")
+    product = Product(platform="taobao", title=detail.title, product_id="123")
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    _, result = classify_purchase([product], request, [])
+
+    (candidate,) = result.pending
+    assert "delivery" in candidate.missing
+    assert "在 purchase.region 指定收货地区" in candidate.next_action
+    assert "更换 purchase.region" not in candidate.next_action
+
+
+def test_empty_delivery_hint_without_a_region_asks_to_confirm_one() -> None:
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:delivery")],
+        request=PurchaseRequirements(),
+    )
+    assert "补充 purchase.region" in action
+    assert "更换收货地区" not in action
+
+    given = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:delivery")],
+        request=PurchaseRequirements(region="上海市 浦东新区"),
+    )
+    assert "更换收货地区" in given
+
+
 def test_empty_stock_hint_does_not_ask_to_reduce_a_single_unit_order() -> None:
     """采购 1 张时无货的空结果提示不再建议减少 purchase.quantity。"""
     from models.result import ExcludedItem

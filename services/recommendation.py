@@ -107,6 +107,13 @@ def _stock_action(request: PurchaseRequirements) -> str:
     return "在规格面板确认目标规格有货；若确实无货，可改选同款其他规格或卖家"
 
 
+def _delivery_action(request: PurchaseRequirements) -> str:
+    """配送缺口的下一步；未提供收货地区时先要求补充，而不是更换一个不存在的地区。"""
+    if request.region is None:
+        return "在 purchase.region 指定收货地区后重新核价，以核对配送与运费"
+    return "确认目标地区可配送并读取运费，或更换 purchase.region"
+
+
 def _composed_action(missing: set[str], request: PurchaseRequirements) -> str:
     """多类证据同时缺失时，按缺口逐项给出可执行动作，而不是不给下一步。"""
     keys = sorted(key for key in missing if key != "total")
@@ -118,6 +125,8 @@ def _composed_action(missing: set[str], request: PurchaseRequirements) -> str:
             action = f"核对详情页是否提供「{key.removeprefix('service:')}」"
         elif key == "stock":
             action = _stock_action(request)
+        elif key == "delivery":
+            action = _delivery_action(request)
         else:
             action = _MISSING_KEY_ACTIONS.get(key)
         if action is not None and action not in actions:
@@ -1013,6 +1022,12 @@ _EMPTY_STOCK_HINTS = {
     False: _EMPTY_HINTS["stock"],
 }
 
+# 未提供收货地区时，「更换收货地区」没有意义，先要求补充地区。
+_EMPTY_DELIVERY_HINTS = {
+    True: "候选均无法确认可配送，可补充 purchase.region 后重试，或更换关键词",
+    False: _EMPTY_HINTS["delivery"],
+}
+
 
 _COVERAGE_ACTIONS = {
     "time_budget": "因时间预算用完未完成检索，可提高 purchase.timeout_seconds 后重试",
@@ -1149,6 +1164,10 @@ def result_next_action(
         elif key == "stock":
             hint = _EMPTY_STOCK_HINTS.get(
                 request is not None and request.quantity == 1, _EMPTY_HINTS[key]
+            )
+        elif key == "delivery":
+            hint = _EMPTY_DELIVERY_HINTS.get(
+                request is not None and request.region is None, _EMPTY_HINTS[key]
             )
         else:
             hint = _EMPTY_HINTS.get(key)
