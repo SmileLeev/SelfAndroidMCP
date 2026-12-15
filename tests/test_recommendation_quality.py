@@ -3841,6 +3841,64 @@ def test_unmatched_selection_explains_which_sku_is_observed(
     assert needle in candidate.checks["sku"]
 
 
+def test_purchase_sku_names_the_panel_attribute_keys_when_the_request_keys_are_absent() -> None:
+    """页面用「显卡型号」这类键名时，直接指出真实键名，而不是只说不符合采购条件。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    def pending_for(
+        request: PurchaseRequirements, attributes: dict[str, str]
+    ):
+        product = Product(
+            platform="taobao",
+            title="映众RTX3060 12G 黑金至尊 显卡",
+            product_id="123",
+            product_url="https://item.taobao.com/item.htm?id=123",
+        )
+        detail = ProductDetail(
+            platform="taobao",
+            title="映众RTX3060 12G 黑金至尊 显卡",
+            product_id="123",
+            product_url="https://item.taobao.com/item.htm?id=123",
+            shipping=0,
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        sku = SKU(
+            sku_id="映众RTX3060 12G 黑金至尊",
+            attributes=attributes,
+            selected=True,
+            available=True,
+            price=2639,
+            price_verified=True,
+        )
+        collect_purchase_evidence(product, detail, [sku], request)
+        _, result = classify_purchase([product], request, [])
+        (candidate,) = result.pending
+        return candidate
+
+    renamed = pending_for(
+        PurchaseRequirements(sku={"型号": "RTX 3060"}, region="测试地区"),
+        {"显卡型号": "RTX3060 12G"},
+    )
+    check = renamed.checks["sku"]
+    assert "详情页规格属性为「显卡型号」" in check
+    assert "未包含 purchase.sku 的「型号」" in check
+    assert "当前选中「映众RTX3060 12G 黑金至尊」" in check
+    assert "按页面实际键名调整 purchase.sku" in check
+
+    partial = pending_for(
+        PurchaseRequirements(
+            sku={"显卡型号": "RTX3060 12G", "显存": "12GB"}, region="测试地区"
+        ),
+        {"显卡型号": "RTX3060 12G"},
+    )
+    assert "未包含 purchase.sku 的「显存」" in partial.checks["sku"]
+
+
 def test_stale_evidence_check_explains_revalidation() -> None:
     from datetime import timedelta
 

@@ -928,7 +928,30 @@ def collect_purchase_evidence(
     ]
     sku = selected[0] if len(selected) == 1 else None
     explicitly_selected = [option for option in skus if option.selected is True]
-    if sku is None and len(explicitly_selected) == 1 and any(
+    observed_keys = sorted({key for option in skus for key in option.attributes})
+    normalized_keys = {_canonical_attribute(key) for key in observed_keys}
+    # 请求里的键名在页面属性里完全不存在时，改规格值也匹配不上，先指出真实键名。
+    absent_keys = [
+        key for key in request.sku
+        if _canonical_attribute(key) not in normalized_keys
+    ]
+    if sku is None and skus and absent_keys:
+        shown = "、".join(observed_keys) if observed_keys else "空"
+        if len(explicitly_selected) > 1:
+            current = "；详情页有多个规格同时处于选中状态"
+        elif explicitly_selected:
+            current = f"；当前选中「{explicitly_selected[0].sku_id}」"
+        else:
+            current = "；且详情页未读取到已选规格"
+        evidence["sku"] = PurchaseEvidence(
+            source=detail.data_source, checked_at=detail.collected_at,
+            reason=(
+                f"详情页规格属性为「{shown}」，未包含 purchase.sku 的"
+                f"「{'、'.join(absent_keys)}」{current}；"
+                "请按页面实际键名调整 purchase.sku 后重试"
+            ),
+        )
+    elif sku is None and len(explicitly_selected) == 1 and any(
         key in explicitly_selected[0].attributes and explicitly_selected[0].attributes[key] != value
         for key, value in request.sku.items()
     ):
