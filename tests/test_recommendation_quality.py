@@ -2266,6 +2266,167 @@ def test_purchase_boxed_quantity_with_total_boxes_is_read_as_the_total() -> None
     assert reordered_reason is not None and "分排" in reordered_reason
 
 
+def test_purchase_box_rank_is_decorative_without_a_total() -> None:
+    """没有总箱数时，箱内分排只是摆放说明，不能乘成 4 倍件数。"""
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    for label in ("整箱24瓶 4排/箱", "整箱24瓶 12瓶/排", "整箱24瓶 4排×6瓶/箱",
+                  "整箱24瓶 12瓶/排 2排/箱", "整箱24瓶 4排", "整箱24瓶 4排装",
+                  "整箱24瓶 6瓶/排 4排"):
+        sku = SKU(sku_id="rank-decoration", attributes={"规格": label})
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="瓶"), None
+        ) == 24, label
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="箱"), None
+        ) == 1, label
+
+    # 分排后另标容量时，容量按每箱件数换算，而不是乘上分排数。
+    with_capacity = SKU(
+        sku_id="rank-decoration-capacity",
+        attributes={"规格": "整箱12瓶 3排/箱 330ml"},
+    )
+    assert package_in_request_units(
+        with_capacity, PurchaseRequirements(unit="瓶"), None
+    ) == 12
+    assert package_in_request_units(
+        with_capacity, PurchaseRequirements(unit="毫升"), None
+    ) == 3960
+
+    # 分排后另写赠品时，赠品与分排都不参与成交件数。
+    with_gift = SKU(
+        sku_id="rank-decoration-gift", attributes={"规格": "整箱24瓶 4排/箱 赠2瓶"}
+    )
+    assert package_in_request_units(
+        with_gift, PurchaseRequirements(unit="瓶"), None
+    ) == 24
+
+    # 分排除不尽每箱件数时读不出摆放关系，不能按连乘静默放大件数。
+    for label in ("整箱24瓶 5排/箱", "整箱10瓶 4排/箱", "整箱24瓶 4排×7瓶/箱",
+                  "整箱24瓶 5排", "整箱24瓶 3排 2排"):
+        sku = SKU(sku_id="rank-decoration-uneven", attributes={"规格": label})
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="瓶"), None
+        ) is None, label
+        reason = quantity_gap_reason(sku, PurchaseRequirements(unit="瓶"), None)
+        assert reason is not None and ("分排" in reason or "对不上" in reason)
+
+
+def test_purchase_box_rank_pair_must_multiply_to_the_box_count() -> None:
+    """分排件数乘分排数正好是一箱时只作摆放说明，对不上就报缺口。"""
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    for label in (
+        "整箱24瓶 12瓶/排 2排/箱 共2箱",
+        "整箱24瓶 2排/箱 12瓶/排 共2箱",
+        "整箱24瓶 12瓶/排×2排/箱 共2箱",
+        "整箱24瓶 4排×6瓶/箱 共2箱",
+        "整箱24瓶 共2箱 6瓶/排×4排/箱",
+        "4排×6瓶/箱 整箱24瓶 共2箱",
+        "整箱24瓶（4排×6瓶）共2箱",
+    ):
+        sku = SKU(sku_id="rank-pair", attributes={"规格": label})
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="瓶"), None
+        ) == 48, label
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="箱"), None
+        ) == 2, label
+
+    for label in (
+        "整箱24瓶 12瓶/排 3排/箱 共2箱",
+        "整箱24瓶 5瓶/排 4排/箱 共2箱",
+        "整箱24瓶 4排×7瓶/箱 共2箱",
+    ):
+        sku = SKU(sku_id="rank-pair-conflict", attributes={"规格": label})
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="瓶"), None
+        ) is None, label
+        reason = quantity_gap_reason(sku, PurchaseRequirements(unit="瓶"), None)
+        assert reason is not None and "对不上" in reason, label
+
+
+def test_purchase_boxed_total_ignores_the_price_promotion_after_it() -> None:
+    """整箱总箱数后面的满减说明只是价格促销，不是第二个箱数。"""
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    for label in (
+        "整箱24瓶 共2箱 满2箱减20元",
+        "整箱24瓶 共2箱 买2箱减20元",
+        "整箱24瓶 共2箱 立减20元",
+        "整箱24瓶 共2箱 优惠券减20元",
+    ):
+        sku = SKU(sku_id="boxed-promo", attributes={"规格": label})
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="瓶"), None
+        ) == 48, label
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="箱"), None
+        ) == 2, label
+
+    # 促销说明夹在总箱数与容量之间时，也一样不改变件数。
+    middle = SKU(
+        sku_id="boxed-promo-middle",
+        attributes={"规格": "整箱24瓶 共2箱 满2箱减20元 500ml"},
+    )
+    assert package_in_request_units(
+        middle, PurchaseRequirements(unit="瓶"), None
+    ) == 48
+    assert package_in_request_units(
+        middle, PurchaseRequirements(unit="毫升"), None
+    ) == 24000
+
+    # 「买2箱送1箱」改变实发箱数，促销门槛与赠品混写时仍要报缺口。
+    bundled = SKU(
+        sku_id="boxed-promo-bundle", attributes={"规格": "整箱24瓶 共2箱 买2箱送1箱"}
+    )
+    assert package_in_request_units(
+        bundled, PurchaseRequirements(unit="瓶"), None
+    ) is None
+
+
+def test_purchase_boxed_weight_is_not_multiplied_by_the_piece_count() -> None:
+    """整箱说明旁另标的整份重量不是单件容量，不能乘成 576kg。"""
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    for label in (
+        "整箱24瓶 共2箱 净重12kg",
+        "整箱24瓶 共2箱 毛重12kg",
+        "整箱24瓶 净重12kg",
+        "净重12kg 整箱24瓶",
+        "24瓶/箱 净重12kg",
+    ):
+        sku = SKU(sku_id="boxed-weight", attributes={"规格": label})
+        assert quantity_gap_reason(
+            sku, PurchaseRequirements(unit="千克"), None
+        ) is not None, label
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="千克"), None
+        ) is None, label
+
+    boxed = SKU(sku_id="boxed-weight-total", attributes={"规格": "整箱24瓶 共2箱 净重12kg"})
+    assert package_in_request_units(
+        boxed, PurchaseRequirements(unit="瓶"), None
+    ) == 48
+    assert package_in_request_units(
+        boxed, PurchaseRequirements(unit="箱"), None
+    ) == 2
+
+    # 写成「净重500g/瓶」「净重500g×2袋」时是明确的单件量，仍按件数换算。
+    per_bottle = SKU(sku_id="per-bottle-weight", attributes={"规格": "整箱24瓶 净重500g/瓶"})
+    assert package_in_request_units(
+        per_bottle, PurchaseRequirements(unit="千克"), None
+    ) == 12
+    per_bag = SKU(sku_id="per-bag-weight", attributes={"规格": "整箱24瓶 净重500g×2袋"})
+    assert package_in_request_units(
+        per_bag, PurchaseRequirements(unit="千克"), None
+    ) == 24
+
+
 def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
     """重复分类结果一致；未核实的报价不对外保留价格。"""
     from services.recommendation import classify_purchase
