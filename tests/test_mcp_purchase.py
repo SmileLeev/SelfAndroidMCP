@@ -2735,6 +2735,95 @@ def test_verify_price_keeps_a_panel_with_two_untagged_prices_pending():
     assert "sku" in pending["missing"] and "total" in pending["missing"]
 
 
+def test_purchase_search_keeps_the_list_when_the_detail_never_opens():
+    """详情没打开时仍停在搜索结果页，返回一次会退出列表，后续候选再无法定位。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController, DeviceError
+    from models.recommendation import PurchaseRequirements
+    from models.result import SearchParams
+    from services.recommendation import classify_purchase
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    class Driver(FakeDriver):
+        def __init__(self) -> None:
+            super().__init__("<hierarchy />")
+            self.left_list = False
+
+        def press_back(self) -> None:
+            super().press_back()
+            self.left_list = True
+
+    driver = Driver()
+    device = DeviceController(driver)
+    device.foreground_intent = lambda: ActivityIntent(
+        "list", "com.taobao.taobao",
+        "com.taobao.search.sf.MainSearchResultActivity", None,
+    )
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    purchase = PurchaseRequirements(
+        sku={"型号": "RTX 3060", "显存": "12GB"}, region="杭州市西湖区",
+        unit="张", quantity=1,
+    )
+    detail = ProductDetail(
+        platform="taobao",
+        title="映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
+        shop_name="映众官方旗舰店",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        specifications={"delivery_region": "杭州市 西湖区"},
+        purchase_evidence={
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    skus = [
+        SKU(
+            sku_id="映众RTX3060 12G 黑金至尊随机发货 ¥2639",
+            attributes={"型号": "RTX 3060", "显存": "12GB"},
+            selected=True,
+            available=True,
+            price=2639.0,
+            price_verified=True,
+        )
+    ]
+    reads = 0
+
+    def read_purchase_offer():
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise DeviceError("淘宝商品详情尚未加载，无法读取报价证据")
+        return detail, skus
+
+    adapter.open_purchase_product = lambda product: not driver.left_list
+    adapter.read_purchase_offer = read_purchase_offer
+    products = [
+        Product(
+            platform="taobao", title=f"映众RTX3060 12G 显卡 {index}",
+            source_ref=f"ocr:{index}", data_source="ocr", product_id="123",
+        )
+        for index in (1, 2)
+    ]
+    service = SearchService({"taobao": adapter}, sleep=lambda _: None)
+    params = SearchParams(
+        platforms=["taobao"], keyword="RTX 3060 12G", purchase=purchase,
+        verify_sku=True, verify_limit=5,
+    )
+
+    kept = service._verify(adapter, products, params, [], [])
+
+    assert driver.back_count == 0
+    assert len(kept) == 2
+    verified, report = classify_purchase(kept, purchase, [])
+    assert report.status == "verified"
+    (choice,) = report.choices
+    assert choice.product_id == "123"
+    assert (choice.total, choice.delivery_region) == (2639.0, "杭州市 西湖区")
+
+
 def test_struck_price_needs_a_line_through_the_digits():
     """只有横线贯穿数字才算划线价；浅灰底与正常售价数字都不会被误判。"""
     from PIL import Image, ImageDraw

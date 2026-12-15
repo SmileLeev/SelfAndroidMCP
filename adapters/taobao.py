@@ -482,6 +482,16 @@ class TaobaoAdapter(BaseShoppingAdapter):
         self._assert_no_manual(tree)
         return self._has_query_header(tree, keyword)
 
+    def back_to_list(self) -> None:
+        current = self.device.foreground_intent()
+        if (
+            current is not None and current.package == self.profile.package_name
+            and current.activity == "com.taobao.search.sf.MainSearchResultActivity"
+        ):
+            # 详情没打开时仍停在搜索结果页，再返回一次就会退出列表，后续候选无法定位。
+            return
+        super().back_to_list()
+
     def recheck_purchase_identity(self, listed: Product, expected: str) -> PurchaseEvidence | None:
         origin = self.device.foreground_intent()
         if (
