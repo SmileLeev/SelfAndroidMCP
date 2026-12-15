@@ -2054,6 +2054,110 @@ def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
         assert not unverified.price_verified and unverified.actual_price is None
 
 
+def test_purchase_result_invariants_hold_across_generated_matrix() -> None:
+    """同一批生成矩阵下，报价构成、排序、预算与待确认说明必须始终自洽。"""
+    from datetime import timedelta
+    from itertools import product
+
+    from models.product import Product, ProductDetail, now_cn
+    from models.recommendation import PurchasePromotion
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    labels = (
+        {"规格": "500g/袋 2袋/盒 12盒/箱"},
+        {"规格": "每片0.25g 每板12片 每盒5板 每箱4盒 共40板"},
+        {"规格": "500ml×6瓶"},
+        {"规格": "整箱装"},
+    )
+    requests = (
+        ("袋", 1, False, None),
+        ("袋", 25, False, None),
+        ("板", 40, True, "七天无理由"),
+        ("瓶", 6, True, None),
+        ("件", 3, False, None),
+    )
+    promotions = (
+        (),
+        (
+            PurchasePromotion(
+                label="满50减5", kind="order_discount", amount=5,
+                minimum_subtotal=50, eligible=True, checked_at=now_cn(),
+            ),
+        ),
+        (
+            PurchasePromotion(
+                label="会员价", kind="member_package_price", amount=4,
+                eligible=None, checked_at=now_cn() - timedelta(days=1),
+            ),
+        ),
+    )
+
+    combo = product(labels, requests, (5.0, 120.0), (0.0, 6.5), (None, 30.0), promotions)
+    for index, (attributes, (unit, quantity, with_region, tag), price, shipping,
+                budget, offers) in enumerate(combo):
+        if index % 7:
+            continue
+        request = PurchaseRequirements(
+            quantity=quantity,
+            unit=unit,
+            region="测试地区" if with_region else None,
+            max_total=budget,
+            service_tags=[tag] if tag else [],
+        )
+        detail = ProductDetail(
+            platform="taobao",
+            title="示例商品",
+            product_id="900",
+            product_url="https://item.taobao.com/item.htm?id=900",
+            shipping=shipping,
+            specifications={"delivery_region": "测试地区"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        item = Product(
+            platform="taobao",
+            title="示例商品",
+            product_id="900",
+            product_url="https://item.taobao.com/item.htm?id=900",
+        )
+        sku = SKU(
+            sku_id="matrix", attributes=attributes, selected=True, available=True,
+            price=price, price_verified=True, purchase_promotions=list(offers),
+        )
+        collect_purchase_evidence(item, detail, [sku], request)
+        verified, result = classify_purchase([item], request, [])
+        context = (attributes, unit, quantity, price, shipping)
+
+        totals = [choice.total for choice in result.choices]
+        assert totals == sorted(totals), context
+        for choice in result.choices:
+            assert choice.base_total is not None, context
+            assert choice.applied_discount is not None, context
+            assert choice.total == pytest.approx(
+                choice.base_total - choice.applied_discount, abs=0.011
+            ), context
+            if choice.requested_quantity is not None:
+                assert choice.quantity >= choice.requested_quantity, context
+                over = choice.quantity - choice.requested_quantity
+                assert choice.over_supply == (over if over > 0 else None), context
+            else:
+                assert choice.unit is None and choice.over_supply is None, context
+            for amount in (choice.conditional_totals or {}).values():
+                assert amount < choice.total, context
+            if budget is not None:
+                assert choice.total <= budget + 1e-9, context
+        for pending in result.pending:
+            assert pending.missing and pending.checks, context
+            assert pending.next_action, context
+            assert all(key in pending.checks for key in pending.missing), context
+        assert (result.status == "verified") == bool(verified), context
+        assert (result.status == "pending") == (not verified and bool(result.pending)), context
+
+
+
 def test_missing_identity_action_without_a_link_asks_for_a_new_scan() -> None:
     from services.recommendation import classify_purchase
 
