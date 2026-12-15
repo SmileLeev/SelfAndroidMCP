@@ -307,6 +307,18 @@ def _missing_action(
     if missing == {"condition"}:
         return "在详情页确认商品新旧状态，或调整 purchase.condition 后重试"
     if missing == {"promotion_eligibility"}:
+        totals = (
+            product.purchase_price.conditional_totals
+            if product.purchase_price is not None
+            else {}
+        )
+        if totals:
+            # 只缺优惠资格时，把满足资格后的总价直接带出，调用方据此判断是否值得确认。
+            label, amount = min(totals.items(), key=lambda item: item[1])
+            return (
+                f"确认「{label}」资格后可按 ¥{amount:.2f} 核价；"
+                "满足条件后再按该价格下单"
+            )
         return "确认账户满足优惠条件后重试核价"
     if missing:
         return _composed_action(missing, request, product, direct_verify)

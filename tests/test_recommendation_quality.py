@@ -3221,6 +3221,52 @@ def test_selected_option_text_that_covers_the_request_is_not_a_conflict() -> Non
         assert result.status == "empty", attributes
 
 
+def test_pending_member_price_names_the_condition_and_total() -> None:
+    """只差会员资格时，下一步直接带出资格后的总价，而不是只说「确认优惠条件」。"""
+    from decimal import Decimal
+
+    from models.product import ProductDetail
+    from models.recommendation import PurchasePromotion
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    when = now_cn()
+    detail = ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 显卡", shop_name="映众旗舰店",
+        product_id="9", product_url="https://item.taobao.com/item.htm?id=9", shipping=0,
+        specifications={"delivery_region": "浙江省杭州市"},
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=when)
+            for key in ("delivery", "link")
+        },
+    )
+    sku = SKU(
+        sku_id="a", attributes={"显存": "12GB"}, price=2639, available=True,
+        stock_count=9, selected=True, price_verified=True,
+        purchase_promotions=[
+            PurchasePromotion(
+                label="会员价", kind="member_package_price", amount=Decimal("2339"),
+                eligible=None, checked_at=when,
+            )
+        ],
+    )
+    product = Product(
+        platform="taobao", title=detail.title, product_id="9",
+        product_url=detail.product_url, display_price=2639,
+    )
+    request = PurchaseRequirements(
+        sku={"显存": "12GB"}, quantity=1, unit="张", region="杭州", max_total=2400,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified and result.pending
+    assert result.pending[0].next_action == (
+        "确认「会员价」资格后可按 ¥2339.00 核价；满足条件后再按该价格下单"
+    )
+    assert "会员价" in result.next_action and "¥2339.00" in result.next_action
+
+
 def test_region_covers_a_district_request_against_a_city_only_page() -> None:
     """页面只写「浙江省杭州市」时，请求写到「杭州市西湖区」仍可用同一运费。"""
     from services.recommendation import region_covers
