@@ -3616,6 +3616,14 @@ def test_purchase_size_converts_only_compatible_units(
         ({"包装": "3包"}, "张", None),
         ({"包装": "3包", "装箱": "20箱"}, "张", None),
         ({"规格": "12GB"}, "张", "1"),
+        # 「RTX3060 12G」的 12G 是显存容量，不是 12 克；按件采购仍是一份一件。
+        ({"规格": "RTX3060 12G 双风扇"}, "张", "1"),
+        ({"规格": "华硕RTX3060 12G 显卡"}, "张", "1"),
+        ({"规格": "RTX3060 12G 2张装"}, "张", "2"),
+        ({"规格": "RTX3060 12G 整箱6张"}, "张", "6"),
+        # 其他商品的 G 仍是质量单位。
+        ({"规格": "500G"}, "g", "500"),
+        ({"规格": "12G"}, "g", "12"),
         # 纸巾的层数只是纸张说明，写在抽数前不影响件数。
         ({"规格": "3层100抽×24包"}, "抽", "2400"),
         ({"规格": "3层100抽×24包"}, "包", "24"),
@@ -8386,8 +8394,11 @@ def test_purchase_descriptor_prefix_labels_are_read(
     ({"规格": "30cm×100m"}, "卷", "读不出单件数量"),
     # 纯尺寸只说明大小，按长度采购时仍说明页面未标注单件容量。
     ({"规格": "30cm×40cm"}, "米", "页面未标注单件容量"),
+    # 显卡型号与显存不参与包装量换算，按质量单位采购时不能拿 12G 当克数。
+    ({"规格": "RTX3060 12G"}, "g", "页面未标注单件容量"),
+    ({"规格": "12G"}, "张", "不能换算"),
 ])
-def test_purchase_dimension_only_labels_do_not_become_packaging(
+def test_purchase_size_and_gpu_labels_do_not_become_packaging(
     attributes: dict[str, str], target_unit: str, reason_text: str
 ) -> None:
     from models.sku import SKU

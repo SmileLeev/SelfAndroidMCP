@@ -1456,12 +1456,27 @@ def _total_chain_parts(normalized: str) -> tuple[str, re.Match[str]] | None:
     return chain, total
 
 
+# 「RTX3060 12G 双风扇」里的型号与显存说明是哪款显卡，不是克数。
+_GPU_MODEL = re.compile(r"(?:RTX|GTX|RX)\s*\d{3,4}\s*(?:Ti|SUPER|S)?(?![A-Za-z0-9])", re.I)
+_GPU_MEMORY = re.compile(r"(?<!\d)\d{1,2}\s*G(?:B)?(?![A-Za-z0-9])", re.I)
+
+
+def _strip_gpu_description(text: str) -> str:
+    """显卡型号与显存容量不参与包装量换算，「12G」不能读成 12 克。"""
+    if _GPU_MODEL.search(text) is None:
+        return text
+    stripped = _GPU_MODEL.sub("", text)
+    stripped = _GPU_MEMORY.sub("", stripped)
+    return re.sub(r"\s+", " ", stripped).strip()
+
+
 # 同一规格文本会被多层解析分支反复回退重试，缓存只依赖文本的结果可避免指数级重复解析。
 @lru_cache(maxsize=4096)
 def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
     normalized = unicodedata.normalize("NFKC", text)
+    normalized = _strip_gpu_description(normalized)
     # 「2.5㎡/卷」「1.44m²/箱」归一化后是「m2」，按平方米读取。
     normalized = _AREA_MARK.sub(
         lambda match: "平方厘米" if match["unit"].casefold() == "cm" else "平方米",
