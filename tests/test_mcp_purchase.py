@@ -2058,6 +2058,8 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
 
 def _taobao_rtx3060_page(
     region: str, street: str, option: str = "映众RTX3060 12G 黑金至尊随机发货",
+    header: str | None = None,
+    title: str = "映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
 ):
     """真实形态的淘宝 RTX 3060 12G 规格面板、配送摘要与地址弹层。"""
     from PIL import Image
@@ -2078,7 +2080,7 @@ def _taobao_rtx3060_page(
         return [OcrText(text=text, confidence=0.99, bounds=bounds) for text, bounds in items]
 
     panel = lines([
-        (option, [40, 560, 700, 640]),
+        (header or option, [40, 560, 700, 640]),
         ("¥2639", [120, 700, 420, 780]),
         ("有货", [60, 800, 200, 860]),
         ("商品规格（29）", [20, 900, 400, 960]),
@@ -2118,7 +2120,7 @@ def _taobao_rtx3060_page(
     adapter.back_to_list = lambda: None
     adapter.get_purchase_detail = lambda: ProductDetail(
         platform="taobao",
-        title="映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
+        title=title,
         shop_name="映众官方旗舰店",
         product_id="123",
         product_url="https://item.taobao.com/item.htm?id=123",
@@ -2194,6 +2196,28 @@ def test_verify_price_orders_the_vendor_code_option_of_a_3060_panel():
     assert choice["sku_option"] == option
     assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 1.0, "张")
     assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+    assert f"选择「{option}」" in purchase["next_action"]
+
+
+def test_verify_price_orders_the_3060_option_of_a_multi_model_page():
+    """详情同时卖 3060/3070/4060 时，按高亮选中的 12G 行仍一次给出可下单建议。"""
+    option = "七彩虹RTX3060 12G 战斧"
+    listed = "七彩虹RTX3060 3070 4060 多型号可选 显卡"
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", option, header=listed, title=listed,
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["sku"] == {"型号": "RTX 3060", "显存": "12GB", "品牌": "七彩虹"}
+    assert choice["sku_option"] == option
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 1.0, "张")
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+    assert "多型号可选" in (choice["title"] or "")
     assert f"选择「{option}」" in purchase["next_action"]
 
 

@@ -129,6 +129,16 @@ def _sku_panel_header(lines: list[OcrText]) -> tuple[int, list[OcrText]] | None:
     return top, header
 
 
+def _header_names_model(header: list[OcrText], match: re.Match[str]) -> bool:
+    """面板标题可能同时销售多个型号，标题里出现同一型号就说明是该商品的面板。"""
+    number, variant = match[1], (match[2] or "").casefold()
+    return any(
+        model[1] == number and (model[2] or "").casefold() == variant
+        for line in header
+        for model in _GPU_MODEL.finditer(line.text)
+    )
+
+
 def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
     """Require the highlighted option and the price in the panel header to agree."""
     try:
@@ -174,8 +184,7 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
     if len(selected) != 1:
         return None
     option, match = selected[0]
-    if not any((model := _GPU.search(line.text)) and model.groups() == match.groups()
-               for line in header):
+    if not _header_names_model(header, match):
         return None
     stock = {line.text.strip() for line in header
              if line.text.strip() in {"有货", "缺货", "无货", "售罄"}}
