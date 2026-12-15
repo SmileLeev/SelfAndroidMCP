@@ -4809,11 +4809,11 @@ def _known_amount_unit(unit: str) -> bool:
     )
 
 
-_WEIGHT_KEYS = {"重量", "净重"}
+_DESCRIPTOR_KEYS = {"重量", "净重", "长度", "线长", "尺寸"}
 
 
-def _weight_descriptor_only(sku: SKU) -> bool:
-    """规格面板只写商品重量时，该重量只是说明，不决定一份规格的件数。"""
+def _descriptor_only(sku: SKU) -> bool:
+    """规格面板只写商品尺寸或重量时，这些说明不决定一份规格的件数。"""
     seen = False
     for key, raw in sku.attributes.items():
         if not isinstance(raw, str) or not raw.strip():
@@ -4833,7 +4833,7 @@ def _weight_descriptor_only(sku: SKU) -> bool:
         if label is None:
             continue
         if (
-            base not in _WEIGHT_KEYS
+            base not in _DESCRIPTOR_KEYS
             or label.count != 1
             or label.pack_unit is not None
             or label.outer_unit is not None
@@ -4907,14 +4907,14 @@ def _package_amount(
         return Fraction(1), None
     if (
         _unit(request.unit)[0] in _COUNT_UNITS
-        and _weight_descriptor_only(sku)
+        and _descriptor_only(sku)
         and len(labels) <= 1
         and not any(_mentions_unit(label, target_unit) for label in labels)
         and not _has_count_of(sku, target_unit)
         and not _has_unreadable_count_structure(sku)
         and not _has_boxed_count_statement(sku)
     ):
-        # 规格面板只写了商品重量（如显卡 1.2kg）时，按件采购仍是一份规格一件。
+        # 规格面板只写了商品尺寸或重量（如显卡 242mm、1.2kg）时，按件采购仍是一份规格一件。
         return Fraction(1), None
     if len(labels) > 1:
         shown = "」与「".join(label.text for label in labels[:2])
