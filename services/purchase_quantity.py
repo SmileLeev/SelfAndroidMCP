@@ -3174,10 +3174,12 @@ _BOXED_QUANTITY = re.compile(
 )
 # 以「整箱24瓶」开头的字段写的是每箱件数，后面再写总箱数不构成矛盾。
 _BOXED_STATEMENT = re.compile(rf"^(?:整箱|一箱)\s*{_NUMBER}")
-# 「整箱24瓶 共2箱」先写每箱件数、再写购买箱数，改成「24瓶/箱 共2箱」读取。
+# 「整箱24瓶 共2箱」先写每箱件数、再写购买箱数，改成「24瓶/箱 共2箱」读取；
+# 末尾仍可写容量等说明，例如「整箱24瓶 共2箱 500ml」。
 _BOXED_WITH_TOTAL = re.compile(
     rf"^(?:整箱|一箱)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})"
-    rf"\s*[，,；;]?\s*共?\s*(?P<total>{_NUMBER})\s*箱$"
+    rf"\s*[，,；;]?\s*共?\s*(?P<total>{_NUMBER})\s*箱"
+    rf"(?P<tail>(?:\s*\S+)*)$"
 )
 
 
@@ -3744,11 +3746,13 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             # 「整箱24瓶」等同「24瓶/箱」，写成每箱件数后才能继续识别后面的总箱数。
             text = f"{boxed['count']}{boxed['unit']}/箱"
         if (boxed_total := _BOXED_WITH_TOTAL.fullmatch(text)) is not None:
-            # 「整箱24瓶 共2箱」是每箱 24 瓶、共买 2 箱。
+            # 「整箱24瓶 共2箱」是每箱 24 瓶、共买 2 箱，末尾容量说明原样保留。
+            tail = boxed_total["tail"].strip()
             text = (
                 f"{boxed_total['count']}{boxed_total['unit']}/箱 "
                 f"共{boxed_total['total']}箱"
             )
+            text = f"{text} {tail}" if tail else text
         label = _parse_label(text)
         if label is None:
             continue

@@ -2172,6 +2172,17 @@ def test_purchase_boxed_quantity_with_total_boxes_is_read_as_the_total() -> None
         barrels, PurchaseRequirements(unit="桶"), None
     ) == 18
 
+    # 末尾容量说明不改变件数，也不应让整箱写法失效。
+    with_capacity = SKU(
+        sku_id="boxed-capacity", attributes={"规格": "整箱24瓶 共2箱 500ml"}
+    )
+    assert package_in_request_units(
+        with_capacity, PurchaseRequirements(unit="瓶"), None
+    ) == 48
+    assert package_in_request_units(
+        with_capacity, PurchaseRequirements(unit="毫升"), None
+    ) == 24000
+
 
 def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
     """重复分类结果一致；未核实的报价不对外保留价格。"""
