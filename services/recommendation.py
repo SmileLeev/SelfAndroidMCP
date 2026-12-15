@@ -1959,6 +1959,7 @@ def classify_purchase(
     budget_floor: float | None = None
     conditional_floor: tuple[str, float] | None = None
     stock_limit: float | None = None
+    stock_price: float | None = None
     now = datetime.now(UTC)
 
     def preferred(product: Product) -> list[str]:
@@ -2083,6 +2084,7 @@ def classify_purchase(
                         stock_limit is None or purchasable > stock_limit
                     ):
                         stock_limit = purchasable
+                        stock_price = product.actual_price
             excluded.append(
                 ExcludedItem(
                     product_ref=product.source_ref,
@@ -2171,6 +2173,11 @@ def classify_purchase(
             stable_key(product),
         )
     )
+    if verified and stock_limit is not None and stock_price is not None:
+        cheapest = verified[0].actual_price or 0
+        if stock_price >= cheapest:
+            # 已能下单且缺货报价并不更便宜时不提示，避免把更贵的选择说成更便宜。
+            stock_limit = None
     pending.sort(key=lambda item: (len(item.missing), stable_key(item.product)))
 
     def checked_at(product: Product):

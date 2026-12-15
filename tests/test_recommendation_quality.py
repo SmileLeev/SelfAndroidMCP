@@ -3703,6 +3703,50 @@ def test_verified_advice_names_a_cheaper_offer_that_only_lacks_stock() -> None:
     assert "可将 purchase.quantity 调整为 2 张后重试" in action
 
 
+def test_verified_advice_drops_a_stock_limit_that_is_not_cheaper() -> None:
+    """缺货报价并不更便宜时，不能写成「更便宜报价仅因库存不足未通过」。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(region="测试地区", unit="张", quantity=3)
+
+    def offer(product_id: str, price: int, stock: int) -> Product:
+        detail = ProductDetail(
+            platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id=product_id,
+            product_url=f"https://item.taobao.com/item.htm?id={product_id}", shipping=0,
+            specifications={"delivery_region": "测试地区"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        sku = SKU(
+            sku_id="映众RTX3060 12G 黑金至尊", attributes={"规格": "RTX 3060 12G"},
+            selected=True, available=True, price=price, price_verified=True,
+            stock_count=stock,
+        )
+        product = Product(
+            platform="taobao", title=detail.title, product_id=product_id,
+        )
+        collect_purchase_evidence(product, detail, [sku], request)
+        return product
+
+    verified, result = classify_purchase(
+        [offer("1", 2799, 2), offer("2", 2639, 8)], request, []
+    )
+
+    assert [item.product_id for item in verified] == ["2"]
+    assert result.stock_limit is None
+    assert "仅因库存不足" not in (result.next_action or "")
+
+    # 没有已核实报价时，页面可购数量仍是唯一可执行的调整方向，继续给出。
+    verified, result = classify_purchase([offer("1", 2799, 2)], request, [])
+    assert not verified
+    assert result.stock_limit == 2
+    assert "最多可购 2 张" in (result.next_action or "")
+
+
 def test_purchase_box_total_with_inner_rank_is_read_as_the_box_count() -> None:
     """「一箱24瓶 12瓶/排」里的分排件数能整除整箱件数，成交件数是整箱数。"""
     from models.sku import SKU
