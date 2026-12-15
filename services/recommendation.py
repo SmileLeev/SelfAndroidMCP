@@ -1566,6 +1566,13 @@ def result_next_action(
             )
         if rejected_note := _rejected_note(excluded):
             summary += rejected_note
+        if stock_limit is not None and request is not None:
+            # 只有待确认项时，库存不足的报价同样是可成交的选择，给出能直接重试的数量。
+            unit = request.unit or "件"
+            summary += (
+                f"；另有候选页面最多可购 {stock_limit:g} {unit}，"
+                f"可将 purchase.quantity 调整为 {stock_limit:g} {unit}后重试"
+            )
         if omitted:
             summary += f"；另有 {omitted} 个待确认项因 limit 未展示"
         if hidden_choices:

@@ -4820,6 +4820,29 @@ def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> N
     assert "已扫描到 2 个待确认候选" in empty_hidden
 
 
+def test_pending_advice_names_the_purchasable_quantity_of_a_short_stock() -> None:
+    """只有待确认项时，库存不足的报价也要给出可直接重试的采购量。"""
+    from models.result import ExcludedItem, PurchaseCandidate
+    from services.recommendation import result_next_action
+
+    pending = [
+        PurchaseCandidate(
+            product=Product(platform="taobao", title="待确认一"),
+            next_action="确认目标地区运费后重试",
+        )
+    ]
+    action = result_next_action(
+        "pending",
+        pending,
+        [ExcludedItem(reason="purchase:stock")],
+        request=PurchaseRequirements(unit="张", quantity=3),
+        stock_limit=2,
+    )
+    assert action.startswith("1 个候选均待确认：确认目标地区运费后重试")
+    assert "另有候选页面最多可购 2 张" in action
+    assert "可将 purchase.quantity 调整为 2 张后重试" in action
+
+
 def test_result_next_action_names_blocked_platform_coverage() -> None:
     from models.result import ExcludedItem, PurchaseCoverage
     from services.recommendation import result_next_action

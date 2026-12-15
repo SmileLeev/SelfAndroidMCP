@@ -804,6 +804,76 @@ def test_purchase_search_converts_the_purchasable_packages_to_request_units() ->
     assert purchase.model_dump(mode="json")["stock_limit"] == 500
 
 
+def test_purchase_search_keeps_a_short_stock_offer_actionable_while_pending() -> None:
+    """只有待确认项时，库存不足的报价同样要给出可直接重试的采购量。"""
+    from models.recommendation import PurchaseEvidence, PurchaseRequirements
+
+    class MixedAdapter(FakeAdapter):
+        current_ref: str | None = None
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao", title="A4打印纸 80g 整箱甲",
+                    product_id="9401", source_ref="9401",
+                ),
+                Product(
+                    platform="taobao", title="A4打印纸 80g 整箱乙",
+                    product_id="9402", source_ref="9402",
+                ),
+            ]
+
+        def open_product(self, product_ref: str | None) -> bool:
+            self.current_ref = product_ref
+            return super().open_product(product_ref)
+
+        def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+            when = now_cn()
+            product_id = self.current_ref
+            title = f"A4打印纸 80g 整箱{'甲' if product_id == '9401' else '乙'}"
+            # 乙的配送地区与请求不一致，只能留作待确认；甲库存不足但可成交数量明确。
+            region = "测试地区" if product_id == "9401" else "其他地区"
+            detail = ProductDetail(
+                platform="taobao", title=title, product_id=product_id,
+                product_url=f"https://item.taobao.com/item.htm?id={product_id}",
+                shipping=0,
+                specifications={"delivery_region": region},
+                purchase_evidence={
+                    "delivery": PurchaseEvidence(status="confirmed", checked_at=when),
+                    "link": PurchaseEvidence(status="confirmed", checked_at=when),
+                },
+            )
+            sku = SKU(
+                sku_id=f"sku-{product_id}", attributes={"规格": "A4"},
+                price=80 if product_id == "9401" else 70,
+                available=True,
+                stock_count=2 if product_id == "9401" else 8,
+                selected=True,
+                price_verified=True,
+            )
+            return detail, [sku]
+
+    service, _, _ = _service(MixedAdapter("<hierarchy />"))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            verify_limit=10,
+            purchase=PurchaseRequirements(
+                sku={"规格": "A4"}, region="测试地区", quantity=3, unit="张",
+            ),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "pending"
+    assert purchase.model_dump(mode="json")["stock_limit"] == 2
+    action = purchase.next_action
+    assert action.startswith("1 个候选均待确认")
+    assert "另有候选页面最多可购 2 张" in action
+    assert "可将 purchase.quantity 调整为 2 张后重试" in action
+
+
 def test_purchase_search_returns_a_complete_one_shot_order_for_the_rtx3060() -> None:
     """一次 searchProducts 就要给出可直接照做的 3060 下单动作，而不是只给价格。"""
     from models.recommendation import PurchaseEvidence, PurchaseRequirements
