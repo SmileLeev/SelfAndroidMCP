@@ -31,6 +31,8 @@ _SERVICE_SHEET = Selector(resource_id="com.jd.lib.productdetail.feature:id/brx",
 _WARRANTY = Selector(resource_id="com.jd.lib.productdetail.feature:id/bqi", text="三年质保")
 _SERVICE_TERM = Selector(resource_id="com.jd.lib.productdetail.feature:id/bq6")
 _JD_PRICE = r"[¥￥]\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
+# 「满99包邮」「满2件包邮」是有条件免邮，不能按零运费核价。
+_CONDITIONAL_SHIPPING = re.compile(r"(?:满|限时|新客|首单)[^，,、；;｜|]{0,10}包邮")
 
 
 def _money_value(text: str) -> float:
@@ -288,10 +290,6 @@ class JDAdapter(BaseShoppingAdapter):
                 unavailable = any(word in text for word in ("无货", "缺货", "不配送"))
                 if unavailable or any(word in text for word in ("有货", "现货")):
                     detail.shipping = None
-                    detail.purchase_evidence["delivery"] = PurchaseEvidence(
-                        status="rejected" if unavailable else "confirmed",
-                        source="accessibility", checked_at=detail.collected_at,
-                    )
                     # Standalone promo banners can be unbound. Use only this delivery row.
                     fees = set()
                     for part in re.split(r"(?<!\d)[，,](?!\d)|[；;｜|\n]", text):
@@ -304,8 +302,25 @@ class JDAdapter(BaseShoppingAdapter):
                             part,
                         ):
                             fees.add(_money_value(amount[1]))
+                    conditional = None if unavailable else _CONDITIONAL_SHIPPING.search(text)
                     if not unavailable and len(fees) == 1:
                         detail.shipping = fees.pop()
+                        conditional = None
+                    if conditional is not None:
+                        # 有条件免邮不是零运费：地区已核对，运费仍取决于是否满足该条件。
+                        detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                            status="unknown", source="accessibility",
+                            checked_at=detail.collected_at,
+                            reason=(
+                                f"页面配送信息写「{conditional[0]}」，属有条件免邮；"
+                                f"页面地区已匹配{head}，需确认所选规格与件数是否满足该条件"
+                            ),
+                        )
+                    else:
+                        detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                            status="rejected" if unavailable else "confirmed",
+                            source="accessibility", checked_at=detail.collected_at,
+                        )
         return detail
 
     def get_purchase_skus(self) -> list[SKU]:
