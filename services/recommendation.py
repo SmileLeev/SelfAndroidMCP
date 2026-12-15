@@ -125,8 +125,8 @@ def _quantity_action(request: PurchaseRequirements, product: Product) -> str:
     else:
         action = "在规格面板确认单件数量后重新检索该商品并核价"
     if is_count_unit(request.unit):
-        return action
-    return action + "；也可改用按件计数的单位"
+        return action + "；也可省略 purchase.unit 按整份规格购买"
+    return action + "；也可改用按件计数的单位或省略 purchase.unit 按整份规格购买"
 
 
 def _link_action(product: Product) -> str:
@@ -1389,12 +1389,6 @@ def classify_purchase(
                     next_action = specific or note
             else:
                 next_action = _STAGE_ACTIONS.get(stage)
-            if missing == ["quantity"] or set(missing) == {"quantity", "total"}:
-                # 只缺单件数量时给出可直接执行的下一步，而不是笼统的补齐证据。
-                next_action = (
-                    f"{_quantity_action(request, product)}；"
-                    "也可省略 purchase.unit 按整份规格购买"
-                )
             pending.append(
                 PurchaseCandidate(
                     product=product,

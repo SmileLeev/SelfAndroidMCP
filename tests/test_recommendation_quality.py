@@ -2448,6 +2448,42 @@ def test_quantity_gap_does_not_offer_a_count_unit_that_is_already_used() -> None
 
     assert "确认单件数量" in action
     assert "改用按件计数的单位" not in action
+    # 仍可执行的替代路径要保留：省略 unit 按整份规格购买。
+    assert "省略 purchase.unit 按整份规格购买" in action
+
+
+def test_quantity_gap_keeps_both_alternatives_when_other_evidence_is_missing_too() -> None:
+    """数量与库存同时缺证据时，合并动作也要带上两条可执行的替代路径。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    detail = ProductDetail(
+        platform="taobao", title="晨光 48色 马克笔", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123", shipping=0,
+        specifications={"delivery_region": "上海市 浦东新区"},
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("delivery", "link")
+        },
+    )
+    sku = SKU(
+        sku_id="48色/盒 ¥39", attributes={"数量": "48色/盒"}, selected=True,
+        price=39, price_verified=True,
+    )
+    request = PurchaseRequirements(
+        region="上海市 浦东新区", unit="克", quantity=2,
+    )
+    product = Product(platform="taobao", title=detail.title, product_id="123")
+    collect_purchase_evidence(product, detail, [sku], request)
+    _, result = classify_purchase([product], request, [])
+
+    assert result.pending
+    action = result.pending[0].next_action
+    assert {"quantity", "stock"} <= set(result.pending[0].missing)
+    assert "确认单件数量" in action
+    assert "改用按件计数的单位" in action
+    assert "省略 purchase.unit 按整份规格购买" in action
 
 
 def test_quantity_gap_without_a_usable_link_skips_verify_price() -> None:
