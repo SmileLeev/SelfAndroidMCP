@@ -3855,6 +3855,25 @@ def test_verify_price_names_a_minimum_quantity_free_shipping_banner():
     assert "满2件包邮" in purchase["next_action"]
 
 
+def test_verify_price_orders_the_3060_when_the_free_shipping_threshold_is_met():
+    """「满99元包邮」在订单金额已达标时按包邮核价，一次核价就能给出下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", shipping_text="满99元包邮",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert (choice["shipping"], choice["total"]) == (0.0, 2639.0)
+    assert choice["delivery_region"] == "杭州市 西湖区"
+    action = purchase["next_action"]
+    assert "包邮" in action
+    assert "需确认所选规格与件数是否满足该条件" not in action
+
+
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():
     """地址弹层显示另一个地区时，待确认项与下一步都直接给出可改用的地区。"""
     adapter, device = _taobao_rtx3060_page("上海市 浦东新区", "文三路测试街道88号")

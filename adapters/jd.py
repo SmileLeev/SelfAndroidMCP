@@ -308,6 +308,8 @@ class JDAdapter(BaseShoppingAdapter):
                         conditional = None
                     if conditional is not None:
                         # 有条件免邮不是零运费：地区已核对，运费仍取决于是否满足该条件。
+                        # 条件原文留给核价按本次订单金额或件数判定是否已满足。
+                        detail.specifications["delivery_condition"] = conditional[0]
                         detail.purchase_evidence["delivery"] = PurchaseEvidence(
                             status="unknown", source="accessibility",
                             checked_at=detail.collected_at,

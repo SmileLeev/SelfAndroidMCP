@@ -821,6 +821,75 @@ _CONDITION_MARKERS = (("used", ("二手",)), ("new", ("全新",)))
 _NEGATED_MARKERS = "非不无没"
 
 
+# 只处理能按本次订单数值核对的条件：「满99元包邮」「满2件包邮」。
+# 「满99包邮」没有单位、「限时/新客/首单包邮」依赖资格，都保持待确认。
+_CONDITIONAL_FREE_SHIPPING = re.compile(
+    r"满\s*(?:(?P<amount>\d+(?:\.\d+)?)\s*元|(?P<count>\d+)\s*(?:件|个|套))"
+    r"\s*包邮"
+)
+
+
+def _resolve_conditional_delivery(
+    product: Product,
+    detail: ProductDetail,
+    evidence: dict[str, PurchaseEvidence],
+    request: PurchaseRequirements,
+    sku: SKU,
+    packages: int | None,
+    observed_region: object,
+    text: object,
+) -> None:
+    """有条件免邮在本次订单已满足时按包邮核价，未满足时写明差额而不是笼统待确认。"""
+    delivery = evidence.get("delivery")
+    if (
+        not isinstance(text, str) or not text
+        or delivery is None or delivery.status != "unknown"
+        or text not in (delivery.reason or "")
+        or packages is None or packages <= 0
+        or not isinstance(observed_region, str) or not observed_region
+        or request.region is None or not region_covers(request.region, observed_region)
+    ):
+        return
+    match = _CONDITIONAL_FREE_SHIPPING.search(unicodedata.normalize("NFKC", text))
+    if match is None:
+        return
+    satisfied = False
+    if amount := match["amount"]:
+        # 门槛按商品金额判断，运费本身不计入；价格未核实时不推断门槛是否满足。
+        if not sku.price_verified or sku.price is None:
+            return
+        subtotal = Decimal(str(sku.price)) * packages
+        threshold = Decimal(amount)
+        satisfied = subtotal >= threshold
+        order_text = f"本次商品金额 ¥{subtotal:.2f}"
+        gap = f"，还差 ¥{threshold - subtotal:.2f} 才满足该条件" if not satisfied else ""
+    else:
+        threshold_count = int(match["count"])
+        satisfied = packages >= threshold_count
+        order_text = f"本次购买 {packages} 件"
+        gap = (
+            f"，还差 {threshold_count - packages} 件才能满足该条件"
+            if not satisfied
+            else ""
+        )
+    where = f"地址摘要唯一匹配{observed_region}"
+    if satisfied:
+        evidence["delivery"] = delivery.model_copy(update={
+            "status": "confirmed",
+            "reason": f"页面配送写「{text}」，{where}；{order_text}已满足该条件，按包邮核价",
+        })
+        product.specifications["verified_delivery_region"] = observed_region.strip()
+        product.shipping = 0.0
+        detail.shipping = 0.0
+    else:
+        evidence["delivery"] = delivery.model_copy(update={
+            "reason": (
+                f"页面配送写「{text}」，{where}；{order_text}{gap}，"
+                "需确认该笔订单的实际运费，或调整 purchase.quantity 后重试"
+            ),
+        })
+
+
 def _stated_condition(text: str) -> tuple[str, str] | None:
     """页面原文写明新旧时返回（状态，原文标记），两种说法同时出现或只有否定写法时读不出。"""
     text = unicodedata.normalize("NFKC", text)
@@ -1140,6 +1209,11 @@ def collect_purchase_evidence(
         unit_hint = detail_unit if isinstance(detail_unit, str) else None
         package_quantity = package_in_request_units(sku, request, unit_hint)
         packages = _package_count(request, package_quantity)
+        _resolve_conditional_delivery(
+            product, detail, evidence, request, sku, packages,
+            detail.specifications.get("delivery_region"),
+            detail.specifications.get("delivery_condition"),
+        )
         low_stock = _low_stock_label(prices)
         stock_limit = (
             _low_stock_limit(low_stock, sku, unit_hint) if low_stock is not None else None

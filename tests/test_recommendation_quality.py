@@ -12537,3 +12537,89 @@ def test_pending_candidates_rank_by_price_after_the_evidence_gap_count():
 
     assert [item.product.product_id for item in result.pending] == ["zzz", "aaa"]
     assert [item.missing for item in result.pending] == [["link"], ["link"]]
+
+
+def _conditional_delivery_offer(
+    price: float, condition: str, *, quantity: int = 1, unit: str | None = None,
+):
+    """构造一张写有条件免邮的详情：地区已匹配，运费取决于订单是否满足该条件。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import collect_purchase_evidence
+
+    when = now_cn()
+    product = Product(
+        platform="taobao", title="A4打印纸 80g 500张/包", product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="A4打印纸 80g 500张/包", product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+        specifications={"delivery_region": "测试地区", "delivery_condition": condition},
+        purchase_evidence={
+            "identity": PurchaseEvidence(status="confirmed", checked_at=when),
+            "link": PurchaseEvidence(status="confirmed", checked_at=when),
+            "delivery": PurchaseEvidence(
+                status="unknown", checked_at=when,
+                reason=(
+                    f"页面配送摘要写「{condition}」，属有条件免邮；"
+                    "地址摘要唯一匹配测试地区，需确认所选规格与件数是否满足该条件"
+                ),
+            ),
+        },
+    )
+    sku = SKU(
+        sku_id="sku1", attributes={"规格": "A4"}, price=price,
+        available=True, stock_count=10, selected=True, price_verified=True,
+    )
+    request = PurchaseRequirements(region="测试地区", quantity=quantity, unit=unit)
+    collect_purchase_evidence(product, detail, [sku], request)
+    return product, request
+
+
+def test_conditional_free_shipping_is_confirmed_when_the_order_meets_the_amount():
+    """「满99元包邮」在订单金额已达标时按包邮核价，一次核价即可下单。"""
+    from services.recommendation import classify_purchase
+
+    product, request = _conditional_delivery_offer(120, "满99元包邮")
+
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified == [product]
+    (choice,) = result.choices
+    assert (choice.shipping, choice.total) == (0.0, 120.0)
+    assert choice.delivery_region == "测试地区"
+
+
+def test_conditional_free_shipping_reports_the_missing_amount():
+    """「满99元包邮」金额不足时写明还差多少，保持待确认而不是当作包邮。"""
+    from services.recommendation import classify_purchase
+
+    product, request = _conditional_delivery_offer(50, "满99元包邮")
+
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (item,) = result.pending
+    assert {"delivery", "total"} <= set(item.missing)
+    assert "还差 ¥49.00" in item.checks["delivery"]
+    assert "还差 ¥49.00" in result.next_action
+
+
+def test_conditional_free_shipping_counts_the_packages_bought():
+    """「满2件包邮」按本次购买件数判定，买够 2 件按包邮核价，只买 1 件写明还差几件。"""
+    from services.recommendation import classify_purchase
+
+    enough, request = _conditional_delivery_offer(
+        10, "满2件包邮", quantity=2, unit="件",
+    )
+    verified, result = classify_purchase([enough], request, [])
+    assert verified == [enough]
+    (choice,) = result.choices
+    assert (choice.packages, choice.shipping, choice.total) == (2, 0.0, 20.0)
+
+    short, request = _conditional_delivery_offer(10, "满2件包邮", quantity=1, unit="件")
+    verified, result = classify_purchase([short], request, [])
+    assert not verified
+    (item,) = result.pending
+    assert "还差 1 件" in item.checks["delivery"]
