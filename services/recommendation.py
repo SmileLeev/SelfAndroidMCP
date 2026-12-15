@@ -1736,19 +1736,27 @@ def _cheaper_pending(
     pending: list[PurchaseCandidate],
     chosen_total: float | None,
     chosen_platform: str | None = None,
-) -> tuple[str, float] | None:
-    """待确认候选的页面价低于已核实总价时，返回该店铺与价格，避免把当前报价当成最低价。"""
+) -> tuple[str, float, str] | None:
+    """待确认候选的价格低于已核实总价时，返回店铺、价格与口径，避免把当前报价当成最低价。"""
     if chosen_total is None:
         return None
-    cheaper = [
-        item
-        for item in pending
-        if item.product.display_price is not None
-        and 0 < item.product.display_price < chosen_total
-    ]
+    cheaper = []
+    for item in pending:
+        product = item.product
+        # 只缺链接回验这类候选已有已核实总价，比列表展示价更可信。
+        if product.actual_price is not None:
+            price, basis = product.actual_price, "verified"
+        elif product.display_price is not None:
+            price, basis = product.display_price, "page"
+        else:
+            continue
+        if 0 < price < chosen_total:
+            cheaper.append((item, price, basis))
     if not cheaper:
         return None
-    item = min(cheaper, key=lambda candidate: candidate.product.display_price or 0)
+    item, price, basis = min(
+        cheaper, key=lambda candidate: (candidate[1], candidate[2] != "verified")
+    )
     label = item.product.shop_name or item.product.title
     platforms = {candidate.product.platform for candidate in pending}
     if item.product.platform and (
@@ -1756,7 +1764,7 @@ def _cheaper_pending(
     ):
         # 跨平台检索时只写店铺名说明不了去哪个 App 复核，把平台写在店铺名之前。
         label = f"{_PLATFORM_LABELS.get(item.product.platform, item.product.platform)}·{label}"
-    return label, item.product.display_price or 0
+    return label, price, basis
 
 
 def result_next_action(
@@ -1789,20 +1797,22 @@ def result_next_action(
     )
     if status == "verified":
         cheaper = _cheaper_pending(pending, chosen_total, chosen_platform)
+        if cheaper and cheaper[2] == "verified":
+            cheaper_text = f"（其中「{cheaper[0]}」已核实总价 ¥{cheaper[1]:.2f}，低于该报价）"
+        elif cheaper:
+            cheaper_text = f"（其中「{cheaper[0]}」页面价 ¥{cheaper[1]:.2f} 低于该总价）"
+        else:
+            cheaper_text = ""
         return "；".join(
             note
             for note in (
                 hidden_choices,
                 (
                     # 已展示的待确认项同样要露出来，否则更便宜的候选可能被下单动作盖住；
-                    # 页面价更低时把店铺和价格写在同一句里，避免把当前报价当成最低价。
+                    # 价格更低时把店铺和价格写在同一句里，避免把当前报价当成最低价。
                     (
                         f"另有 {len(pending)} 个候选待确认"
-                        + (
-                            f"（其中「{cheaper[0]}」页面价 ¥{cheaper[1]:.2f} 低于该总价）"
-                            if cheaper
-                            else ""
-                        )
+                        + cheaper_text
                         + "，可按 pending 的 checks 复核后再比较"
                     )
                     if pending

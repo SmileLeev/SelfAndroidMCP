@@ -12725,3 +12725,21 @@ def test_verified_advice_names_the_runner_up_sku_to_select():
     })
     action = verified_next_action([first, attributes], None)
     assert "选择「RTX 3060」、「12GB」" in action
+
+
+def test_verified_advice_flags_a_cheaper_pending_verified_total():
+    """只缺链接回验的待确认候选已有已核实总价时，按下单总价比较并写明口径。"""
+    from models.result import PurchaseCandidate
+    from services.recommendation import result_next_action
+
+    pending = PurchaseCandidate(product=Product(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡",
+        shop_name="耕升专卖店", actual_price=2600,
+    ))
+
+    action = result_next_action(
+        "verified", [pending], [], chosen_total=2639, chosen_platform="taobao",
+    )
+
+    assert "「耕升专卖店」已核实总价 ¥2600.00，低于该报价" in action
+    assert "页面价" not in action
