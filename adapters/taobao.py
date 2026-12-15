@@ -20,7 +20,10 @@ from services.recommendation import region_covers, region_text, sku_attributes_m
 from services.sku_parser import gpu_board_brand
 
 _POPUP_CLOSE = ["关闭", "跳过", "以后再说", "我知道了"]
-_GPU = re.compile(r"RTX\s*(\d{4})\s*(Ti|SUPER)?\s*[- ]*\s*(\d{1,2})\s*GB?(?![A-Za-z0-9])", re.I)
+_GPU = re.compile(
+    r"RTX\s*(\d{4})\s*(Ti|SUPER)?[\s-]*(?:[A-Z]{1,3}[\s-]*)?(\d{1,2})\s*GB?(?![A-Za-z0-9])",
+    re.I,
+)
 _CAPACITY = re.compile(r"(?<!\d)(\d{1,2})\s*GB?(?![A-Za-z0-9])", re.I)
 _GPU_MODEL = re.compile(r"RTX\s*(\d{4})(?:\s*(Ti|SUPER))?", re.I)
 _MONEY = re.compile(r"[¥￥]\s*(\d{1,7}(?:\.\d{1,2})?)")

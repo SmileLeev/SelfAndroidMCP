@@ -121,6 +121,24 @@ def test_purchase_priority_prefers_3060_12g_over_3060_ti_listing():
     assert verification_priority(target, request) < verification_priority(other, request)
 
 
+@pytest.mark.parametrize(("label", "variant", "memory"), [
+    # 型号与显存之间夹着厂商代号时仍按同一型号与显存读取。
+    ("华硕 DUAL RTX3060 O12G V2", "", "12"),
+    ("华硕 DUAL RTX3060-O12G-V2", "", "12"),
+    ("索泰 RTX3060 TRB 12G SO", "", "12"),
+    ("映众RTX3060 12G 黑金至尊随机发货", "", "12"),
+    ("微星RTX3060Ti 8G", "Ti", "8"),
+    ("RTX3060-12G", "", "12"),
+])
+def test_taobao_reads_the_gpu_option_behind_a_vendor_code(label, variant, memory):
+    from adapters.taobao import _GPU
+
+    (match,) = _GPU.finditer(label)
+    assert match[1] == "3060"
+    assert (match[2] or "").casefold() == variant.casefold()
+    assert match[3] == memory
+
+
 @pytest.mark.parametrize("district", ["浦东新区", "徐汇区"])
 def test_taobao_delivery_ignores_matching_street_behind_address_sheet(district):
     from adapters.taobao import _address_region

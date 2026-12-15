@@ -2056,7 +2056,9 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
     assert old["lowest_verified_price_hits"]["numerator"] == 3
 
 
-def _taobao_rtx3060_page(region: str, street: str):
+def _taobao_rtx3060_page(
+    region: str, street: str, option: str = "映众RTX3060 12G 黑金至尊随机发货",
+):
     """真实形态的淘宝 RTX 3060 12G 规格面板、配送摘要与地址弹层。"""
     from PIL import Image
 
@@ -2076,11 +2078,11 @@ def _taobao_rtx3060_page(region: str, street: str):
         return [OcrText(text=text, confidence=0.99, bounds=bounds) for text, bounds in items]
 
     panel = lines([
-        ("映众RTX3060 12G 黑金至尊随机发货", [40, 560, 700, 640]),
+        (option, [40, 560, 700, 640]),
         ("¥2639", [120, 700, 420, 780]),
         ("有货", [60, 800, 200, 860]),
         ("商品规格（29）", [20, 900, 400, 960]),
-        ("映众RTX3060 12G 黑金至尊随机发货 ¥2639", [30, 1000, 780, 1080]),
+        (f"{option} ¥2639", [30, 1000, 780, 1080]),
         ("微星RTX3060Ti 8G ¥2639", [30, 1120, 780, 1200]),
         (f"{street} ⋯1 包邮 预计5小时内发货", [760, 400, 1070, 470]),
         ("立即购买", [400, 2250, 700, 2320]),
@@ -2175,6 +2177,24 @@ def test_verify_price_gives_one_shot_rtx3060_order_with_the_verified_option():
         "约合 ¥2639.00/张",
     ):
         assert needle in action
+
+
+def test_verify_price_orders_the_vendor_code_option_of_a_3060_panel():
+    """规格行写成「华硕 DUAL RTX3060 O12G V2」时，仍按同一 12G 报价给出可下单建议。"""
+    option = "华硕 DUAL RTX3060 O12G V2"
+    adapter, device = _taobao_rtx3060_page("杭州市 西湖区", "文三路测试街道88号", option)
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["sku"] == {"型号": "RTX 3060", "显存": "12GB", "品牌": "华硕"}
+    assert choice["sku_option"] == option
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 1.0, "张")
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+    assert f"选择「{option}」" in purchase["next_action"]
 
 
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():
