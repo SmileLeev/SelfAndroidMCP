@@ -2230,6 +2230,39 @@ def test_verify_price_gives_one_shot_rtx3060_order_with_the_verified_option():
         assert needle in action
 
 
+@pytest.mark.parametrize(("price_label", "stock"), [
+    ("", "有货"),
+    ("", "仅剩3件"),
+    ("平台加补后", "有货"),
+])
+def test_verify_price_3060_every_panel_state_ends_in_an_action(price_label, stock):
+    """3060 面板的每种真实状态都要么给出完整下单动作，要么给出可执行的复核项。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        title="二手 多品牌 RTX3060 12G 随机发货 显卡",
+        price_label=price_label, stock=stock,
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    action = purchase["next_action"] or ""
+    if purchase["status"] == "verified":
+        (choice,) = purchase["choices"]
+        assert action.startswith("按已核实报价下单")
+        for key in ("title", "shop_name", "total", "delivery_region", "product_url"):
+            assert choice[key], key
+        assert choice["condition"] == "used"
+        assert "商品为二手" in action
+        return
+    assert purchase["status"] == "pending", purchase
+    (item,) = purchase["pending"]
+    assert item["next_action"] and action.strip()
+    assert not set(item["missing"]) - set(item["checks"])
+    # 面板只写「仅剩3件」或只有加补价时，复核项必须说明缺的是库存还是普通售价。
+    assert set(item["missing"]) <= {"stock", "total"}
+
+
 def test_verify_price_empty_stock_hint_drops_the_impossible_quantity_step():
     """一次核价遇到无货时，提示不再建议把 1 件减得更少。"""
     adapter, device = _taobao_rtx3060_page(
