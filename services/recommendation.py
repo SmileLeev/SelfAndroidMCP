@@ -1555,9 +1555,18 @@ def verified_next_action(
             if label
         )
         quoted = f"{where} ¥{runner_up.total:.2f}" if where else f"¥{runner_up.total:.2f}"
+        suffixes = []
         if runner_up.condition in ("new", "used") and runner_up.condition != choices[0].condition:
             # 新旧状态不同却只报价格，会把二手和全新放在一起比，写明状态再比较。
-            quoted += "（全新）" if runner_up.condition == "new" else "（二手）"
+            suffixes.append("全新" if runner_up.condition == "new" else "二手")
+        if runner_up.conditional_totals:
+            # 次低报价还有需确认资格的更低价格时一并写出，否则只比已核实总价会看漏。
+            label, amount = min(
+                runner_up.conditional_totals.items(), key=lambda item: item[1]
+            )
+            suffixes.append(f"若「{label}」资格可用则 ¥{amount:.2f}")
+        if suffixes:
+            quoted += f"（{'；'.join(suffixes)}）"
         if len(choices) == 2:
             instruction += f"；另有 1 个已核实报价「{quoted}」，可按总价比较后再下单"
         else:

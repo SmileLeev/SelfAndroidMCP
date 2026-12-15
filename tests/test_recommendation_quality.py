@@ -3155,6 +3155,27 @@ def test_verified_advice_quotes_the_cheapest_alternative() -> None:
     assert "（全新）" not in action and "（二手）" not in action
 
 
+def test_verified_advice_flags_a_conditional_price_on_the_runner_up() -> None:
+    """次低报价还有需确认资格的更低总价时，比较句要一并写出，避免只看已核实总价。"""
+    from models.result import PurchaseChoice
+    from services.recommendation import verified_next_action
+
+    first = PurchaseChoice(
+        rank=1, role="lowest_verified_price", total=2639, platform="taobao",
+        shop_name="映众官方旗舰店", packages=1, quantity=1.0, unit="张",
+    )
+    second = PurchaseChoice(
+        rank=2, role="verified_alternative", total=2799, platform="jd",
+        shop_name="京东自营旗舰店", packages=1, quantity=1.0, unit="张",
+        condition="new", conditional_totals={"会员价": 2599.0},
+    )
+
+    action = verified_next_action([first, second], None)
+    assert "京东自营旗舰店 ¥2799.00（全新；若「会员价」资格可用则 ¥2599.00）" in action
+    plain = second.model_copy(update={"conditional_totals": {}})
+    assert "会员价" not in verified_next_action([first, plain], None)
+
+
 def test_order_instruction_states_the_requested_service_confirmed_on_the_page() -> None:
     """用户要求的三年质保已核实后，下单动作直接写明，不必再让用户核对。"""
     from models.product import ProductDetail
