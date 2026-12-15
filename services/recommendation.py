@@ -1176,6 +1176,16 @@ def _rejected_note(excluded: list[ExcludedItem]) -> str:
     )
     return f"；另有 {len(rejected)} 个候选已排除：{labels}"
 
+
+def _only_mixed_stock_and_budget(excluded: list[ExcludedItem]) -> bool:
+    """每个被排除的候选都同时缺货且超预算时，单独调整其中一项都成交不了。"""
+    reasons = [
+        set(item.reason.removeprefix("purchase:").split(","))
+        for item in excluded
+        if item.reason.startswith("purchase:")
+    ]
+    return bool(reasons) and all(keys == {"stock", "budget"} for keys in reasons)
+
 # verifyPrice 只核一个链接，不能建议"重新检索卡片"或再用 verifyPrice 复核自己。
 _DIRECT_EMPTY_HINTS = {
     "identity": "该链接打开的商品与链接编号不同，请核对链接是否指向目标商品后重新核价",
@@ -1360,6 +1370,14 @@ def result_next_action(
             )
         return "；".join(notes)
     counts = _purchase_reason_counts(excluded)
+    if _only_mixed_stock_and_budget(excluded):
+        # 两项都缺的候选单独调哪一项都成交不了，直接把两个可执行调整一起给出。
+        return (
+            "没有可下单候选：候选同时库存不足且超出预算，单独调低采购量或调高预算都不够；"
+            "可同时调整 purchase.quantity 与 purchase.max_total 后重试，"
+            "或改选同款其他规格、卖家"
+            + (f"；另有 {blocked}" if blocked else "")
+        )
     for key, _ in counts.most_common():
         if direct_verify and key in _DIRECT_EMPTY_HINTS:
             hint = _DIRECT_EMPTY_HINTS[key]

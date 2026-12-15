@@ -4261,6 +4261,8 @@ def test_quantity_advice_ignores_offers_that_are_also_over_budget() -> None:
     action = result.next_action
     assert "最多可购 3 件" not in action
     assert "超出预算" in action
+    # 两个缺口都在同一个候选上，单独调哪一项都成交不了，直接给同时调整的动作。
+    assert "同时调整 purchase.quantity 与 purchase.max_total" in action
 
 
 def test_quantity_and_budget_limits_only_count_single_gap_offers() -> None:
@@ -4303,6 +4305,9 @@ def test_quantity_and_budget_limits_only_count_single_gap_offers() -> None:
     ]
     assert result.budget_floor == 15
     assert result.stock_limit is None
+    # 还有只超预算的候选，单独调高预算就能成交，不能用「必须同时调整」的措辞。
+    assert "同时调整 purchase.quantity 与 purchase.max_total" not in result.next_action
+    assert "purchase.max_total 调整为 15.00" in result.next_action
 
 
 def test_pending_summary_also_names_the_rejected_candidates() -> None:
