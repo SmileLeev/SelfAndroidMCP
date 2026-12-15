@@ -153,6 +153,21 @@ def tool_specs(
         if isinstance(options, dict):
             provided.update(options)
         params = SearchParams.model_validate(arguments)
+        # 采购模式按 purchase.scan_limit 扫描；调用方只给顶层 scan_limit 时沿用同一预算，
+        # 避免一次调用悄悄扫到 purchase 的默认上限。
+        raw_purchase = arguments.get("purchase")
+        if (
+            params.purchase is not None
+            and isinstance(raw_purchase, dict)
+            and "scan_limit" not in raw_purchase
+            and "scan_limit" in provided
+            and params.scan_limit is not None
+        ):
+            params = params.model_copy(update={
+                "purchase": params.purchase.model_copy(
+                    update={"scan_limit": params.scan_limit}
+                )
+            })
         if search_config is None:
             return params
         updates = {}

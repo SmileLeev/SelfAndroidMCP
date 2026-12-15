@@ -154,6 +154,30 @@ def test_purchase_search_keeps_verification_on_even_if_the_config_disables_it() 
     assert captured["params"].verify_sku is False
 
 
+def test_purchase_search_honours_the_top_level_scan_limit() -> None:
+    """采购模式下顶层 scan_limit 也要生效，不能只按 purchase 的默认上限扫描。"""
+    from models.result import SearchResult
+
+    captured = {}
+
+    class Service:
+        def search(self, params):
+            captured["params"] = params
+            return SearchResult(keyword=params.keyword, platforms=params.platforms)
+
+    search = next(
+        spec["handler"]
+        for spec in tool_specs(lambda: Service(), lambda: None)
+        if spec["name"] == "searchProducts"
+    )
+    base = {"platforms": ["taobao"], "keyword": "RTX 3060 12G", "scan_limit": 8}
+    search({**base, "purchase": {"region": "杭州市西湖区"}})
+    assert captured["params"].purchase.scan_limit == 8
+    # purchase 内显式给出的扫描上限优先。
+    search({**base, "purchase": {"region": "杭州市西湖区", "scan_limit": 20}})
+    assert captured["params"].purchase.scan_limit == 20
+
+
 @pytest.mark.parametrize(("url", "platform"), [
     ("https://item.jd.com/123.html", "jd"),
     ("https://item.m.jd.com/product/123.html", "jd"),
