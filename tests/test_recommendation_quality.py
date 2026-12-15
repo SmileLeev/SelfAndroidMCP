@@ -3221,6 +3221,65 @@ def test_selected_option_text_that_covers_the_request_is_not_a_conflict() -> Non
         assert result.status == "empty", attributes
 
 
+def test_bundled_card_option_reports_both_cards_in_one_package() -> None:
+    """规格面板写「12GB 2张装」时，一份规格是 2 张，件数与单价都要按 2 张算。"""
+    from models.product import ProductDetail
+    from models.recommendation import PurchaseEvidence
+    from models.result import SearchParams
+    from models.sku import SKU
+    from tests.helpers import load_fixture
+    from tests.test_search_service import FakeAdapter, _service
+
+    class BundleAdapter(FakeAdapter):
+        def get_product_list(self):
+            return [
+                Product(
+                    platform="taobao", title="映众RTX3060 12G 双卡装",
+                    product_id="77", source_ref="77", shop_name="映众旗舰店",
+                )
+            ]
+
+        def get_product_detail(self):
+            return ProductDetail(
+                platform="taobao", title="映众RTX3060 12G 双卡装",
+                product_id="77", shop_name="映众旗舰店", shipping=0,
+                product_url="https://item.taobao.com/item.htm?id=77",
+                specifications={"delivery_region": "浙江省杭州市"},
+                purchase_evidence={
+                    key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+                    for key in ("delivery", "link")
+                },
+            )
+
+        def get_skus(self):
+            return [
+                SKU(
+                    sku_id="bundle", attributes={"型号": "RTX 3060", "显存": "12GB 2张装"},
+                    price=2639, price_verified=True, selected=True, available=True,
+                    stock_count=1,
+                )
+            ]
+
+        def scroll_next(self):
+            return False
+
+    service, _, _ = _service(BundleAdapter(load_fixture("taobao_list.xml")))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"], keyword="RTX 3060 12G", limit=3, verify_limit=2,
+            purchase=PurchaseRequirements(
+                sku={"显存": "12GB"}, quantity=1, unit="张", region="杭州", max_total=3000,
+            ),
+        )
+    )
+    assert result.purchase is not None and result.purchase.status == "verified"
+    choice = result.purchase.choices[0]
+    assert choice.quantity == 2
+    assert choice.over_supply == 1
+    assert choice.unit_price == 1319.5
+    assert "共 2 张" in result.purchase.next_action
+
+
 def test_mixed_stock_and_budget_reports_the_observed_numbers() -> None:
     """缺货与超预算同时命中时，「同时调整」要带出页面库存和超预算总价。"""
     from models.result import ExcludedItem

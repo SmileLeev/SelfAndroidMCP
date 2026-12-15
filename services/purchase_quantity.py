@@ -475,6 +475,17 @@ _PACK_SUFFIX_COUNT = re.compile(
     rf")装"
 )
 
+# 「显存：12GB 2张装」这类把规格与件数写在同一个字段的值，整段读不成包装量，
+# 但结尾的「2张装」本身已写明件数；只在结尾命中且前置部分是显卡容量写法时读取，
+# 避免把「风扇数量：2个装」这类商品参数当成一份规格的件数。
+_BUNDLE_SUFFIX_ONLY = re.compile(
+    rf"(?:{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*(?:"
+    rf"{'|'.join(sorted(_COUNT_UNITS, key=len, reverse=True))}"
+    rf")装$"
+)
+_CAPACITY_TAIL = re.compile(r"(?:gb|tb|[0-9]\s*g)\s*$", re.IGNORECASE)
+_APPROXIMATE_MARKERS = ("约", "大约", "大概", "左右", "近", "≈")
+
 # 组合包装里明显处于外层的计量单位，用于判断「2盒×12瓶」的阅读顺序。
 _OUTER_UNITS = {"箱", "盒", "提", "桶", "件"}
 
@@ -4016,6 +4027,21 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             )
             text = f"{text} {tail}" if tail else text
         label = _parse_label(text)
+        bundle_only = False
+        if label is None:
+            # 「显存：12GB 2张装」把容量和件数写在同一字段，整段读不成包装量，
+            # 只有结尾恰好是「N<量词>装」、前面是容量写法时才按后缀读取。
+            normalized_text = unicodedata.normalize("NFKC", text)
+            suffix = _BUNDLE_SUFFIX_ONLY.search(normalized_text)
+            if suffix is not None:
+                head = normalized_text[: suffix.start()].strip()
+                if (
+                    _CAPACITY_TAIL.search(head)
+                    and not any(mark in head for mark in _APPROXIMATE_MARKERS)
+                    and not any(unit in head for unit in _COUNT_UNITS)
+                ):
+                    label = _parse_label(suffix.group(0))
+                    bundle_only = label is not None
         if label is None:
             continue
         if (
@@ -4037,7 +4063,7 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             # 「整箱数量：24瓶」「装箱数：24瓶」同时说明箱内件数与整箱出售。
             parsed.append(label)
             whole_box = True
-        elif _PACK_SUFFIX_COUNT.search(unicodedata.normalize("NFKC", text)):
+        elif bundle_only or _PACK_SUFFIX_COUNT.search(unicodedata.normalize("NFKC", text)):
             # 「尺码：XL 2件装」「颜色分类：白色3双装」在变体字段里写明了包装件数，
             # 一份规格就是该件数，不能按一份一件猜测。件套仍按套装说明处理。
             parsed.append(label)
