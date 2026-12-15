@@ -2008,7 +2008,12 @@ def result_next_action(
     if pending:
         actions = {item.next_action for item in pending if item.next_action}
         if len(actions) == 1 and all(item.next_action for item in pending):
-            summary = f"{len(pending)} 个候选均待确认：{next(iter(actions))}"
+            # 只有一个候选时「均」没有复数含义，直接说待确认。
+            summary = (
+                f"1 个候选待确认：{next(iter(actions))}"
+                if len(pending) == 1
+                else f"{len(pending)} 个候选均待确认：{next(iter(actions))}"
+            )
         elif actions:
             summary = (
                 f"有 {len(pending)} 个候选待确认，按 pending 各项的 next_action 与 checks 逐项复核"

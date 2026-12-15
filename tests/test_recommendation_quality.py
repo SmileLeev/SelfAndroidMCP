@@ -5475,13 +5475,13 @@ def test_pending_summary_also_names_the_rejected_candidates() -> None:
         ],
     )
 
-    assert "1 个候选均待确认" in action
+    assert "1 个候选待确认" in action
     assert "另有 2 个候选已排除" in action
     assert "超出预算" in action and "库存不足" in action
     # 被本地 filters 挡掉的候选也要在待确认说明里露出来。
     assert "另有候选未通过本地筛选（价格高于上限、重量不符）" in action
     assert "price_above_max" not in action
-    assert result_next_action("pending", pending, []) == "1 个候选均待确认：确认运费后重试"
+    assert result_next_action("pending", pending, []) == "1 个候选待确认：确认运费后重试"
 
 
 def test_pending_summary_keeps_numeric_retry_and_drops_repeated_labels() -> None:
@@ -5680,7 +5680,7 @@ def test_pending_advice_names_the_purchasable_quantity_of_a_short_stock() -> Non
         request=PurchaseRequirements(unit="张", quantity=3),
         stock_limit=2,
     )
-    assert action.startswith("1 个候选均待确认：确认目标地区运费后重试")
+    assert action.startswith("1 个候选待确认：确认目标地区运费后重试")
     assert "另有候选页面最多可购 2 张" in action
     assert "可将 purchase.quantity 调整为 2 张后重试" in action
 

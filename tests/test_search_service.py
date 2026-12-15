@@ -908,7 +908,7 @@ def test_purchase_search_keeps_a_short_stock_offer_actionable_while_pending() ->
     assert purchase.status == "pending"
     assert purchase.model_dump(mode="json")["stock_limit"] == 2
     action = purchase.next_action
-    assert action.startswith("1 个候选均待确认")
+    assert action.startswith("1 个候选待确认")
     assert "另有候选页面最多可购 2 张" in action
     assert "可将 purchase.quantity 调整为 2 张后重试" in action
 
