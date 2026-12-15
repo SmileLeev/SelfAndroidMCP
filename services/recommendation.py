@@ -1408,7 +1408,24 @@ def verified_next_action(
     """已核实结果的唯一下一步：把首条报价写成可直接照做的动作，再附其余提示。"""
     instruction = _order_instruction(choices[0], stock)
     if len(choices) > 1:
-        instruction += f"；另有 {len(choices) - 1} 个已核实报价，可按总价比较后再下单"
+        # 次低报价的平台、店铺和总价直接写进同一句，用户不必再翻 choices 才能比较。
+        runner_up = choices[1]
+        where = "·".join(
+            label
+            for label in (
+                _PLATFORM_LABELS.get(runner_up.platform or "", runner_up.platform),
+                runner_up.shop_name,
+            )
+            if label
+        )
+        quoted = f"{where} ¥{runner_up.total:.2f}" if where else f"¥{runner_up.total:.2f}"
+        if len(choices) == 2:
+            instruction += f"；另有 1 个已核实报价「{quoted}」，可按总价比较后再下单"
+        else:
+            instruction += (
+                f"；另有 {len(choices) - 1} 个已核实报价，次低为「{quoted}」，"
+                "可按总价比较后再下单"
+            )
     return f"{instruction}；{notes}" if notes else instruction
 
 

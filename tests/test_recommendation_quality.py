@@ -3066,6 +3066,27 @@ def test_order_instruction_prints_the_verified_offer_link() -> None:
     )
 
 
+def test_verified_advice_quotes_the_cheapest_alternative() -> None:
+    """还有已核实备选时，把次低的平台、店铺和总价写进同一句，省去再翻 choices。"""
+    from models.result import PurchaseChoice
+    from services.recommendation import verified_next_action
+
+    first = PurchaseChoice(
+        rank=1, role="lowest_verified_price", total=2639, platform="taobao",
+        shop_name="映众官方旗舰店", packages=1, quantity=1.0, unit="张",
+    )
+    second = PurchaseChoice(
+        rank=2, role="verified_alternative", total=2799, platform="jd",
+        shop_name="京东自营旗舰店", packages=1, quantity=1.0, unit="张",
+    )
+
+    action = verified_next_action([first, second], None)
+    assert "另有 1 个已核实报价「京东·京东自营旗舰店 ¥2799.00」" in action
+    third = second.model_copy(update={"rank": 3, "total": 2899})
+    action = verified_next_action([first, second, third], None)
+    assert "另有 2 个已核实报价，次低为「京东·京东自营旗舰店 ¥2799.00」" in action
+
+
 def test_order_instruction_states_the_requested_service_confirmed_on_the_page() -> None:
     """用户要求的三年质保已核实后，下单动作直接写明，不必再让用户核对。"""
     from models.product import ProductDetail
