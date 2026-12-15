@@ -3238,6 +3238,14 @@ def test_purchase_size_combines_pack_multiplier_attributes(
             ("500g/袋", "2袋/盒", "12盒/箱", "共36kg"),
             {"克": "36000", "袋": "72", "盒": "36", "箱": "3"},
         ),
+        (
+            ("500g/袋", "2袋/盒", "12盒/箱", "共36盒"),
+            {"克": "36000", "袋": "72", "盒": "36", "箱": "3"},
+        ),
+        (
+            ("每片0.25g", "每板12片", "每盒5板", "每箱4盒", "共40板"),
+            {"克": "120", "片": "480", "板": "40", "盒": "8", "箱": "2"},
+        ),
     ],
 )
 def test_purchase_explicit_layer_segment_order_does_not_change_quantity(
@@ -3261,6 +3269,33 @@ def test_purchase_explicit_layer_segment_order_does_not_change_quantity(
             )
 
 
+@pytest.mark.parametrize(
+    "label",
+    [
+        "共40板 每片0.25g 每板12片 每盒5板 每箱4盒 2箱",
+        "每片0.25g 每板12片 共40板 每盒5板 每箱4盒 2箱",
+        "每片0.25g 每板12片 每盒5板 每箱4盒 共40板 2箱",
+        "2箱 每片0.25g 每板12片 每盒5板 每箱4盒 共40板",
+        "共40板 每片0.25g 每板12片 2箱 每盒5板 每箱4盒",
+        "共40板 2箱 每板12片 每片0.25g 每箱4盒 每盒5板",
+    ],
+)
+def test_purchase_each_chain_written_carton_and_total_allow_any_order(
+    label: str,
+) -> None:
+    from fractions import Fraction
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    sku = SKU(sku_id="each-written-carton-total", attributes={"规格": label})
+    expected = {"克": 120, "片": 480, "板": 40, "盒": 8, "箱": 2}
+    for unit, value in expected.items():
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit=unit), None
+        ) == Fraction(value)
+
+
 @pytest.mark.parametrize("total", ["共70袋", "共35kg", "共36L"])
 def test_purchase_folded_chain_rejects_an_inconsistent_total_at_any_position(
     total: str,
@@ -3280,6 +3315,37 @@ def test_purchase_folded_chain_rejects_an_inconsistent_total_at_any_position(
             request = PurchaseRequirements(unit=unit)
             assert package_in_request_units(sku, request, None) is None
             assert quantity_gap_reason(sku, request, None) is not None
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "500g/袋 2袋/盒 12盒/箱 1箱 共48袋",
+        "500g/袋 2袋/盒 12盒/箱 1箱 共24kg",
+        "500g/袋 2袋/盒 12盒/箱 3箱 共144袋",
+        "500g/袋 2袋/盒 12盒/箱 3箱 共72kg",
+        "500g/袋 2袋/盒 12盒/箱 3箱 共72盒",
+        "每袋500g 每盒12袋 每箱3盒 1箱 共6盒",
+        "每袋500g 每盒12袋 每箱3盒 2箱 共12盒",
+        "每袋500g 每盒12袋 每箱3盒 2箱 共72kg",
+        "每片0.25g 每板12片 每盒5板 每箱4盒 2箱 共80板",
+        "共80板 每片0.25g 每板12片 每盒5板 每箱4盒 2箱",
+        "每片0.25g 每板12片 共80板 每盒5板 每箱4盒 2箱",
+        "共80板 2箱 每板12片 每片0.25g 每盒5板 每箱4盒",
+    ],
+)
+def test_purchase_written_carton_count_cannot_be_overridden_by_a_total(
+    label: str,
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    sku = SKU(sku_id="written-carton-total-conflict", attributes={"规格": label})
+    for unit in ("克", "袋", "盒", "箱", "片", "板"):
+        request = PurchaseRequirements(unit=unit)
+        assert package_in_request_units(sku, request, None) is None
+        reason = quantity_gap_reason(sku, request, None)
+        assert reason is not None and "对不上" in reason
 
 
 @pytest.mark.parametrize(
@@ -4355,6 +4421,7 @@ def test_purchase_split_middle_box_chain_becomes_a_one_shot_orderable_offer() ->
         ("0.35g×12片×2板/盒×5盒/中包", 5, "盒", 50, 1, 5, 10),
         ("每提10卷 共6提", 100, "卷", 30, 2, 120, 0.5),
         ("每片0.25g 每板12片 每盒5板 每箱4盒", 20, "板", 50, 1, 20, 2.5),
+        ("每片0.25g 每板12片 每盒5板 每箱4盒 共40板", 80, "板", 120, 2, 80, 3),
     ],
 )
 def test_purchase_four_layer_chain_and_each_total_are_one_shot_orderable_offers(
@@ -8598,6 +8665,11 @@ def test_purchase_packaged_count_keeps_the_pieces_per_pack(
         ("3包/提 4提 共12包", "包", "12"),
         ("10片/盒 3盒/箱 2箱 共60片", "片", "60"),
         ("10片/盒 3盒/箱 2箱 共60片", "箱", "2"),
+        ("10片/盒 3盒/箱 2箱 共2箱", "箱", "2"),
+        ("10片/盒 3盒/箱 2箱 共6盒", "盒", "6"),
+        ("10片/盒 3盒/箱 2箱 共120片", "片", None),
+        ("10片/盒 3盒/箱 2箱 共12盒", "盒", None),
+        ("10片/盒 3盒/箱 2箱 共4箱", "箱", None),
         ("8袋/盒 3盒 共20袋", "袋", None),
         ("每片500g 共6片", "袋", None),
         ("每片500g，共6片", "袋", None),

@@ -1390,6 +1390,52 @@ def _roll_length_label(text: str, normalized: str) -> _ParsedLabel | None:
     )
 
 
+def _has_written_outer_count(text: str, outer_unit: str) -> bool:
+    """总量前的规格是否已经明确写了购买箱数，而非只写每箱内容量。"""
+    normalized = unicodedata.normalize("NFKC", text)
+    if "整箱" in normalized:
+        return True
+    for part in _JOINED_SEPARATOR.split(normalized):
+        for chunk in _CHAIN_SEPARATOR.split(part):
+            for segment in _SPACE_SEPARATOR.split(chunk):
+                match = _QUANTITY_LABEL.fullmatch(segment.strip())
+                if (
+                    match is not None
+                    and match[3] is None
+                    and _same_pack_unit(match[2], outer_unit)
+                ):
+                    return True
+    return False
+
+
+def _each_chain_with_outer_count(normalized: str) -> str | None:
+    """把逐层说明中任意位置的购买箱数移到末尾，避免与总量重复连乘。"""
+    if "每" not in normalized or _EACH_CHAIN.fullmatch(normalized) is not None:
+        return None
+    segments = [
+        segment.strip()
+        for part in _JOINED_SEPARATOR.split(normalized)
+        for chunk in _CHAIN_SEPARATOR.split(part)
+        for segment in _SPACE_SEPARATOR.split(chunk)
+        if segment.strip()
+    ]
+    for index, segment in enumerate(segments):
+        match = _QUANTITY_LABEL.fullmatch(segment)
+        if match is None or match[3] is not None:
+            continue
+        candidate = " ".join(segments[:index] + segments[index + 1 :])
+        if _EACH_CHAIN.fullmatch(candidate) is None:
+            continue
+        base = _parse_label(candidate)
+        if (
+            base is not None
+            and base.outer_unit is not None
+            and _same_pack_unit(base.outer_unit, match[2])
+        ):
+            return f"{candidate} {match[1]}{match[2]}"
+    return None
+
+
 def _total_chain_parts(normalized: str) -> tuple[str, re.Match[str]] | None:
     """拆出总量或总件数与其余每层说明，供换序解析和冲突复核共用。"""
     total = _TOTAL_SEGMENT.search(normalized)
@@ -1398,7 +1444,11 @@ def _total_chain_parts(normalized: str) -> tuple[str, re.Match[str]] | None:
     before = normalized[: total.start()].rstrip(" \t，,;；")
     after = normalized[total.end() :].lstrip(" \t，,;；")
     chain = " ".join(part for part in (before, after) if part)
-    if _EACH_CHAIN.fullmatch(chain) is None and (
+    each_chain = _EACH_CHAIN.fullmatch(chain) is not None
+    if not each_chain and (reordered := _each_chain_with_outer_count(chain)) is not None:
+        chain = reordered
+        each_chain = True
+    if not each_chain and (
         "/" not in chain or _parse_folded_chain(chain, chain) is None
     ):
         return None
@@ -1734,6 +1784,8 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             ):
                 # 末尾只是用同一计量复核每件含量，组合件数仍按前面的标注读取。
                 return _ParsedLabel(text, *base[1:])
+    if (reordered := _each_chain_with_outer_count(normalized)) is not None:
+        normalized = reordered
     if (total_parts := _total_chain_parts(normalized)) is not None:
         chain, total_count = total_parts
         if (
@@ -1745,8 +1797,11 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             )
         ):
             # 总量或总件数写在每层说明之前或中间时，移到末尾复用同一一致性校验。
-            if counted := _parse_label(f"{chain} {total_count.group(0)}"):
-                return _ParsedLabel(text, *counted[1:])
+            counted = _parse_label(f"{chain} {total_count.group(0)}")
+            if counted is None:
+                # 已识别的层级链与总量冲突时，不能再让兜底路径重复连乘。
+                return None
+            return _ParsedLabel(text, *counted[1:])
     if (total_lead := _TOTAL_LEAD_AMOUNT.fullmatch(normalized)) is not None:
         if (lead_label := _total_lead_label(text, total_lead)) is not None:
             return lead_label
@@ -2079,35 +2134,36 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             )
         elif (
             base_label is not None
-            and base_label.pack_unit is not None
             and base_label.outer_unit is not None
             and count is not None
-            and _same_pack_unit(base_label.pack_unit, total["unit"])
-            and (per_case := base_label.count * base_label.outer_count) > 0
-            and count % per_case == 0
         ):
-            # 「24包/箱 共120包」一份规格含 5 箱时，按箱内件数乘箱数读取。
-            ratio = count // per_case
-            layers = tuple(
-                (unit, layer_count * ratio)
-                for unit, layer_count in _layer_totals(base_label)
-            )
-            return _ParsedLabel(
-                text, base_label.amount, base_label.unit, base_label.count,
-                base_label.pack_unit, base_label.outer_unit,
-                base_label.outer_count * ratio, layers,
-            )
-        elif (
-            base_label is not None
-            and base_label.outer_unit is not None
-            and base_label.outer_count == 1
-            and count is not None
-            and _same_pack_unit(base_label.outer_unit, total["unit"])
-        ):
-            # 「200ml 24盒/箱 共2箱」末尾写总箱数时，一份规格按该箱数乘整箱读取。
-            merged = _parse_label(f"{base}×{count}{total['unit']}")
-            if merged is not None:
-                return _ParsedLabel(text, *merged[1:])
+            layer_totals = _complete_layer_totals(base_label)
+            matched = [
+                layer_count
+                for unit, layer_count in layer_totals
+                if _same_pack_unit(unit, total["unit"])
+            ]
+            if len(matched) == 1:
+                layer_total = matched[0]
+                if count == layer_total:
+                    # 已写购买箱数时，总件数只能复核各层，不能覆盖箱数。
+                    return _ParsedLabel(text, *base_label[1:])
+                if (
+                    base_label.outer_count == 1
+                    and not _has_written_outer_count(base, base_label.outer_unit)
+                    and count % layer_total == 0
+                ):
+                    # 未写购买箱数时，任意一层的总件数都可按整数倍反推并同步各层。
+                    ratio = count // layer_total
+                    layers = tuple(
+                        (unit, layer_count * ratio)
+                        for unit, layer_count in layer_totals
+                    )
+                    return _ParsedLabel(
+                        text, base_label.amount, base_label.unit, base_label.count,
+                        base_label.pack_unit, base_label.outer_unit,
+                        base_label.outer_count * ratio, layers,
+                    )
     if (total_amount := _TOTAL_AMOUNT_TAIL.fullmatch(normalized)) is not None:
         # 「500g×12袋 共6000g」末尾补的总量与标注换算一致时按标注读取。
         base = total_amount["base"].strip()
@@ -2142,6 +2198,7 @@ def _parse_label(label: str) -> _ParsedLabel | None:
                     )
                     and base_label.outer_unit is not None
                     and base_label.outer_count == 1
+                    and not _has_written_outer_count(base, base_label.outer_unit)
                     and canonical > 0
                 ):
                     ratio = stated / canonical
@@ -3255,6 +3312,20 @@ def _layer_totals(label: _ParsedLabel) -> tuple[tuple[str, int], ...]:
     )
 
 
+def _complete_layer_totals(label: _ParsedLabel) -> tuple[tuple[str, int], ...]:
+    """总量复核需要完整的内外层；部分旧解析路径只保存了其中一段。"""
+    layers = list(_layer_totals(label))
+    if label.pack_unit is not None and not any(
+        _same_pack_unit(unit, label.pack_unit) for unit, _ in layers
+    ):
+        layers.insert(0, (label.pack_unit, label.count * label.outer_count))
+    if label.outer_unit is not None and not any(
+        _same_pack_unit(unit, label.outer_unit) for unit, _ in layers
+    ):
+        layers.append((label.outer_unit, label.outer_count))
+    return tuple(layers)
+
+
 def _attach_pack_count(
     base: _ParsedLabel, extra: _ParsedLabel
 ) -> _ParsedLabel | None:
@@ -3980,17 +4051,40 @@ def _conflicting_total_note(sku: SKU) -> str | None:
             base = total_count["base"].strip()
             base_label = _parse_label(base)
             count = _positive_integer(total_count["count"], minimum=1)
+            if base_label is not None and count is not None:
+                conflicting = (
+                    base_label.pack_unit is not None
+                    and base_label.outer_unit is None
+                    and _same_pack_unit(base_label.pack_unit, total_count["unit"])
+                    and base_label.count != count
+                )
+                if base_label.outer_unit is not None:
+                    matched = [
+                        layer_count
+                        for unit, layer_count in _complete_layer_totals(base_label)
+                        if _same_pack_unit(unit, total_count["unit"])
+                    ]
+                    conflicting = len(matched) == 1 and count != matched[0]
+                if conflicting:
+                    return (
+                        f"规格面板组合包装「{base}」与总件数"
+                        f"「{count}{total_count['unit']}」对不上，"
+                        "读不出一份规格的件数与容量；需在规格面板确认"
+                    )
+        total_amount = _TOTAL_AMOUNT_TAIL.fullmatch(text)
+        if total_amount is not None:
+            base = total_amount["base"].strip()
+            base_label = _parse_label(base)
             if (
                 base_label is not None
-                and base_label.pack_unit is not None
-                and base_label.outer_unit is None
-                and count is not None
-                and _same_pack_unit(base_label.pack_unit, total_count["unit"])
-                and base_label.count != count
+                and _physical_unit(total_amount["unit"])
+                and _unit(base_label.unit)[0] == _unit(total_amount["unit"])[0]
+                and Fraction(total_amount["amount"]) * _unit(total_amount["unit"])[1]
+                != _canonical_total(base_label)[0]
             ):
                 return (
-                    f"规格面板组合包装「{base}」与总件数"
-                    f"「{count}{total_count['unit']}」对不上，"
+                    f"规格面板组合包装「{base}」与总量"
+                    f"「{total_amount['amount']}{total_amount['unit']}」对不上，"
                     "读不出一份规格的件数与容量；需在规格面板确认"
                 )
         for pattern in (*_TOTAL_PER_COUNT_PATTERNS, _COMBO_WRITTEN_TOTAL):
