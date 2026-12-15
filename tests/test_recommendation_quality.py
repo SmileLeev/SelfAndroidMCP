@@ -370,6 +370,56 @@ def test_taobao_delivery_confirms_a_region_written_on_the_street_line():
     )
 
 
+def test_taobao_delivery_restores_the_page_when_the_address_sheet_loses_its_title():
+    """地址弹层已弹出但没读到标题时，仍要返回详情页，不能让后续候选停在错误页面。"""
+    from models.product import ProductDetail
+
+    adapter, driver = _taobao_visual_page("上海市 浦东新区", "文三路测试街道88号")
+    adapter.set_purchase_region("上海市浦东新区")
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡",
+    )
+    adapter.perception.ocr.script[1] = [
+        line for line in adapter.perception.ocr.script[1]
+        if line.text.strip() != "收货地址"
+    ]
+    # 点击配送摘要后页面确实变过，只是标题没被 OCR 读到。
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (1080, 2400), (240, 240, 240)).save(buffer, format="PNG")
+    sheet_png = buffer.getvalue()
+    panel_png = driver.screenshot()
+    driver.screenshot = lambda path=None: sheet_png if driver.clicks else panel_png
+
+    detail, _ = adapter.read_purchase_offer()
+
+    assert "delivery" not in detail.purchase_evidence
+    assert driver.back_count == 1
+
+
+def test_taobao_delivery_keeps_the_detail_page_when_the_click_changes_nothing():
+    """点了配送摘要但页面没有变化时不能返回，否则会退出详情页。"""
+    from models.product import ProductDetail
+
+    adapter, driver = _taobao_visual_page("上海市 浦东新区", "文三路测试街道88号")
+    adapter.set_purchase_region("上海市浦东新区")
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡",
+    )
+    adapter.perception.ocr.script[1] = [
+        line for line in adapter.perception.ocr.script[1]
+        if line.text.strip() != "收货地址"
+    ]
+
+    detail, _ = adapter.read_purchase_offer()
+
+    assert "delivery" not in detail.purchase_evidence
+    assert driver.clicks and driver.back_count == 0
+
+
 def test_taobao_delivery_keeps_a_mismatched_region_for_the_caller():
     from models.product import ProductDetail
     from services.recommendation import classify_purchase, collect_purchase_evidence

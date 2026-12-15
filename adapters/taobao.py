@@ -663,18 +663,24 @@ class TaobaoAdapter(BaseShoppingAdapter):
         self._assert_foreground()
         x = int(width * 0.94)
         y = (banner.bounds[1] + banner.bounds[3]) // 2
+        before = self._screenshot_digest()
         self.device.click_point(x, y)
         self._sleep(0.6)
         self._assert_foreground()
-        address_lines, error = self.perception.ocr.extract(self.device.screenshot())
-        if error or not any(line.text.strip() in {"收货地址", "选择收货地址", "选择地址"}
-                            for line in address_lines):
-            return None
+        image = self.device.screenshot()
+        address_lines, error = self.perception.ocr.extract(image)
+        headed = not error and any(
+            line.text.strip() in {"收货地址", "选择收货地址", "选择地址"}
+            for line in address_lines
+        )
         try:
-            observed = _address_region(address_lines, street)
+            observed = _address_region(address_lines, street) if headed else None
         finally:
-            self.device.back()
-            self._sleep(0.5)
+            # 点配送摘要后页面可能已弹出地址弹层但没读到标题；只有页面确实变化时才返回，
+            # 否则会退出详情页，让后续候选在错误页面上继续。
+            if headed or (before is not None and self._screenshot_digest() != before):
+                self.device.back()
+                self._sleep(0.5)
         if observed is None:
             return None
         image = self.device.screenshot()
