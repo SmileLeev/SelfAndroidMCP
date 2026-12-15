@@ -1057,6 +1057,23 @@ _EMPTY_DELIVERY_HINTS = {
 }
 
 
+def _quantity_empty_hint(request: PurchaseRequirements | None) -> str:
+    """单件数量只在指定采购单位时才核，此时「补充 purchase.unit」已无从补起。"""
+    if request is not None and request.unit is not None:
+        return (
+            "候选均无法把规格标注换算成 purchase.unit，"
+            "可改用页面标注的采购单位，或省略 purchase.unit 按整份规格购买后重试"
+        )
+    return _EMPTY_HINTS["quantity"]
+
+
+def _sku_empty_hint(request: PurchaseRequirements | None) -> str:
+    """未指定规格前缀时不建议该字段，避免指向没设置、且未必支持的参数。"""
+    if request is not None and request.sku_option_prefix:
+        return _EMPTY_HINTS["sku"]
+    return "候选所选规格均不符合条件，可调整 purchase.sku 或放宽规格条件后重试"
+
+
 _COVERAGE_ACTIONS = {
     "time_budget": "因时间预算用完未完成检索，可提高 purchase.timeout_seconds 后重试",
     "paused": "检索被暂停，调用 resumeSearch 续采后继续",
@@ -1197,6 +1214,10 @@ def result_next_action(
             hint = _EMPTY_DELIVERY_HINTS.get(
                 request is not None and request.region is None, _EMPTY_HINTS[key]
             )
+        elif key == "quantity":
+            hint = _quantity_empty_hint(request)
+        elif key == "sku":
+            hint = _sku_empty_hint(request)
         else:
             hint = _EMPTY_HINTS.get(key)
         if hint:

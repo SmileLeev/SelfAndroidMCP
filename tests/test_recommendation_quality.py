@@ -2508,6 +2508,51 @@ def test_delivery_gap_without_a_region_asks_to_confirm_one() -> None:
     assert "更换 purchase.region" not in candidate.next_action
 
 
+def test_empty_quantity_hint_does_not_ask_to_add_a_unit_that_is_already_set() -> None:
+    """单件数量缺口只在要求采购单位时出现，提示不能再让用户「补充 purchase.unit」。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:quantity")],
+        request=PurchaseRequirements(unit="支"),
+    )
+
+    assert "补充 purchase.unit" not in action
+    assert "改用页面标注的采购单位" in action
+
+
+def test_empty_sku_hint_does_not_offer_unsupported_prefix_selection() -> None:
+    """未指定规格前缀时，不能让用户去调整一个没设置、且未必支持的字段。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:sku")],
+        request=PurchaseRequirements(),
+    )
+
+    assert "purchase.sku_option_prefix" not in action
+    assert "调整 purchase.sku" in action
+
+    given = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:sku")],
+        request=PurchaseRequirements(sku_option_prefix="RTX 3060 12G"),
+    )
+    assert "purchase.sku_option_prefix" in given
+
+
+def test_empty_quantity_hint_keeps_the_unit_option_when_no_unit_is_required() -> None:
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:quantity")],
+    )
+
+    assert "补充 purchase.unit" in action
+
+
 def test_empty_delivery_hint_without_a_region_asks_to_confirm_one() -> None:
     from models.result import ExcludedItem
     from services.recommendation import result_next_action
