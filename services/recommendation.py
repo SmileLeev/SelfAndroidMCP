@@ -1133,6 +1133,16 @@ def classify_purchase(
     def order_details(product: Product) -> dict:
         breakdown = product.purchase_price
         title = None if not product.title or _page_label_title(product.title) else product.title
+        requested = (
+            float(request.quantity)
+            if breakdown is not None and breakdown.unit is not None
+            else None
+        )
+        over_supply = (
+            breakdown.quantity - requested
+            if requested is not None and breakdown.quantity > requested
+            else None
+        )
         return {
             "title": title,
             "shop_name": product.shop_name,
@@ -1141,6 +1151,9 @@ def classify_purchase(
             "sku": dict(product.specifications.get("verified_sku_attributes") or {}),
             "packages": breakdown.packages if breakdown else None,
             "quantity": breakdown.quantity if breakdown else None,
+            "requested_quantity": requested,
+            # 只整包出售时会超出请求量，直接给出超出多少，避免按建议下单后才发现多买。
+            "over_supply": over_supply,
             "unit": breakdown.unit if breakdown else None,
             "unit_price": (
                 breakdown.unit_price

@@ -4416,6 +4416,83 @@ def test_purchase_split_middle_box_chain_becomes_a_one_shot_orderable_offer() ->
 
 
 @pytest.mark.parametrize(
+    ("quantity", "packages", "purchased", "over_supply"),
+    [
+        (24, 1, 24, None),
+        (25, 2, 48, 23),
+        (1, 1, 24, 23),
+        (72, 3, 72, None),
+    ],
+)
+def test_purchase_choice_discloses_whole_pack_over_supply(
+    quantity: int, packages: int, purchased: int, over_supply: int | None,
+) -> None:
+    """只能整箱购买时，建议必须写明请求量与超出量，避免多买却不自知。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=quantity, unit="袋", region="测试地区")
+    product = Product(
+        platform="taobao", title="示例商品", product_id="680",
+        product_url="https://item.taobao.com/item.htm?id=680",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="示例商品 整箱", product_id="680",
+        product_url="https://item.taobao.com/item.htm?id=680", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="whole-box", attributes={"规格": "500g/袋 2袋/盒 12盒/箱"},
+        selected=True, available=True, price=10, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert (choice.packages, choice.quantity) == (packages, purchased)
+    assert choice.requested_quantity == quantity
+    assert choice.over_supply == over_supply
+    assert choice.total == 10 * packages
+
+
+def test_purchase_choice_omits_over_supply_without_a_requested_unit() -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(region="测试地区")
+    product = Product(
+        platform="taobao", title="示例商品", product_id="681",
+        product_url="https://item.taobao.com/item.htm?id=681",
+    )
+    detail = ProductDetail(
+        platform="taobao", title="示例商品 整箱", product_id="681",
+        product_url="https://item.taobao.com/item.htm?id=681", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="whole-spec", attributes={"规格": "500g×2袋"},
+        selected=True, available=True, price=10, price_verified=True,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified and not result.pending
+    (choice,) = result.choices
+    assert choice.requested_quantity is None and choice.over_supply is None
+
+
+@pytest.mark.parametrize(
     ("attributes", "quantity", "unit", "price", "packages", "per_pack", "unit_price"),
     [
         ("0.35g×12片×2板/盒×5盒/中包", 5, "盒", 50, 1, 5, 10),

@@ -133,6 +133,8 @@ def test_verify_price_returns_one_shot_verified_offer(monkeypatch):
     assert choice["sku"] == {"规格": "A4", "数量": "500张"}
     assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 500, "张")
     assert (choice["unit_price"], choice["total"]) == (0.02, 10)
+    # 只请求 1 张而整包为 500 张时，建议直接写明请求量与超出量。
+    assert (choice["requested_quantity"], choice["over_supply"]) == (1, 499)
 
 
 @pytest.mark.parametrize(

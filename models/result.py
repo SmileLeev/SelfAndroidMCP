@@ -128,6 +128,8 @@ class PurchaseChoice(BaseModel):
     packages: int | None = None
     quantity: float | None = None
     unit: str | None = None
+    requested_quantity: float | None = None
+    over_supply: float | None = None
     unit_price: float | None = None
     shipping: float | None = None
     base_total: float | None = None
