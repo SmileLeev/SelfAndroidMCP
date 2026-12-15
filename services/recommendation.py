@@ -1372,6 +1372,11 @@ def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
     if stock is not None:
         quantity += f"；页面显示可购 {stock} 件"
     parts.append(quantity)
+    if choice.confirmed_services:
+        # 用户要求的售后条件已在详情页核实，下单前不必再去确认一遍。
+        parts.append(
+            "详情页确认支持" + "、".join(f"「{tag}」" for tag in choice.confirmed_services)
+        )
     total = f"总价 ¥{choice.total:.2f}"
     region = f"，配送至 {choice.delivery_region}" if choice.delivery_region else ""
     if choice.shipping:
@@ -1560,6 +1565,18 @@ def classify_purchase(
             ):
                 tags.append(tag)
         return tags
+
+    def confirmed_services(product: Product) -> list[str]:
+        """用户要求的售后条件里详情页已确认的部分，直接写进下单动作。"""
+        return [
+            tag
+            for tag in dict.fromkeys(request.service_tags)
+            if (
+                (evidence := product.purchase_evidence.get(f"service:{tag}")) is not None
+                and evidence.status == "confirmed"
+                and _fresh(evidence, now, request.evidence_max_age_seconds)
+            )
+        ]
 
     def stable_key(product: Product) -> tuple[str, ...]:
         return (
@@ -1797,6 +1814,7 @@ def classify_purchase(
             product_url=product.product_url,
             checked_at=checked_at(product),
             matching_preferences=preferred(product),
+            confirmed_services=confirmed_services(product),
             **order_details(product),
         )
         for rank, product in enumerate(verified, 1)

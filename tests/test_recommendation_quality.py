@@ -3048,6 +3048,42 @@ def test_order_instruction_names_the_platform_before_the_shop() -> None:
     ).startswith("按已核实报价下单（映众旗舰店）")
 
 
+def test_order_instruction_states_the_requested_service_confirmed_on_the_page() -> None:
+    """用户要求的三年质保已核实后，下单动作直接写明，不必再让用户核对。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    detail = ProductDetail(
+        platform="jd", title="映众RTX3060 12G 黑金至尊 显卡", product_id="1001",
+        product_url="https://item.jd.com/1001.html", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        service_tags=["三年质保"],
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "service:三年质保": PurchaseEvidence(
+                status="confirmed", checked_at=now_cn(), reason="详情页写明支持三年质保"
+            ),
+        },
+    )
+    sku = SKU(
+        sku_id="RTX3060 12G", attributes={"规格": "RTX 3060 12G"}, selected=True,
+        available=True, price=2699, price_verified=True,
+    )
+    request = PurchaseRequirements(
+        region="测试地区", unit="张", service_tags=["三年质保"]
+    )
+    product = Product(platform="jd", title=detail.title, product_id="1001")
+    collect_purchase_evidence(product, detail, [sku], request)
+    _, paid = classify_purchase([product], request, [])
+
+    assert paid.status == "verified"
+    (choice,) = paid.choices
+    assert choice.confirmed_services == ["三年质保"]
+    assert "详情页确认支持「三年质保」" in (paid.next_action or "")
+
+
 def test_verified_result_states_one_actionable_order() -> None:
     """已核实时，整体下一步要直接说明规格、购买件数、多买量与总价构成。"""
     from models.product import ProductDetail

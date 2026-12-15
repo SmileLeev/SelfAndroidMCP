@@ -139,6 +139,8 @@ class PurchaseChoice(BaseModel):
     conditional_totals: dict[str, float] = Field(default_factory=dict)
     checked_at: datetime | None = None
     matching_preferences: list[str] = Field(default_factory=list)
+    # 用户明确要求的售后条件里，详情页已确认支持的部分。
+    confirmed_services: list[str] = Field(default_factory=list)
 
 
 class PurchaseResult(BaseModel):
