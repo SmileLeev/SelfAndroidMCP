@@ -2087,6 +2087,50 @@ def test_verified_result_states_one_actionable_order() -> None:
     assert "（包邮，配送至 测试地区）" in (free.next_action or "")
 
 
+def test_verified_result_mentions_other_verified_choices() -> None:
+    """有多个已核实报价时，下一步要说明还可以比较，而不是只提第一条。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=1, unit="袋", region="测试地区")
+    products = []
+    for index, price in ((1, 40), (2, 45)):
+        item = Product(
+            platform="taobao",
+            title=f"抽纸整箱{index}",
+            product_id=str(index),
+            product_url=f"https://item.taobao.com/item.htm?id={index}",
+        )
+        detail = ProductDetail(
+            platform="taobao",
+            title=f"抽纸整箱{index}",
+            shop_name=f"示例店{index}",
+            product_id=str(index),
+            product_url=f"https://item.taobao.com/item.htm?id={index}",
+            shipping=0,
+            specifications={"delivery_region": "测试地区"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        sku = SKU(
+            sku_id=str(index), attributes={"规格": "500g/袋 2袋/盒 12盒/箱"},
+            selected=True, available=True, price=price, price_verified=True,
+        )
+        collect_purchase_evidence(item, detail, [sku], request)
+        products.append(item)
+
+    verified, result = classify_purchase(products, request, [])
+
+    assert len(verified) == 2 and len(result.choices) == 2
+    action = result.next_action or ""
+    assert action.startswith("按已核实报价下单（示例店1）")
+    assert "另有 1 个已核实报价" in action
+    assert "¥40.00" in action
+
+
 def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
     """重复分类结果一致；未核实的报价不对外保留价格。"""
     from services.recommendation import classify_purchase

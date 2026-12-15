@@ -1271,6 +1271,8 @@ def classify_purchase(
         instruction = _order_instruction(
             choices[0], verified[0].specifications.get("purchase_stock")
         )
+        if len(choices) > 1:
+            instruction += f"；另有 {len(choices) - 1} 个已核实报价，可按总价比较后再下单"
         next_action = f"{instruction}；{next_action}" if next_action else instruction
     return verified, PurchaseResult(
         status=status,
