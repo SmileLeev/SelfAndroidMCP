@@ -2061,6 +2061,7 @@ def _taobao_rtx3060_page(
     header: str | None = None,
     title: str = "映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
     price: str = "¥2639",
+    *, split_price: bool = False, price_label: str = "",
 ):
     """真实形态的淘宝 RTX 3060 12G 规格面板、配送摘要与地址弹层。"""
     from PIL import Image
@@ -2071,8 +2072,23 @@ def _taobao_rtx3060_page(
     from tests.helpers import FakeDriver
 
     image = Image.new("RGB", (1080, 2400), "white")
-    # 选中行的高亮底色，用来证明面板上被选中的是 12G 而不是 Ti 8G。
-    image.paste((234, 90, 10), (30, 1000, 260, 1080))
+    if split_price:
+        # 型号与价格是两段 OCR 行时，选中行只剩上下两条橙色描边。
+        image.paste((234, 90, 10), (30, 990, 820, 1000))
+        image.paste((234, 90, 10), (30, 1080, 820, 1090))
+        rows = [
+            (option, [30, 1000, 620, 1080]),
+            (price, [660, 1000, 820, 1080]),
+            ("微星RTX3060Ti 8G", [30, 1120, 620, 1200]),
+            (price, [660, 1120, 820, 1200]),
+        ]
+    else:
+        # 选中行的高亮底色，用来证明面板上被选中的是 12G 而不是 Ti 8G。
+        image.paste((234, 90, 10), (30, 1000, 260, 1080))
+        rows = [
+            (f"{option} {price}", [30, 1000, 780, 1080]),
+            (f"微星RTX3060Ti 8G {price}", [30, 1120, 780, 1200]),
+        ]
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     png = buffer.getvalue()
@@ -2082,11 +2098,10 @@ def _taobao_rtx3060_page(
 
     panel = lines([
         (header or option, [40, 560, 700, 640]),
-        (price, [120, 700, 420, 780]),
+        (f"{price_label}{price}", [120, 700, 420, 780]),
         ("有货", [60, 800, 200, 860]),
         ("商品规格（29）", [20, 900, 400, 960]),
-        (f"{option} {price}", [30, 1000, 780, 1080]),
-        (f"微星RTX3060Ti 8G {price}", [30, 1120, 780, 1200]),
+        *rows,
         (f"{street} ⋯1 包邮 预计5小时内发货", [760, 400, 1070, 470]),
         ("立即购买", [400, 2250, 700, 2320]),
     ])
@@ -2220,6 +2235,38 @@ def test_verify_price_orders_the_3060_option_of_a_multi_model_page():
     assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
     assert "多型号可选" in (choice["title"] or "")
     assert f"选择「{option}」" in purchase["next_action"]
+
+
+def test_verify_price_orders_a_panel_whose_price_is_a_separate_line():
+    """型号与价格是两段 OCR 行时，仍按描边选中行、有货与普通立即购买核出可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", split_price=True,
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["sku"] == {"型号": "RTX 3060", "显存": "12GB"}
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 1.0, "张")
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+
+
+def test_verify_price_keeps_a_subsidy_only_panel_pending():
+    """面板只写「平台加补后」价时，不能把加补价当成普通售价核出可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", split_price=True, price_label="平台加补后",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert "total" in pending["missing"]
 
 
 def test_verify_price_orders_the_thousands_separator_price_of_a_3060_panel():

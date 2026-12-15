@@ -85,7 +85,18 @@ def _orange_pixel(red: int, green: int, blue: int) -> bool:
     return red >= 180 and 40 <= green <= 155 and blue <= 95 and red - green >= 75
 
 
-def _visual_outlined_sku(image, lines: list[OcrText], top: int, amount: str) -> SKU | None:
+_STOCK_LABELS = {"有货", "缺货", "无货", "售罄"}
+
+
+def _visual_outlined_sku(
+    image, lines: list[OcrText], header: list[OcrText], top: int, amount: str,
+    *, unconditional: bool,
+) -> SKU | None:
+    """描边选中的规格行；价格与型号分成两段 OCR 行时，库存与普通价仍按面板核对。"""
+    stock = {line.text.strip() for line in header if line.text.strip() in _STOCK_LABELS}
+    available = stock == {"有货"} if len(stock) == 1 else None
+    footer = [line.text.strip() for line in lines if line.bounds
+              and line.bounds[1] >= image.height * 0.8]
     options = []
     for item in lines:
         if not item.bounds or item.bounds[1] <= top:
@@ -120,6 +131,11 @@ def _visual_outlined_sku(image, lines: list[OcrText], top: int, amount: str) -> 
         ]
         if not any(y < y1 for y in borders) or not any(y >= y2 for y in borders):
             continue
+        verified = (
+            unconditional and available is True and footer.count("立即购买") == 1
+            and not any(_CONDITIONAL_PRICE.search(line.text) for line in (*header, item))
+            and not any(_CONDITIONAL_PRICE.search(label) for label in footer)
+        )
         model = f"RTX {models[0][1]}" + (f" {models[0][2].upper()}" if models[0][2] else "")
         attributes = {"型号": model, "显存": f"{sizes[0]}GB"}
         if brand := gpu_board_brand(item.text):
@@ -127,6 +143,8 @@ def _visual_outlined_sku(image, lines: list[OcrText], top: int, amount: str) -> 
         options.append(SKU(
             sku_id=f"{item.text.strip()} {prices[0].text.strip()}",
             attributes=attributes, selected=True,
+            available=available,
+            price=float(amount) if verified else None, price_verified=verified,
         ))
     return options[0] if len(options) == 1 else None
 
@@ -173,7 +191,10 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
         }
         if not prices and len(subsidies) == 1:
             with Image.open(BytesIO(png)) as source:
-                return _visual_outlined_sku(source.convert("RGB"), lines, top, subsidies.pop())
+                return _visual_outlined_sku(
+                    source.convert("RGB"), lines, header, top, subsidies.pop(),
+                    unconditional=False,
+                )
         return None
     option_price = prices.pop()
     selected = []
@@ -199,14 +220,13 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
             if area and orange / area >= 0.055:
                 selected.append((line, models[0]))
     if not selected:
-        return _visual_outlined_sku(image, lines, top, option_price)
+        return _visual_outlined_sku(image, lines, header, top, option_price, unconditional=True)
     if len(selected) != 1:
         return None
     option, match = selected[0]
     if not _header_names_model(header, match):
         return None
-    stock = {line.text.strip() for line in header
-             if line.text.strip() in {"有货", "缺货", "无货", "售罄"}}
+    stock = {line.text.strip() for line in header if line.text.strip() in _STOCK_LABELS}
     available = stock == {"有货"} if len(stock) == 1 else None
     footer = [line.text.strip() for line in lines if line.bounds
               and line.bounds[1] >= image.height * 0.8]
