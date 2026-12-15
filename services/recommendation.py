@@ -2240,6 +2240,14 @@ def classify_purchase(
                 )
                 for key in missing
             }
+            if (
+                "total" in checks and "delivery" in checks
+                and checks["total"] == checks["delivery"]
+                and checks["delivery"].startswith("详情页配送地区为")
+            ):
+                # 配送证据只说明地区不一致时，总价不再重复同一句，
+                # 只说明要等配送确定后重算；条件包邮等具体原因仍原样保留在两条核对项里。
+                checks["total"] = "配送信息确定后才能核算总价；先按 delivery 的说明处理后重新核价"
             observed_total = evidence.get("total")
             if (
                 "total" in missing and "total" not in stale

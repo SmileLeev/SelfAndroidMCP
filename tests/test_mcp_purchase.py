@@ -2711,6 +2711,10 @@ def test_verify_price_keeps_a_region_in_another_city_pending():
 
     purchase = result["purchase"]
     assert purchase["status"] == "pending"
+    checks = purchase["pending"][0]["checks"]
+    # 配送地区不一致时，总价核对项不重复同一句地区说明，只说明要等配送确定后重算。
+    assert checks["total"] == "配送信息确定后才能核算总价；先按 delivery 的说明处理后重新核价"
+    assert checks["total"] != checks["delivery"]
     assert purchase["next_action"].endswith(
         "详情页配送地区为「杭州市 西湖区」，与请求的「浙江省宁波市」不一致；"
         "可将 purchase.region 设为「杭州市 西湖区」重新核价"
