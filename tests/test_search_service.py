@@ -557,7 +557,7 @@ def test_verified_purchase_keeps_the_other_platform_block_reason() -> None:
     assert purchase.coverage["jd"].stop_reason == "manual_required"
     action = purchase.next_action
     assert action.startswith("按已核实报价下单")
-    assert "jd：需人工完成平台验证，完成后调用 resumeSearch 续采" in action
+    assert "京东：需人工完成平台验证，完成后调用 resumeSearch 续采" in action
 
 
 def test_empty_purchase_result_names_the_budget_that_would_buy() -> None:

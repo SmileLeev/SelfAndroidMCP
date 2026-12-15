@@ -1310,6 +1310,16 @@ _COVERAGE_ACTIONS = {
 }
 _COVERAGE_ORDER = tuple(_COVERAGE_ACTIONS)
 
+# 平台在中文建议里统一用 App 名称，避免同一句里出现 taobao 这类内部标识。
+_PLATFORM_LABELS = {
+    "taobao": "淘宝",
+    "jd": "京东",
+    "pdd": "拼多多",
+    "douyin": "抖音",
+    "xianyu": "闲鱼",
+    "1688": "1688",
+}
+
 
 def _coverage_action(coverage: dict[str, PurchaseCoverage] | None) -> str | None:
     """平台未完成检索时说明真实阻塞原因，避免误报为未扫描到商品。"""
@@ -1322,20 +1332,11 @@ def _coverage_action(coverage: dict[str, PurchaseCoverage] | None) -> str | None
     if not blocked:
         return None
     return "；".join(
-        f"{'、'.join(blocked[reason])}：{_COVERAGE_ACTIONS[reason]}"
+        f"{'、'.join(_PLATFORM_LABELS.get(platform, platform) for platform in blocked[reason])}"
+        f"：{_COVERAGE_ACTIONS[reason]}"
         for reason in _COVERAGE_ORDER
         if reason in blocked
     )
-
-
-_PLATFORM_LABELS = {
-    "taobao": "淘宝",
-    "jd": "京东",
-    "pdd": "拼多多",
-    "douyin": "抖音",
-    "xianyu": "闲鱼",
-    "1688": "1688",
-}
 
 
 def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:

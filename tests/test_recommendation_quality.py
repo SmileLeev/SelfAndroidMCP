@@ -4434,6 +4434,23 @@ def test_pending_summary_also_names_the_rejected_candidates() -> None:
     assert result_next_action("pending", pending, []) == "1 个候选均待确认：确认运费后重试"
 
 
+def test_coverage_action_names_platforms_in_app_language() -> None:
+    """平台未完成检索时用 App 名称说明，和下单动作里的平台写法保持一致。"""
+    from models.result import PurchaseCoverage
+    from services.recommendation import result_next_action
+
+    coverage = {
+        "taobao": PurchaseCoverage(scanned=1, stop_reason="manual_required"),
+        "jd": PurchaseCoverage(scanned=1, stop_reason="manual_required"),
+        "pdd": PurchaseCoverage(scanned=1, stop_reason="time_budget"),
+    }
+    action = result_next_action("empty", [], [], coverage=coverage) or ""
+
+    assert "淘宝、京东：需人工完成平台验证，完成后调用 resumeSearch 续采" in action
+    assert "拼多多：因时间预算用完未完成检索" in action
+    assert "taobao" not in action and "jd" not in action
+
+
 def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> None:
     from models.result import ExcludedItem, PurchaseCandidate
     from services.recommendation import result_next_action
