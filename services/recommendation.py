@@ -300,6 +300,31 @@ def orderable_title(title: str) -> str:
     return title if _informative_title(title) else ""
 
 
+_SELECTED_OPTION_PREFIXES = ("已选中", "已选：", "已选:")
+_OPTION_PRICE_SUFFIX = re.compile(r"\s*[¥￥]\s*\d{1,7}(?:\.\d{1,2})?\s*$")
+
+
+def _observed_sku_option(detail: ProductDetail, sku: SKU) -> str | None:
+    """页面已选文案与该规格一一对应时，回显可直接点选的原始选项文案。"""
+    prices = detail.specifications.get("observed_sku_prices")
+    if not isinstance(prices, dict):
+        return None
+    label = prices.get("selected_sku")
+    if not isinstance(label, str) or not label.strip():
+        return None
+    observed = label.strip()
+    option = observed
+    for prefix in _SELECTED_OPTION_PREFIXES:
+        if option.startswith(prefix):
+            option = option[len(prefix):].strip()
+            break
+    if sku.sku_id and observed != sku.sku_id and option != sku.sku_id:
+        # 页面文案与已确认规格对不上时不回显，避免张冠李戴。
+        return None
+    option = _OPTION_PRICE_SUFFIX.sub("", option).strip()
+    return option if len(_canonical_attribute(option)) >= 2 else None
+
+
 _LOW_STOCK_MODIFIERS = (
     "库存量", "剩余量", "库存", "仅剩", "只剩", "还剩", "剩余", "余量", "最后", "剩", "余",
 )
@@ -376,7 +401,7 @@ def _low_stock_reason(
     )
 
 
-def _region_covers(requested: str, observed: object) -> bool:
+def region_covers(requested: str, observed: object) -> bool:
     """详情页地址比请求更具体时，可用该页面地址的运费作为请求地区的证据。"""
     if not isinstance(observed, str):
         return False
@@ -490,6 +515,7 @@ def collect_purchase_evidence(
     product.price_verified = False
     product.specifications.pop("verified_delivery_region", None)
     product.specifications.pop("verified_sku_attributes", None)
+    product.specifications.pop("verified_sku_option", None)
     product.specifications.pop("verified_condition", None)
     product.specifications.pop("purchase_stock", None)
     prices = detail.specifications.get("observed_sku_prices")
@@ -515,7 +541,7 @@ def collect_purchase_evidence(
     else:
         observed_region = detail.specifications.get("delivery_region")
         matched_region = (
-            observed_region if _region_covers(request.region, observed_region) else None
+            observed_region if region_covers(request.region, observed_region) else None
         )
         if matched_region is None:
             evidence.pop("delivery", None)
@@ -700,6 +726,9 @@ def collect_purchase_evidence(
             sku = None
     if sku is not None:
         product.specifications["verified_sku_attributes"] = dict(sku.attributes)
+        if option := _observed_sku_option(detail, sku):
+            # 回显页面上真实可点的规格文案，避免同类多品牌行里选错一项。
+            product.specifications["verified_sku_option"] = option
         evidence["sku"] = PurchaseEvidence(
             status="confirmed", source=detail.data_source, checked_at=detail.collected_at
         )
@@ -919,7 +948,9 @@ def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
     if choice.shop_name:
         head += f"（{choice.shop_name}）"
     parts = []
-    if choice.sku:
+    if choice.sku_option:
+        parts.append(f"选择「{choice.sku_option}」")
+    elif choice.sku:
         parts.append("选择" + "、".join(f"「{value}」" for value in choice.sku.values()))
     quantity = f"购买 {choice.packages} 件"
     if choice.unit is not None and choice.quantity is not None:
@@ -1082,6 +1113,7 @@ def classify_purchase(
         ]
         if "sku" in missing:
             product.specifications.pop("verified_sku_attributes", None)
+            product.specifications.pop("verified_sku_option", None)
         if "delivery" in missing:
             product.specifications.pop("verified_delivery_region", None)
             product.shipping = None
@@ -1156,9 +1188,16 @@ def classify_purchase(
                 checks["promotion_eligibility"] = (
                     f"确认「{label}」资格后总价为 ¥{amount:.2f}；满足条件后再按该价格下单"
                 )
-            next_action = _STAGE_ACTIONS.get(stage)
-            if next_action is None:
-                next_action = _missing_action(set(missing), request, product)
+            if stage in (None, "evidence_collected"):
+                # 详情已读完但证据不全时，在阶段说明后补充按缺口定制的动作。
+                specific = _missing_action(set(missing), request, product)
+                note = _STAGE_ACTIONS.get(stage)
+                if specific and note:
+                    next_action = f"{note}：{specific}"
+                else:
+                    next_action = specific or note
+            else:
+                next_action = _STAGE_ACTIONS.get(stage)
             if missing == ["quantity"] or set(missing) == {"quantity", "total"}:
                 # 只缺单件数量时给出可直接执行的下一步，而不是笼统的补齐证据。
                 next_action = (
@@ -1224,6 +1263,7 @@ def classify_purchase(
             "condition": product.specifications.get("verified_condition"),
             "delivery_region": product.specifications.get("verified_delivery_region"),
             "sku": dict(product.specifications.get("verified_sku_attributes") or {}),
+            "sku_option": product.specifications.get("verified_sku_option"),
             "packages": breakdown.packages if breakdown else None,
             "quantity": breakdown.quantity if breakdown else None,
             "requested_quantity": requested,

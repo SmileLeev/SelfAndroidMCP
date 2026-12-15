@@ -2054,3 +2054,139 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
     assert old["confirmed_price_accuracy"]["numerator"] == 3
     assert new["lowest_verified_price_hits"]["numerator"] == 13
     assert old["lowest_verified_price_hits"]["numerator"] == 3
+
+
+def _taobao_rtx3060_page(region: str, street: str):
+    """真实形态的淘宝 RTX 3060 12G 规格面板、配送摘要与地址弹层。"""
+    from PIL import Image
+
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from perception.ocr import OcrText
+    from tests.helpers import FakeDriver
+
+    image = Image.new("RGB", (1080, 2400), "white")
+    # 选中行的高亮底色，用来证明面板上被选中的是 12G 而不是 Ti 8G。
+    image.paste((234, 90, 10), (30, 1000, 260, 1080))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    png = buffer.getvalue()
+
+    def lines(items):
+        return [OcrText(text=text, confidence=0.99, bounds=bounds) for text, bounds in items]
+
+    panel = lines([
+        ("映众RTX3060 12G 黑金至尊随机发货", [40, 560, 700, 640]),
+        ("¥2639", [120, 700, 420, 780]),
+        ("有货", [60, 800, 200, 860]),
+        ("商品规格（29）", [20, 900, 400, 960]),
+        ("映众RTX3060 12G 黑金至尊随机发货 ¥2639", [30, 1000, 780, 1080]),
+        ("微星RTX3060Ti 8G ¥2639", [30, 1120, 780, 1200]),
+        (f"{street} ⋯1 包邮 预计5小时内发货", [760, 400, 1070, 470]),
+        ("立即购买", [400, 2250, 700, 2320]),
+    ])
+    address = lines([
+        ("收货地址", [430, 570, 650, 631]),
+        (region, [44, 830, 450, 873]),
+        (street, [44, 893, 730, 942]),
+    ])
+
+    class Driver(FakeDriver):
+        def screenshot(self, path: str | None = None) -> bytes:
+            return png
+
+    class Ocr:
+        def __init__(self) -> None:
+            self.script = [panel, address, panel]
+            self.calls = 0
+
+        def extract(self, image):
+            result = self.script[min(self.calls, 2)]
+            self.calls += 1
+            return result, None
+
+    class Perception:
+        def __init__(self) -> None:
+            self.ocr = Ocr()
+
+    driver = Driver("<hierarchy />")
+    device = DeviceController(driver)
+    adapter = TaobaoAdapter(device, sleep=lambda _: None, perception=Perception())
+    adapter._open_sku_panel = lambda: True
+    adapter.back_to_list = lambda: None
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao",
+        title="映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
+        shop_name="映众官方旗舰店",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    return adapter, device
+
+
+def _verify_rtx3060(adapter, device, region: str) -> dict:
+    from core.adb import ActivityIntent
+    from services.search import SearchService
+
+    device.foreground_intent = lambda: ActivityIntent(
+        "detail", "com.taobao.taobao", "com.taobao.taobao.TTDetailActivity",
+        "http://item.taobao.com/item.htm?id=123",
+    )
+    device.view_uri = lambda *_: True
+    service = SearchService({"taobao": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    return verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": region,
+            "unit": "张",
+        },
+    })
+
+
+def test_verify_price_gives_one_shot_rtx3060_order_with_the_verified_option():
+    """一次核价就给出 RTX 3060 12G 的可下单建议，并写明页面上真实的规格文案。"""
+    adapter, device = _taobao_rtx3060_page("杭州市 西湖区", "文三路测试街道88号")
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    assert [product["product_id"] for product in result["products"]] == ["123"]
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["sku"] == {"型号": "RTX 3060", "显存": "12GB"}
+    # 页面上有多品牌与 3060 Ti 8G 行，只回显已核实的那一行原始文案。
+    assert choice["sku_option"] == "映众RTX3060 12G 黑金至尊随机发货"
+    assert choice["delivery_region"] == "杭州市 西湖区"
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 1.0, "张")
+    assert (choice["unit_price"], choice["total"], choice["shipping"]) == (2639.0, 2639.0, 0.0)
+    action = purchase["next_action"]
+    for needle in (
+        "按已核实报价下单（映众官方旗舰店）",
+        "选择「映众RTX3060 12G 黑金至尊随机发货」",
+        "购买 1 件",
+        "共 1 张",
+        "¥2639.00",
+        "包邮",
+        "配送至 杭州市 西湖区",
+        "约合 ¥2639.00/张",
+    ):
+        assert needle in action
+
+
+def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():
+    """地址弹层显示另一个地区时，待确认项直接列出两个地区并给出改法。"""
+    adapter, device = _taobao_rtx3060_page("上海市 浦东新区", "文三路测试街道88号")
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert "delivery" in pending["missing"]
+    assert "上海市 浦东新区" in pending["checks"]["delivery"]
+    assert "杭州市西湖区" in pending["checks"]["delivery"]
+    assert "purchase.region" in purchase["next_action"]

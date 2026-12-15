@@ -16,6 +16,7 @@ from models.recommendation import PurchaseEvidence, sku_option_matches
 from models.sku import SKU
 from perception.ocr import OcrText
 from services.product_parser import PlatformProfile, product_id_from_url
+from services.recommendation import region_covers
 from services.sku_parser import gpu_board_brand
 
 _POPUP_CLOSE = ["关闭", "跳过", "以后再说", "我知道了"]
@@ -27,6 +28,17 @@ _SUBSIDY_PRICE = re.compile(r"平台(?:加补|补贴)后\s*" + _MONEY.pattern)
 _REFERENCE_PRICE = re.compile(r"[|｜一—-]?\s*优惠前\s*" + _MONEY.pattern)
 _TAOBAO_FREE_DELIVERY = re.compile(r"[\s|｜]包邮\s+预计[^\n]{1,18}(?:发货|送达)\s*$")
 _CONDITIONAL_PRICE = re.compile(r"券|会员|补贴|新人|预估|到手|定金|尾款|拼团|限购|起购|低至")
+_NON_REGION_WORDS = (
+    "园区", "小区", "社区", "校区", "景区", "厂区", "开发区", "工业区", "街区",
+)
+
+
+def _region_text(text: str) -> str | None:
+    """地址行以行政区划结尾时才当作地区，避免把园区楼栋当成配送地区。"""
+    compact = "".join(text.split())
+    if not compact or len(compact) > 24 or any(word in compact for word in _NON_REGION_WORDS):
+        return None
+    return text if re.search(r"(?:省|自治区|市|区|县|旗)$", compact) else None
 
 
 def _delivery_street(label: str) -> str | None:
@@ -42,24 +54,26 @@ def _delivery_street(label: str) -> str | None:
     return street if len(street) >= 8 else None
 
 
-def _address_is_pudong(lines: list[OcrText], street: str) -> bool:
+def _address_region(lines: list[OcrText], street: str) -> str | None:
+    """地址弹层里与配送摘要同一街道的唯一地址行，返回其上方的省市/区县行。"""
     headings = [line for line in lines if line.bounds and line.text.strip()
                 in {"收货地址", "选择收货地址", "选择地址"}]
     if len(headings) != 1:
-        return False
+        return None
     rows = [line for line in lines if line.bounds and line.bounds[1] > headings[0].bounds[3]]
     matches = [line for line in rows if street in "".join(line.text.split())]
     if len(matches) != 1:
-        return False
+        return None
     street_box = matches[0].bounds
     row_height = street_box[3] - street_box[1]
     preceding = [
         line for line in rows if 0 <= street_box[1] - line.bounds[3] <= row_height
         and abs(line.bounds[0] - street_box[0]) <= 20
     ]
-    return len(preceding) == 1 and bool(
-        re.search(r"上海(?:市)?\s*浦东新区", preceding[0].text)
-    )
+    if len(preceding) != 1:
+        return None
+    region = " ".join(preceding[0].text.split())
+    return _region_text(region)
 
 
 def _orange_pixel(red: int, green: int, blue: int) -> bool:
@@ -312,13 +326,19 @@ class TaobaoAdapter(BaseShoppingAdapter):
                 if selected is None or not sku_option_matches(selected.sku_id, prefix):
                     return detail, []
             if selected is not None and selected.available is not False:
-                if self._check_pudong_shipping(lines, selected):
-                    detail.specifications["delivery_region"] = "上海市浦东新区"
-                    detail.shipping = 0.0
-                    detail.purchase_evidence["delivery"] = PurchaseEvidence(
-                        status="confirmed", source="ocr", checked_at=now_cn(),
-                        reason="所选规格显示包邮及配送预计时间，地址摘要唯一匹配上海浦东新区",
-                    )
+                delivery = self._read_delivery_region(lines, selected)
+                if delivery is not None:
+                    observed, matched = delivery
+                    detail.specifications["delivery_region"] = observed
+                    if matched:
+                        detail.shipping = 0.0
+                        detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                            status="confirmed", source="ocr", checked_at=now_cn(),
+                            reason=(
+                                "所选规格显示包邮及配送预计时间，"
+                                f"地址摘要唯一匹配{observed}"
+                            ),
+                        )
         finally:
             if opened:
                 self.back_to_list()
@@ -377,9 +397,11 @@ class TaobaoAdapter(BaseShoppingAdapter):
         self._sleep(0.8)
         return self._activity_product_id(self.device.foreground_intent()) == item_id
 
-    def _check_pudong_shipping(self, lines: list[OcrText], sku: SKU) -> bool:
-        if self.perception is None or self.device.screen_size is None:
-            return False
+    def _read_delivery_region(self, lines: list[OcrText], sku: SKU) -> tuple[str, bool] | None:
+        """点击配送摘要核对目标地区的地址；返回页面地区与是否覆盖请求地区。"""
+        requested = self.purchase_region
+        if not requested or self.perception is None or self.device.screen_size is None:
+            return None
         width, height = self.device.screen_size
         banners = [
             line for line in lines if line.bounds
@@ -388,11 +410,11 @@ class TaobaoAdapter(BaseShoppingAdapter):
             and _TAOBAO_FREE_DELIVERY.search(line.text)
         ]
         if len(banners) != 1:
-            return False
+            return None
         banner = banners[0]
         street = _delivery_street(banner.text)
         if street is None:
-            return False
+            return None
         self._assert_foreground()
         x = int(width * 0.94)
         y = (banner.bounds[1] + banner.bounds[3]) // 2
@@ -402,19 +424,23 @@ class TaobaoAdapter(BaseShoppingAdapter):
         address_lines, error = self.perception.ocr.extract(self.device.screenshot())
         if error or not any(line.text.strip() in {"收货地址", "选择收货地址", "选择地址"}
                             for line in address_lines):
-            return False
+            return None
         try:
-            matches = _address_is_pudong(address_lines, street)
+            observed = _address_region(address_lines, street)
         finally:
             self.device.back()
             self._sleep(0.5)
-        if not matches:
-            return False
+        if observed is None:
+            return None
         image = self.device.screenshot()
         restored, error = self.perception.ocr.extract(image)
         reread = None if error else _visual_gpu_sku(image, restored)
-        return bool(reread and reread.sku_id == sku.sku_id and reread.available is sku.available
-                    and reread.price == sku.price and reread.price_verified == sku.price_verified)
+        if not (
+            reread and reread.sku_id == sku.sku_id and reread.available is sku.available
+            and reread.price == sku.price and reread.price_verified == sku.price_verified
+        ):
+            return None
+        return observed, region_covers(requested, observed)
 
     @staticmethod
     def _has_query_header(tree: UiTree, keyword: str) -> bool:

@@ -296,6 +296,9 @@ def tool_specs(
                     "pdd": f"https://mobile.yangkeduo.com/goods.html?goods_id={item_id}",
                 }[platform]
             adapter = _adapter(platform)
+            set_region = getattr(adapter, "set_purchase_region", None)
+            if set_region is not None:
+                set_region(request.region)
             service = get_service()
             package = adapter.profile.package_name
             if service.allowed_packages and package not in service.allowed_packages:

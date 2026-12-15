@@ -585,6 +585,10 @@ class SearchService:
         if not params.verify_sku:
             return products
 
+        if params.purchase is not None:
+            set_region = getattr(adapter, "set_purchase_region", None)
+            if set_region is not None:
+                set_region(params.purchase.region)
         keep: list[Product] = []
         attempts = coverage.verify_attempts if coverage is not None else 0
         limit = max(0, params.verify_limit)

@@ -123,7 +123,7 @@ def test_purchase_priority_prefers_3060_12g_over_3060_ti_listing():
 
 @pytest.mark.parametrize("district", ["浦东新区", "徐汇区"])
 def test_taobao_delivery_ignores_matching_street_behind_address_sheet(district):
-    from adapters.taobao import _address_is_pudong
+    from adapters.taobao import _address_region
     from perception.ocr import OcrText
 
     street = "样例街道测试门牌附近"
@@ -137,7 +137,156 @@ def test_taobao_delivery_ignores_matching_street_behind_address_sheet(district):
             ("上海市 浦东新区", [44, 1060, 451, 1098]),
         ]
     ]
-    assert _address_is_pudong(lines, street) == (district == "浦东新区")
+    assert _address_region(lines, street) == f"上海市 {district}"
+
+
+def test_taobao_delivery_ignores_a_non_region_line_above_the_street():
+    from adapters.taobao import _address_region
+    from perception.ocr import OcrText
+
+    street = "样例街道测试门牌附近"
+    lines = [
+        OcrText(text=text, confidence=0.99, bounds=bounds)
+        for text, bounds in [
+            ("收货地址", [430, 570, 650, 631]),
+            ("张江测试园区 3 号楼", [44, 830, 450, 873]),
+            (street, [44, 893, 730, 942]),
+        ]
+    ]
+    assert _address_region(lines, street) is None
+
+
+def _taobao_visual_page(region: str, street: str):
+    """搭一组真实形态的淘宝 3060 规格面板与地址弹层 OCR 行。"""
+    import io
+
+    from PIL import Image
+
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from perception.ocr import OcrText
+    from tests.helpers import FakeDriver
+
+    image = Image.new("RGB", (1080, 2400), "white")
+    image.paste((234, 90, 10), (30, 1000, 260, 1080))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    png = buffer.getvalue()
+
+    def lines(items):
+        return [OcrText(text=text, confidence=0.99, bounds=bounds) for text, bounds in items]
+
+    panel = lines([
+        ("映众RTX3060 12G 黑金至尊随机发货", [40, 560, 700, 640]),
+        ("¥2639", [120, 700, 420, 780]),
+        ("有货", [60, 800, 200, 860]),
+        ("商品规格（29）", [20, 900, 400, 960]),
+        ("映众RTX3060 12G 黑金至尊随机发货 ¥2639", [30, 1000, 780, 1080]),
+        ("微星RTX3060Ti 8G ¥2639", [30, 1120, 780, 1200]),
+        (f"{street} ⋯1 包邮 预计5小时内发货", [760, 400, 1070, 470]),
+        ("立即购买", [400, 2250, 700, 2320]),
+    ])
+    address = lines([
+        ("收货地址", [430, 570, 650, 631]),
+        (region, [44, 830, 450, 873]),
+        (street, [44, 893, 730, 942]),
+    ])
+
+    class Driver(FakeDriver):
+        def screenshot(self, path: str | None = None) -> bytes:
+            return png
+
+    class Ocr:
+        def __init__(self) -> None:
+            self.script = [panel, address, panel]
+            self.calls = 0
+
+        def extract(self, image):
+            lines_ = self.script[min(self.calls, 2)]
+            self.calls += 1
+            return lines_, None
+
+    class Perception:
+        def __init__(self) -> None:
+            self.ocr = Ocr()
+
+    driver = Driver("<hierarchy />")
+    adapter = TaobaoAdapter(
+        DeviceController(driver), sleep=lambda _: None, perception=Perception(),
+    )
+    adapter._open_sku_panel = lambda: True
+    adapter.back_to_list = lambda: None
+    return adapter, driver
+
+
+@pytest.mark.parametrize(("requested", "observed"), [
+    ("杭州市西湖区", "杭州市 西湖区"),
+    ("上海市浦东新区", "上海市 浦东新区"),
+])
+def test_taobao_delivery_confirms_the_requested_region(requested, observed):
+    from models.product import ProductDetail
+    from services.recommendation import collect_purchase_evidence
+
+    adapter, _ = _taobao_visual_page(observed, "文三路测试街道88号")
+    adapter.set_purchase_region(requested)
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡",
+    )
+    detail, skus = adapter.read_purchase_offer()
+    assert detail.specifications["delivery_region"] == observed
+    assert detail.shipping == 0.0
+    assert detail.purchase_evidence["delivery"].status == "confirmed"
+
+    product = Product(platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡")
+    request = PurchaseRequirements(
+        sku={"型号": "RTX 3060", "显存": "12GB"}, region=requested, unit="张",
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    assert product.purchase_evidence["delivery"].status == "confirmed"
+    assert product.specifications["verified_delivery_region"] == observed
+
+
+def test_taobao_delivery_keeps_a_mismatched_region_for_the_caller():
+    from models.product import ProductDetail
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    adapter, _ = _taobao_visual_page("上海市 浦东新区", "文三路测试街道88号")
+    adapter.set_purchase_region("杭州市西湖区")
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    detail, skus = adapter.read_purchase_offer()
+    assert detail.specifications["delivery_region"] == "上海市 浦东新区"
+    assert detail.shipping is None
+    assert "delivery" not in detail.purchase_evidence
+
+    product = Product(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    request = PurchaseRequirements(
+        sku={"型号": "RTX 3060", "显存": "12GB"}, region="杭州市西湖区",
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    _, result = classify_purchase([product], request, [])
+    (pending,) = result.pending
+    assert "delivery" in pending.missing
+    assert "上海市 浦东新区" in pending.checks["delivery"]
+    assert "杭州市西湖区" in pending.checks["delivery"]
+
+
+def test_taobao_delivery_is_not_read_without_a_requested_region():
+    from models.product import ProductDetail
+
+    adapter, driver = _taobao_visual_page("上海市 浦东新区", "文三路测试街道88号")
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡",
+    )
+    detail, skus = adapter.read_purchase_offer()
+    assert "delivery_region" not in detail.specifications
+    assert "delivery" not in detail.purchase_evidence
+    assert driver.clicks == []
 
 
 @pytest.mark.parametrize("separator", ["⋯1", ".|", "…｜"])
@@ -9632,3 +9781,29 @@ def test_purchase_packaging_suffix_before_a_multiplier_is_read(
     sku = SKU(sku_id="suffix-times", attributes={"规格": label})
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(("observed", "sku_id", "expected"), [
+    ("已选中RTX3060 12G 黑金至尊", "RTX3060 12G 黑金至尊", "RTX3060 12G 黑金至尊"),
+    (
+        "映众RTX3060 12G 黑金至尊 ¥2639",
+        "映众RTX3060 12G 黑金至尊 ¥2639",
+        "映众RTX3060 12G 黑金至尊",
+    ),
+    ("已选：索泰 RTX3060 TRB 12G，12GB", "已选：索泰 RTX3060 TRB 12G，12GB",
+     "索泰 RTX3060 TRB 12G，12GB"),
+    ("已选中RTX3060Ti 8G", "RTX3060 12G", None),
+    ("", "RTX3060 12G", None),
+])
+def test_verified_sku_option_echoes_only_the_matching_page_label(
+    observed: str, sku_id: str, expected: str | None,
+) -> None:
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import _observed_sku_option
+
+    detail = ProductDetail(
+        platform="taobao", title="RTX3060 显卡",
+        specifications={"observed_sku_prices": {"selected_sku": observed}},
+    )
+    assert _observed_sku_option(detail, SKU(sku_id=sku_id)) == expected

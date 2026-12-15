@@ -43,6 +43,11 @@ class BaseShoppingAdapter:
         self.sku_parser = sku_parser or SkuParser(self.profile)
         self.perception = perception
         self._sleep = sleep
+        self.purchase_region: str | None = None
+
+    def set_purchase_region(self, region: str | None) -> None:
+        """核价前记录目标收货地区；适配器只用它核对页面上的实际地址。"""
+        self.purchase_region = region
 
     # ---------- 生命周期 ----------
     def launch(self) -> bool:
