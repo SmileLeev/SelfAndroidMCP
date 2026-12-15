@@ -1409,6 +1409,8 @@ def result_next_action(
                     if omitted
                     else None
                 ),
+                # 已能下单时仍要说明哪个平台没检索完，避免把部分覆盖当成全平台比价。
+                blocked,
             )
             if note
         ) or None

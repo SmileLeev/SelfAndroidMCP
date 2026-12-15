@@ -523,6 +523,43 @@ def test_purchase_price_filter_uses_the_verified_offer_total() -> None:
     assert [item.reason for item in result.excluded] == ["price_above_max"]
 
 
+def test_verified_purchase_keeps_the_other_platform_block_reason() -> None:
+    """一个平台已核出可下单报价时，下一步仍要说明另一个平台没检索完。"""
+    from models.recommendation import PurchaseRequirements
+
+    class JdAdapter(FakeAdapter):
+        platform = "jd"
+
+        def get_product_list(self) -> list:
+            raise RuntimeError("京东要求完成安全验证")
+
+    database = Database(":memory:")
+    service = SearchService(
+        adapters={
+            "taobao": _verified_offer_adapter([("1199", "A4打印纸 80g", 80, 80, None)]),
+            "jd": JdAdapter(load_fixture("taobao_list.xml")),
+        },
+        repository=ProductRepository(database),
+        task_repository=TaskRepository(database),
+        sleep=lambda _: None,
+    )
+    result = service.search(
+        SearchParams(
+            platforms=["taobao", "jd"],
+            keyword="A4打印纸",
+            verify_limit=10,
+            purchase=PurchaseRequirements(sku={"规格": "A4"}, region="测试地区"),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "verified"
+    assert purchase.coverage["jd"].stop_reason == "manual_required"
+    action = purchase.next_action
+    assert action.startswith("按已核实报价下单")
+    assert "jd：需人工完成平台验证，完成后调用 resumeSearch 续采" in action
+
+
 def test_empty_purchase_result_names_the_budget_that_would_buy() -> None:
     """全部超预算时直接给出已核实最低总价，省掉一轮猜预算的试算。"""
     from models.recommendation import PurchaseRequirements
