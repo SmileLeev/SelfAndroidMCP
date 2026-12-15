@@ -1653,6 +1653,7 @@ def result_next_action(
     request: PurchaseRequirements | None = None,
     stock_limit: float | None = None,
     budget_floor: float | None = None,
+    conditional_floor: tuple[str, float] | None = None,
     direct_verify: bool = False,
 ) -> str | None:
     """按整体结果给出唯一下一步，避免只留下逐项原因。"""
@@ -1845,6 +1846,13 @@ def result_next_action(
                 f"所有已核实候选都超出预算；已核实最低总价 ¥{budget_floor:.2f}，"
                 f"可将 purchase.max_total 调整为 {budget_floor:.2f} 或以上后重试"
             )
+            if conditional_floor is not None:
+                # 需确认资格的更低总价也比预算高时，先确认资格比直接抬预算更省。
+                label, amount = conditional_floor
+                hint += (
+                    f"；若「{label}」资格可用则 ¥{amount:.2f} 即可成交，"
+                    "可先确认资格再按该价格重试"
+                )
         elif key == "sku":
             hint = _sku_empty_hint(request)
         else:
@@ -1905,6 +1913,7 @@ def classify_purchase(
     verified: list[Product] = []
     pending: list[PurchaseCandidate] = []
     budget_floor: float | None = None
+    conditional_floor: tuple[str, float] | None = None
     stock_limit: float | None = None
     now = datetime.now(UTC)
 
@@ -2008,6 +2017,14 @@ def classify_purchase(
                 # 只差预算时，这个已核实总价就是调高预算后可直接成交的数值。
                 if price is not None and (budget_floor is None or price < budget_floor):
                     budget_floor = price
+                breakdown = product.purchase_price
+                if breakdown is not None and breakdown.conditional_totals:
+                    label, amount = min(
+                        breakdown.conditional_totals.items(), key=lambda item: item[1]
+                    )
+                    if conditional_floor is None or amount < conditional_floor[1]:
+                        # 需确认资格的更低总价也比预算高时，先确认资格比直接抬预算更省。
+                        conditional_floor = (label, amount)
             elif rejected == ["stock"]:
                 # 只差库存时，把页面可购的整包数换算成采购单位再作为可成交数量。
                 value = product.specifications.get("observed_stock")
@@ -2181,6 +2198,7 @@ def classify_purchase(
         status, pending, excluded, request=request,
         stock_limit=stock_limit,
         budget_floor=budget_floor,
+        conditional_floor=conditional_floor,
         direct_verify=direct_verify,
     )
     if status == "verified":

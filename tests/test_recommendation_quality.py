@@ -3221,6 +3221,50 @@ def test_selected_option_text_that_covers_the_request_is_not_a_conflict() -> Non
         assert result.status == "empty", attributes
 
 
+def test_empty_budget_advice_names_a_cheaper_member_price() -> None:
+    """条件价也比预算高时，先确认资格比直接抬预算更省，空结果要把两条路径都写出。"""
+    from decimal import Decimal
+
+    from models.product import ProductDetail
+    from models.recommendation import PurchasePromotion
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    when = now_cn()
+    detail = ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 显卡", shop_name="映众旗舰店",
+        product_id="9", product_url="https://item.taobao.com/item.htm?id=9", shipping=0,
+        specifications={"delivery_region": "浙江省杭州市"},
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=when)
+            for key in ("delivery", "link")
+        },
+    )
+    sku = SKU(
+        sku_id="a", attributes={"显存": "12GB"}, price=2639, available=True,
+        stock_count=9, selected=True, price_verified=True,
+        purchase_promotions=[
+            PurchasePromotion(
+                label="会员价", kind="member_package_price", amount=Decimal("2500"),
+                eligible=None, checked_at=when,
+            )
+        ],
+    )
+    product = Product(
+        platform="taobao", title=detail.title, product_id="9",
+        product_url=detail.product_url, display_price=2639,
+    )
+    request = PurchaseRequirements(
+        sku={"显存": "12GB"}, quantity=1, unit="张", region="杭州", max_total=2400,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified and result.status == "empty"
+    assert "已核实最低总价 ¥2639.00" in result.next_action
+    assert "若「会员价」资格可用则 ¥2500.00 即可成交" in result.next_action
+
+
 def test_pending_member_price_names_the_condition_and_total() -> None:
     """只差会员资格时，下一步直接带出资格后的总价，而不是只说「确认优惠条件」。"""
     from decimal import Decimal
