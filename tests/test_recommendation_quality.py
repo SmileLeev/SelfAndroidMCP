@@ -3221,6 +3221,56 @@ def test_selected_option_text_that_covers_the_request_is_not_a_conflict() -> Non
         assert result.status == "empty", attributes
 
 
+def test_verified_advice_flags_a_cheaper_candidate_that_is_still_pending() -> None:
+    """已能下单时，页面价更低的待确认候选要让用户看见，避免把当前总价当成最低价。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    when = now_cn()
+
+    def build(pid: str, price: float, shipping: float | None, shop: str):
+        detail = ProductDetail(
+            platform="taobao", title="映众RTX3060 12G 显卡", shop_name=shop,
+            product_id=pid, product_url=f"https://item.taobao.com/item.htm?id={pid}",
+            shipping=shipping, specifications={"delivery_region": "浙江省杭州市"},
+            purchase_evidence={
+                key: PurchaseEvidence(status="confirmed", checked_at=when)
+                for key in ("delivery", "link")
+            },
+        )
+        sku = SKU(
+            sku_id="a", attributes={"显存": "12GB"}, price=price, available=True,
+            stock_count=9, selected=True, price_verified=True,
+        )
+        product = Product(
+            platform="taobao", title=detail.title, product_id=pid,
+            product_url=detail.product_url, display_price=price, shop_name=shop,
+        )
+        return product, detail, sku
+
+    request = PurchaseRequirements(
+        sku={"显存": "12GB"}, quantity=1, unit="张", region="杭州", max_total=9000,
+    )
+
+    def action_for(pending_price: float) -> str:
+        products = []
+        for pid, price, shipping, shop in (
+            ("1", 2639, 0, "映众旗舰店"), ("2", pending_price, None, "耕升专卖店"),
+        ):
+            product, detail, sku = build(pid, price, shipping, shop)
+            collect_purchase_evidence(product, detail, [sku], request)
+            products.append(product)
+        verified, result = classify_purchase(products, request, [])
+        assert verified and result.pending
+        return result.next_action
+
+    cheaper = action_for(2599)
+    assert "另有 1 个候选待确认（其中「耕升专卖店」页面价 ¥2599.00 低于该总价）" in cheaper
+    # 待确认候选更贵时不必提示，避免噪音。
+    assert "¥2699.00 低于该总价" not in action_for(2699)
+
+
 def test_empty_budget_advice_names_a_cheaper_member_price() -> None:
     """条件价也比预算高时，先确认资格比直接抬预算更省，空结果要把两条路径都写出。"""
     from decimal import Decimal

@@ -1643,6 +1643,24 @@ def verified_next_action(
     return f"{instruction}；{notes}" if notes else instruction
 
 
+def _cheaper_pending(
+    pending: list[PurchaseCandidate], chosen_total: float | None
+) -> tuple[str, float] | None:
+    """待确认候选的页面价低于已核实总价时，返回该店铺与价格，避免把当前报价当成最低价。"""
+    if chosen_total is None:
+        return None
+    cheaper = [
+        item
+        for item in pending
+        if item.product.display_price is not None
+        and 0 < item.product.display_price < chosen_total
+    ]
+    if not cheaper:
+        return None
+    item = min(cheaper, key=lambda candidate: candidate.product.display_price or 0)
+    return (item.product.shop_name or item.product.title), item.product.display_price or 0
+
+
 def result_next_action(
     status: str,
     pending: list[PurchaseCandidate],
@@ -1654,6 +1672,7 @@ def result_next_action(
     stock_limit: float | None = None,
     budget_floor: float | None = None,
     conditional_floor: tuple[str, float] | None = None,
+    chosen_total: float | None = None,
     direct_verify: bool = False,
 ) -> str | None:
     """按整体结果给出唯一下一步，避免只留下逐项原因。"""
@@ -1670,13 +1689,23 @@ def result_next_action(
         else ""
     )
     if status == "verified":
+        cheaper = _cheaper_pending(pending, chosen_total)
         return "；".join(
             note
             for note in (
                 hidden_choices,
                 (
-                    # 已展示的待确认项同样要露出来，否则更便宜的候选可能被下单动作盖住。
-                    f"另有 {len(pending)} 个候选待确认，可按 pending 的 checks 复核后再比较"
+                    # 已展示的待确认项同样要露出来，否则更便宜的候选可能被下单动作盖住；
+                    # 页面价更低时把店铺和价格写在同一句里，避免把当前报价当成最低价。
+                    (
+                        f"另有 {len(pending)} 个候选待确认"
+                        + (
+                            f"（其中「{cheaper[0]}」页面价 ¥{cheaper[1]:.2f} 低于该总价）"
+                            if cheaper
+                            else ""
+                        )
+                        + "，可按 pending 的 checks 复核后再比较"
+                    )
                     if pending
                     else None
                 ),
@@ -2199,6 +2228,7 @@ def classify_purchase(
         stock_limit=stock_limit,
         budget_floor=budget_floor,
         conditional_floor=conditional_floor,
+        chosen_total=choices[0].total if status == "verified" and choices else None,
         direct_verify=direct_verify,
     )
     if status == "verified":

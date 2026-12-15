@@ -150,6 +150,11 @@ class SearchService:
                 request=params.purchase,
                 stock_limit=purchase.stock_limit,
                 budget_floor=purchase.budget_floor,
+                chosen_total=(
+                    purchase.choices[0].total
+                    if purchase.status == "verified" and purchase.choices
+                    else None
+                ),
             )
             if purchase.status == "verified" and purchase.choices:
                 # 截断后重算提示会丢掉下单动作，这里按保留的首条报价重新写回。
