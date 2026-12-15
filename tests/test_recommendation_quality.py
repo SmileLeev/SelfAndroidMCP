@@ -1945,6 +1945,36 @@ def test_missing_link_action_only_offers_verify_price_when_the_link_is_usable() 
     assert "用商品链接调用 verifyPrice" not in action
 
 
+def test_multiple_missing_evidence_still_names_each_next_step() -> None:
+    """同时缺数量、总价与售后时，也要逐项给出动作，而不是没有下一步。"""
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="测试报价",
+        product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+        actual_price=10,
+        purchase_evidence=_confirmed_purchase_evidence(
+            "identity", "sku", "stock", "delivery", "link"
+        ),
+    )
+
+    _, result = classify_purchase(
+        [product],
+        PurchaseRequirements(
+            quantity=25, unit="板", region="测试地区", service_tags=["七天无理由"]
+        ),
+        [],
+    )
+
+    (candidate,) = result.pending
+    assert set(candidate.missing) == {"quantity", "total", "service:七天无理由"}
+    action = candidate.next_action or ""
+    assert "单件数量" in action and "七天无理由" in action and "重新核价" in action
+    assert action in (result.next_action or "")
+
+
 def test_missing_identity_action_without_a_link_asks_for_a_new_scan() -> None:
     from services.recommendation import classify_purchase
 

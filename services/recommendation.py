@@ -88,6 +88,33 @@ def _revalidatable_link(product: Product) -> bool:
     return url.scheme == "https" and bool(url.hostname)
 
 
+_MISSING_KEY_ACTIONS = {
+    "identity": "用商品链接调用 verifyPrice 复核是否为同一商品",
+    "sku": "在详情页选择要求的规格后重新核价，或调整 purchase.sku",
+    "stock": "在规格面板确认目标规格有货，或减少 purchase.quantity",
+    "delivery": "确认目标地区可配送并读取运费，或更换 purchase.region",
+    "link": "用商品链接调用 verifyPrice 复核该商品",
+    "total": "核对所需件数、实际价格和运费",
+    "quantity": "在规格面板确认单件数量后用 verifyPrice 复核；也可改用按件计数的单位",
+    "condition": "在详情页确认商品新旧状态，或调整 purchase.condition",
+    "promotion_eligibility": "确认账户满足优惠条件后重试核价",
+}
+
+
+def _composed_action(missing: set[str]) -> str:
+    """多类证据同时缺失时，按缺口逐项给出可执行动作，而不是不给下一步。"""
+    root = [key for key in sorted(missing) if key != "total"] or ["total"]
+    actions: list[str] = []
+    for key in root:
+        if key.startswith("service:"):
+            action = f"核对详情页是否提供「{key.removeprefix('service:')}」"
+        else:
+            action = _MISSING_KEY_ACTIONS.get(key)
+        if action is not None and action not in actions:
+            actions.append(action)
+    return "；".join(actions) + "，然后重新核价"
+
+
 def _missing_action(
     missing: set[str], request: PurchaseRequirements, product: Product
 ) -> str | None:
@@ -120,6 +147,8 @@ def _missing_action(
         return "在详情页确认商品新旧状态，或调整 purchase.condition 后重试"
     if missing == {"promotion_eligibility"}:
         return "确认账户满足优惠条件后重试核价"
+    if missing:
+        return _composed_action(missing)
     return None
 
 
@@ -1112,6 +1141,7 @@ def classify_purchase(
         else:
             product.price_verified = True
             verified.append(product)
+
     def supply_overage(product: Product) -> float:
         breakdown = product.purchase_price
         if breakdown is None or breakdown.unit is None:
