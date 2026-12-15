@@ -523,6 +523,57 @@ def test_purchase_price_filter_uses_the_verified_offer_total() -> None:
     assert [item.reason for item in result.excluded] == ["price_above_max"]
 
 
+def test_verified_purchase_keeps_the_one_shot_order_instruction() -> None:
+    """采购检索已核实后同样要给一次执行就够用的下单动作，而不是只留下报价。"""
+    from models.recommendation import PurchaseRequirements
+
+    service, _, _ = _service(_verified_offer_adapter([
+        ("1199", "A4打印纸 80g", 80, 80, None),
+    ]))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            verify_limit=10,
+            purchase=PurchaseRequirements(
+                sku={"规格": "A4"}, region="测试地区", quantity=1, unit="包",
+            ),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "verified"
+    assert purchase.next_action is not None
+    assert purchase.next_action.startswith("按已核实报价下单")
+    for needle in ("选择「A4」", "购买 1 件", "总价 ¥80.00", "包邮"):
+        assert needle in purchase.next_action
+
+
+def test_verified_purchase_instruction_keeps_the_limit_note() -> None:
+    """截断只藏起其余报价时，提示仍先给出可照做的下单动作。"""
+    from models.recommendation import PurchaseRequirements
+
+    service, _, _ = _service(_verified_offer_adapter([
+        ("1199", "A4打印纸 80g 甲店", 80, 80, None),
+        ("1201", "A4打印纸 80g 乙店", 90, 90, None),
+    ]))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            limit=1,
+            verify_limit=10,
+            purchase=PurchaseRequirements(sku={"规格": "A4"}, region="测试地区"),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "verified"
+    assert purchase.choices_omitted == 1
+    assert purchase.next_action.startswith("按已核实报价下单")
+    assert "因 limit 未展示" in purchase.next_action
+
+
 def test_verified_result_reports_pending_items_hidden_by_limit() -> None:
     from models.recommendation import PurchaseEvidence, PurchaseRequirements
 

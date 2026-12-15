@@ -33,6 +33,7 @@ from services.recommendation import (
     offer_is_fresh,
     result_next_action,
     verification_priority,
+    verified_next_action,
 )
 from services.task_control import TaskCancelled, TaskControl, TaskPaused
 from storage.repository import (
@@ -148,6 +149,13 @@ class SearchService:
                 coverage,
                 request=params.purchase,
             )
+            if purchase.status == "verified" and purchase.choices:
+                # 截断后重算提示会丢掉下单动作，这里按保留的首条报价重新写回。
+                purchase.next_action = verified_next_action(
+                    purchase.choices,
+                    products[0].specifications.get("purchase_stock"),
+                    purchase.next_action,
+                )
         else:
             sort_by = params.sort_by or "unit_price"
             products = Comparator().compare(all_products, sort_by, excluded=excluded).products

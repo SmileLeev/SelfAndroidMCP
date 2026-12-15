@@ -1139,6 +1139,16 @@ def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
     return "：".join([head, "；".join(parts)])
 
 
+def verified_next_action(
+    choices: list[PurchaseChoice], stock: int | None, notes: str | None = None
+) -> str:
+    """已核实结果的唯一下一步：把首条报价写成可直接照做的动作，再附其余提示。"""
+    instruction = _order_instruction(choices[0], stock)
+    if len(choices) > 1:
+        instruction += f"；另有 {len(choices) - 1} 个已核实报价，可按总价比较后再下单"
+    return f"{instruction}；{notes}" if notes else instruction
+
+
 def result_next_action(
     status: str,
     pending: list[PurchaseCandidate],
@@ -1484,12 +1494,9 @@ def classify_purchase(
     next_action = result_next_action(status, pending, excluded, request=request)
     if status == "verified":
         # 已能一次下单时，把首条报价写成可直接照做的动作，再附上未展示项的提示。
-        instruction = _order_instruction(
-            choices[0], verified[0].specifications.get("purchase_stock")
+        next_action = verified_next_action(
+            choices, verified[0].specifications.get("purchase_stock"), next_action
         )
-        if len(choices) > 1:
-            instruction += f"；另有 {len(choices) - 1} 个已核实报价，可按总价比较后再下单"
-        next_action = f"{instruction}；{next_action}" if next_action else instruction
     return verified, PurchaseResult(
         status=status,
         pending=pending,
