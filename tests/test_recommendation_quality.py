@@ -4549,12 +4549,15 @@ def test_pending_summary_also_names_the_rejected_candidates() -> None:
             ExcludedItem(reason="purchase:budget"),
             ExcludedItem(reason="purchase:stock"),
             ExcludedItem(reason="price_above_max"),
+            ExcludedItem(reason="weight_mismatch"),
         ],
     )
 
     assert "1 个候选均待确认" in action
     assert "另有 2 个候选已排除" in action
     assert "超出预算" in action and "库存不足" in action
+    # 被本地 filters 挡掉的候选也要在待确认说明里露出来。
+    assert "另有候选未通过本地筛选（价格高于上限、重量不符）" in action
     assert "price_above_max" not in action
     assert result_next_action("pending", pending, []) == "1 个候选均待确认：确认运费后重试"
 

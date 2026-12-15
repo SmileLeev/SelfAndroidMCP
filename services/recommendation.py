@@ -1477,6 +1477,12 @@ def result_next_action(
         else None
     )
     blocked = _coverage_action(coverage)
+    filtered = _filtered_reason_labels(excluded)
+    filtered_note = (
+        f"；另有候选未通过本地筛选（{'、'.join(filtered)}），可放宽 filters 后重试"
+        if filtered
+        else ""
+    )
     if status == "verified":
         return "；".join(
             note
@@ -1523,6 +1529,7 @@ def result_next_action(
             summary += f"；另有 {omitted} 个待确认项因 limit 未展示"
         if hidden_choices:
             summary += f"；{hidden_choices}"
+        summary += filtered_note
         if blocked:
             summary += f"；{blocked}"
         return summary
@@ -1535,7 +1542,7 @@ def result_next_action(
                 f"已扫描到 {omitted} 个待确认候选，但因 limit 未展示；"
                 "提高 limit 后重试，或按 verifyPrice 复核候选链接"
             )
-        return "；".join(notes)
+        return "；".join(notes) + filtered_note
     counts = _purchase_reason_counts(excluded)
     if _only_mixed_stock_and_budget(excluded):
         # 两项都缺的候选单独调哪一项都成交不了，直接把两个可执行调整一起给出。
@@ -1543,6 +1550,7 @@ def result_next_action(
             "没有可下单候选：候选同时库存不足且超出预算，单独调低采购量或调高预算都不够；"
             "可同时调整 purchase.quantity 与 purchase.max_total 后重试，"
             "或改选同款其他规格、卖家"
+            + filtered_note
             + (f"；另有 {blocked}" if blocked else "")
         )
     for key, _ in counts.most_common():
@@ -1590,18 +1598,14 @@ def result_next_action(
             return (
                 f"没有可下单候选：{hint}"
                 + _other_reason_note(counts, key)
+                + filtered_note
                 + (f"；另有 {blocked}" if blocked else "")
             )
-    filtered = _filtered_reason_labels(excluded)
     if blocked:
-        note = f"没有可下单候选：{blocked}"
-        return note + (f"；另有候选未通过本地筛选（{'、'.join(filtered)}）" if filtered else "")
+        return f"没有可下单候选：{blocked}" + filtered_note
     if counts:
-        note = "没有可下单候选：候选均在核价阶段未通过，可调整采购条件后重试"
-        return note + (
-            f"；另有候选未通过本地筛选（{'、'.join(filtered)}），可放宽 filters 后重试"
-            if filtered
-            else ""
+        return (
+            "没有可下单候选：候选均在核价阶段未通过，可调整采购条件后重试" + filtered_note
         )
     if filtered:
         # 候选是被本地 filter 挡掉的，不能报成「未扫描到商品」让调用方重新检索。
