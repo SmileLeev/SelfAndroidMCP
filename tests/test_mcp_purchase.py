@@ -2230,6 +2230,22 @@ def test_verify_price_gives_one_shot_rtx3060_order_with_the_verified_option():
         assert needle in action
 
 
+def test_verify_price_empty_stock_hint_drops_the_impossible_quantity_step():
+    """一次核价遇到无货时，提示不再建议把 1 件减得更少。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock="无货",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    assert result["purchase"]["status"] == "empty"
+    (item,) = result["excluded"]
+    assert item["reason"] == "purchase:stock"
+    action = result["purchase"]["next_action"]
+    assert "目标规格无货" in action
+    assert "减少 purchase.quantity" not in action
+
+
 def test_verify_price_reports_the_used_state_of_the_3060_in_the_order_advice():
     """没传采购条件时，标题写明的「二手」也要出现在可下单建议里。"""
     adapter, device = _taobao_rtx3060_page(

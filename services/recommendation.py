@@ -1004,6 +1004,15 @@ _EMPTY_HINTS = {
     "promotion_eligibility": "候选只有满足优惠资格才在预算内，可确认账户资格后重试",
 }
 
+# 采购量已是最小 1 件时，「减少 purchase.quantity」无法执行，改为可执行的替代动作。
+_EMPTY_STOCK_HINTS = {
+    True: (
+        "候选目标规格无货或库存不足，"
+        "可改选同款其他规格、放宽采购条件或更换关键词后重试"
+    ),
+    False: _EMPTY_HINTS["stock"],
+}
+
 
 _COVERAGE_ACTIONS = {
     "time_budget": "因时间预算用完未完成检索，可提高 purchase.timeout_seconds 后重试",
@@ -1077,6 +1086,7 @@ def result_next_action(
     omitted: int = 0,
     choices_omitted: int = 0,
     coverage: dict[str, PurchaseCoverage] | None = None,
+    request: PurchaseRequirements | None = None,
 ) -> str | None:
     """按整体结果给出唯一下一步，避免只留下逐项原因。"""
     hidden_choices = (
@@ -1136,6 +1146,10 @@ def result_next_action(
     for key, _ in counts.most_common():
         if key.startswith("service:"):
             hint = "候选均不满足售后条件，可放宽 purchase.services 后重试"
+        elif key == "stock":
+            hint = _EMPTY_STOCK_HINTS.get(
+                request is not None and request.quantity == 1, _EMPTY_HINTS[key]
+            )
         else:
             hint = _EMPTY_HINTS.get(key)
         if hint:
@@ -1399,7 +1413,7 @@ def classify_purchase(
         for rank, product in enumerate(verified, 1)
     ]
     status = "verified" if verified else "pending" if pending else "empty"
-    next_action = result_next_action(status, pending, excluded)
+    next_action = result_next_action(status, pending, excluded, request=request)
     if status == "verified":
         # 已能一次下单时，把首条报价写成可直接照做的动作，再附上未展示项的提示。
         instruction = _order_instruction(

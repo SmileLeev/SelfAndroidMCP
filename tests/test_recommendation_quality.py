@@ -2383,6 +2383,33 @@ def test_unread_specification_leads_the_multi_gap_action() -> None:
     assert "减少 purchase.quantity" not in action
 
 
+def test_empty_stock_hint_does_not_ask_to_reduce_a_single_unit_order() -> None:
+    """采购 1 张时无货的空结果提示不再建议减少 purchase.quantity。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:stock")],
+        request=PurchaseRequirements(quantity=1),
+    )
+
+    assert "目标规格无货" in action
+    assert "减少 purchase.quantity" not in action
+    assert "改选同款其他规格" in action
+
+
+def test_empty_stock_hint_keeps_the_quantity_option_for_a_bulk_order() -> None:
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:stock")],
+        request=PurchaseRequirements(quantity=4),
+    )
+
+    assert "减少 purchase.quantity" in action
+
+
 @pytest.mark.parametrize("stage", ["verify_budget", "time_budget"])
 def test_budget_stage_actions_do_not_assume_a_resumable_task(stage: str) -> None:
     from services.recommendation import classify_purchase

@@ -388,7 +388,7 @@ def tool_specs(
                 )
                 verified, report = [], PurchaseResult(
                     status="empty",
-                    next_action=result_next_action("empty", [], excluded),
+                    next_action=result_next_action("empty", [], excluded, request=request),
                 )
             else:
                 verified, report = classify_purchase([product], request, excluded)
