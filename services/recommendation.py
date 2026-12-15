@@ -1112,10 +1112,18 @@ def classify_purchase(
         else:
             product.price_verified = True
             verified.append(product)
+    def supply_overage(product: Product) -> float:
+        breakdown = product.purchase_price
+        if breakdown is None or breakdown.unit is None:
+            return 0.0
+        return max(0.0, breakdown.quantity - request.quantity)
+
     verified.sort(
         key=lambda product: (
             product.actual_price or 0,
             -len(preferred(product)),
+            # 同价且同等售后时，优先买整包后多出更少的规格，避免只为凑单多买。
+            supply_overage(product),
             stable_key(product),
         )
     )

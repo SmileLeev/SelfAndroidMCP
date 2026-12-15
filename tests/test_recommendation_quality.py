@@ -4415,6 +4415,81 @@ def test_purchase_split_middle_box_chain_becomes_a_one_shot_orderable_offer() ->
     assert (choice.unit_price, choice.total) == (20, 240)
 
 
+def test_purchase_equal_total_prefers_the_pack_with_less_over_supply() -> None:
+    """总价相同时优先更贴近需求量的规格，避免为凑单多买。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=5, unit="片", region="测试地区")
+    products = []
+    for product_id, label in (("100", "10片/盒"), ("200", "6片/盒")):
+        url = f"https://item.taobao.com/item.htm?id={product_id}"
+        product = Product(
+            platform="taobao", title=f"示例商品 {label}", product_id=product_id,
+            product_url=url,
+        )
+        detail = ProductDetail(
+            platform="taobao", title=f"示例商品 {label}", product_id=product_id,
+            product_url=url, shipping=0,
+            specifications={"delivery_region": "测试地区"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        sku = SKU(
+            sku_id=product_id, attributes={"规格": label},
+            selected=True, available=True, price=6, price_verified=True,
+        )
+        collect_purchase_evidence(product, detail, [sku], request)
+        products.append(product)
+
+    verified, result = classify_purchase(products, request, [])
+
+    assert len(verified) == 2 and not result.pending
+    first, second = result.choices
+    assert (first.product_id, first.quantity, first.over_supply) == ("200", 6, 1)
+    assert second.product_id == "100" and second.over_supply == 5
+
+
+def test_purchase_cheaper_total_outranks_less_over_supply() -> None:
+    """价格不同时仍先比总价，不能为了少买而选更贵的方案。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    request = PurchaseRequirements(quantity=5, unit="片", region="测试地区")
+    products = []
+    for product_id, label, price in (("100", "6片/盒", 6), ("200", "10片/盒", 5)):
+        url = f"https://item.taobao.com/item.htm?id={product_id}"
+        product = Product(
+            platform="taobao", title=f"示例商品 {label}", product_id=product_id,
+            product_url=url,
+        )
+        detail = ProductDetail(
+            platform="taobao", title=f"示例商品 {label}", product_id=product_id,
+            product_url=url, shipping=0,
+            specifications={"delivery_region": "测试地区"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        sku = SKU(
+            sku_id=product_id, attributes={"规格": label},
+            selected=True, available=True, price=price, price_verified=True,
+        )
+        collect_purchase_evidence(product, detail, [sku], request)
+        products.append(product)
+
+    verified, result = classify_purchase(products, request, [])
+
+    assert len(verified) == 2 and not result.pending
+    assert result.choices[0].product_id == "200"
+    assert result.choices[0].total == 5
+
+
 @pytest.mark.parametrize(
     ("quantity", "packages", "purchased", "over_supply"),
     [
