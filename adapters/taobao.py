@@ -86,10 +86,81 @@ def _orange_pixel(red: int, green: int, blue: int) -> bool:
 
 
 _STOCK_LABELS = {"有货", "缺货", "无货", "售罄"}
+_SUBSIDY_LABEL = re.compile(r"平台(?:加补|补贴)后")
+_REFERENCE_LABEL = re.compile(r"(?:优惠前|原价|划线价)(?:参考价)?")
+
+
+def _struck_through(image, bounds: tuple[int, int, int, int]) -> bool:
+    """划线价：数字中间被一条横线整行贯穿，普通售价没有这条线。"""
+    left, top, right, bottom = bounds
+    if right - left < 20 or bottom - top < 10:
+        return False
+    crop = image.crop((left, top, right, bottom))
+    pixels = crop.load()
+    width, height = crop.size
+    for y in range(height // 4, height * 3 // 4):
+        run = longest = 0
+        for x in range(width):
+            if min(pixels[x, y]) < 235:
+                run += 1
+                longest = max(longest, run)
+            else:
+                run = 0
+        if longest >= width * 0.7:
+            return True
+    return False
+
+
+def _row_quote(lines: list[OcrText], label: OcrText) -> str | None:
+    """标签右侧同一行的唯一裸金额，如「优惠前」旁边的「¥4789」。"""
+    bounds = label.bounds
+    if bounds is None:
+        return None
+    left, top, right, bottom = bounds
+    height = max(bottom - top, 1)
+    quotes = [
+        line for line in lines if line.bounds and line is not label
+        and 0 <= line.bounds[0] - right <= 3 * height
+        and abs(line.bounds[1] - top) <= height * 0.6
+        and _MONEY.fullmatch(line.text.strip())
+    ]
+    return quotes[0].text.strip() if len(quotes) == 1 else None
+
+
+def _panel_quote(image, header: list[OcrText]) -> tuple[Decimal, bool] | None:
+    """面板顶部的成交价及其是否为普通售价；划线价与「优惠前」金额只是参考价。"""
+    quotes: dict[Decimal, OcrText] = {}
+    roles: dict[Decimal, str] = {}
+    for line in header:
+        text = line.text.strip()
+        if match := _MONEY.fullmatch(text):
+            quotes[_money_key(match[1])] = line
+        elif match := _SUBSIDY_PRICE.fullmatch(text):
+            roles[_money_key(match[1])] = "subsidy"
+        elif match := _REFERENCE_PRICE.fullmatch(text):
+            roles[_money_key(match[1])] = "reference"
+    for label in header:
+        text = label.text.strip().rstrip("：:")
+        role = (
+            "subsidy" if _SUBSIDY_LABEL.fullmatch(text)
+            else "reference" if _REFERENCE_LABEL.fullmatch(text) else None
+        )
+        if role is not None and (amount := _row_quote(header, label)) is not None:
+            roles[_money_key(amount)] = role
+    for amount, line in quotes.items():
+        if amount not in roles and line.bounds and _struck_through(image, line.bounds):
+            roles[amount] = "reference"
+    candidates = (set(quotes) | {amount for amount, role in roles.items() if role == "subsidy"}) - {
+        amount for amount, role in roles.items() if role == "reference"
+    }
+    if len(candidates) != 1:
+        return None
+    amount = candidates.pop()
+    return amount, roles.get(amount) != "subsidy"
 
 
 def _visual_outlined_sku(
-    image, lines: list[OcrText], header: list[OcrText], top: int, amount: str,
+    image, lines: list[OcrText], header: list[OcrText], top: int, amount: str | Decimal,
     *, unconditional: bool,
 ) -> SKU | None:
     """描边选中的规格行；价格与型号分成两段 OCR 行时，库存与普通价仍按面板核对。"""
@@ -181,46 +252,36 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
     if panel is None:
         return None
     top, header = panel
-    prices = {
-        _money_key(match[1]) for line in header
-        if (match := _MONEY.fullmatch(line.text.strip()))
-    }
-    if len(prices) != 1:
-        subsidies = {
-            match[1] for line in header if (match := _SUBSIDY_PRICE.fullmatch(line.text.strip()))
-        }
-        if not prices and len(subsidies) == 1:
-            with Image.open(BytesIO(png)) as source:
-                return _visual_outlined_sku(
-                    source.convert("RGB"), lines, header, top, subsidies.pop(),
-                    unconditional=False,
-                )
-        return None
-    option_price = prices.pop()
-    selected = []
     with Image.open(BytesIO(png)) as source:
         image = source.convert("RGB")
-        for line in lines:
-            bounds = line.bounds
-            if not bounds or bounds[1] <= top or bounds[3] >= image.height * 0.9:
-                continue
-            models = list(_GPU.finditer(line.text))
-            if (
-                len(models) != 1
-                or [_money_key(value) for value in _MONEY.findall(line.text)]
-                != [option_price]
-                or _CAPACITY.findall(line.text) != [models[0][3]]
-                or re.search(r"[/／]\s*\d{4}", line.text)
-            ):
-                continue
-            crop = image.crop(tuple(bounds))
-            area = crop.width * crop.height
-            colors = crop.getcolors(maxcolors=area) or []
-            orange = sum(count for count, rgb in colors if _orange_pixel(*rgb))
-            if area and orange / area >= 0.055:
-                selected.append((line, models[0]))
+    quote = _panel_quote(image, header)
+    if quote is None:
+        return None
+    option_price, unconditional = quote
+    selected = []
+    for line in lines:
+        bounds = line.bounds
+        if not bounds or bounds[1] <= top or bounds[3] >= image.height * 0.9:
+            continue
+        models = list(_GPU.finditer(line.text))
+        if (
+            len(models) != 1
+            or [_money_key(value) for value in _MONEY.findall(line.text)]
+            != [option_price]
+            or _CAPACITY.findall(line.text) != [models[0][3]]
+            or re.search(r"[/／]\s*\d{4}", line.text)
+        ):
+            continue
+        crop = image.crop(tuple(bounds))
+        area = crop.width * crop.height
+        colors = crop.getcolors(maxcolors=area) or []
+        orange = sum(count for count, rgb in colors if _orange_pixel(*rgb))
+        if area and orange / area >= 0.055:
+            selected.append((line, models[0]))
     if not selected:
-        return _visual_outlined_sku(image, lines, header, top, option_price, unconditional=True)
+        return _visual_outlined_sku(
+            image, lines, header, top, option_price, unconditional=unconditional,
+        )
     if len(selected) != 1:
         return None
     option, match = selected[0]
@@ -231,7 +292,7 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
     footer = [line.text.strip() for line in lines if line.bounds
               and line.bounds[1] >= image.height * 0.8]
     ordinary_price = (
-        available is True and footer.count("立即购买") == 1
+        unconditional and available is True and footer.count("立即购买") == 1
         and not any(_CONDITIONAL_PRICE.search(line.text) for line in (*header, option))
         and not any(_CONDITIONAL_PRICE.search(label) for label in footer)
     )

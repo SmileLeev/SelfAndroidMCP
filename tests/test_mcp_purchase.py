@@ -2062,9 +2062,11 @@ def _taobao_rtx3060_page(
     title: str = "映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
     price: str = "¥2639",
     *, split_price: bool = False, price_label: str = "",
+    reference_price: str | None = None, reference_label: bool = False,
+    reference_struck: bool = True,
 ):
     """真实形态的淘宝 RTX 3060 12G 规格面板、配送摘要与地址弹层。"""
-    from PIL import Image
+    from PIL import Image, ImageDraw
 
     from adapters.taobao import TaobaoAdapter
     from core.device import DeviceController
@@ -2072,6 +2074,14 @@ def _taobao_rtx3060_page(
     from tests.helpers import FakeDriver
 
     image = Image.new("RGB", (1080, 2400), "white")
+    draw = ImageDraw.Draw(image)
+    if reference_price:
+        # 面板右上方一行灰色参考价；真实页面用删除线或「优惠前」标签标明它不是成交价。
+        if reference_label:
+            draw.text((450, 720), "优惠前", fill=(150, 150, 150))
+        draw.text((590, 720), reference_price, fill=(150, 150, 150))
+        if reference_struck:
+            draw.line((580, 740, 780, 740), fill=(150, 150, 150), width=4)
     if split_price:
         # 型号与价格是两段 OCR 行时，选中行只剩上下两条橙色描边。
         image.paste((234, 90, 10), (30, 990, 820, 1000))
@@ -2099,6 +2109,8 @@ def _taobao_rtx3060_page(
     panel = lines([
         (header or option, [40, 560, 700, 640]),
         (f"{price_label}{price}", [120, 700, 420, 780]),
+        *([("优惠前", [440, 700, 560, 780])] if reference_price and reference_label else []),
+        *([(reference_price, [580, 700, 780, 780])] if reference_price else []),
         ("有货", [60, 800, 200, 860]),
         ("商品规格（29）", [20, 900, 400, 960]),
         *rows,
@@ -2282,6 +2294,74 @@ def test_verify_price_orders_the_thousands_separator_price_of_a_3060_panel():
     (choice,) = purchase["choices"]
     assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
     assert "¥2639.00" in purchase["next_action"]
+
+
+def test_verify_price_orders_the_3060_panel_with_a_struck_reference_price():
+    """面板另有一行划掉的 ¥4,789 原价时，仍按 ¥2,639 普通售价一次给出可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", reference_price="¥4789",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["sku"] == {"型号": "RTX 3060", "显存": "12GB"}
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+    assert "¥2639.00" in purchase["next_action"]
+
+
+def test_verify_price_orders_the_3060_panel_with_a_split_reference_label():
+    """「优惠前」标签与金额分成两段 OCR 行时，右侧金额是参考价，成交价仍是 ¥2,639。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        reference_price="¥4789", reference_label=True,
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    (choice,) = purchase["choices"]
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+
+
+def test_verify_price_keeps_a_subsidy_panel_with_a_struck_reference_pending():
+    """加补价与划线原价同时出现时，只识别所选规格并保持待确认，不把任一金额当成普通售价。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        price_label="平台加补后", reference_price="¥4789",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert pending["missing"] == ["total"]
+    assert "平台加补后" in pending["checks"]["total"]
+    prices = pending["product"]["specifications"]["observed_sku_prices"]
+    assert prices["selected_sku"] == "映众RTX3060 12G 黑金至尊随机发货 ¥2639"
+    assert prices["price_label"] == "平台加补后"
+
+
+def test_verify_price_keeps_a_panel_with_two_untagged_prices_pending():
+    """两行金额都没有删除线或参考价标签时不猜哪个是成交价，保持待确认。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        reference_price="¥4789", reference_struck=False,
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert "sku" in pending["missing"] and "total" in pending["missing"]
 
 
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():
