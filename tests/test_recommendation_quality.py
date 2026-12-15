@@ -4678,6 +4678,31 @@ def test_direct_verification_empty_hints_never_speak_of_other_candidates() -> No
         assert "候选" in searched, searched
 
 
+def test_resume_pending_only_points_at_verify_price_when_a_link_exists() -> None:
+    """续采前未核完的候选：有链接才提 verifyPrice，没有链接只说明重新检索。"""
+    from services.recommendation import classify_purchase
+
+    saved = Product(
+        platform="taobao",
+        title="映众RTX3060 12G 显卡",
+        product_id="1",
+        specifications={"verification_stage": "resume_pending"},
+    )
+    _, result = classify_purchase([saved], PurchaseRequirements(), [])
+    action = result.pending[0].next_action or ""
+    assert "续采不会重新打开已保存的卡片" in action
+    assert "verifyPrice" not in action, action
+    assert "重新检索" in action, action
+
+    linked = saved.model_copy(
+        update={"product_url": "https://item.taobao.com/item.htm?id=1"}
+    )
+    _, result = classify_purchase([linked], PurchaseRequirements(), [])
+    action = result.pending[0].next_action or ""
+    assert "verifyPrice" in action, action
+    assert "有商品链接时" not in action, action
+
+
 def test_budget_stages_without_a_link_drop_the_verify_price_clause() -> None:
     """无链接候选的预算类阶段不再建议调用 verifyPrice，只留可执行的重新检索。"""
     from services.recommendation import classify_purchase

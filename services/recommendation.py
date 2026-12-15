@@ -68,7 +68,7 @@ _STAGE_ACTIONS = {
     ),
     "resume_pending": (
         "该候选在暂停前未完成核价，续采不会重新打开已保存的卡片；"
-        "有商品链接时可用 verifyPrice 复核，或重新检索后再核价"
+        "可用该链接调用 verifyPrice 复核，或重新检索后再核价"
     ),
     "verification_error": "核价读取失败，可重试该商品或改用商品链接核价",
     "opening_detail": (
@@ -101,6 +101,10 @@ _STAGE_ACTIONS_NO_LINK = {
     "time_budget": (
         "本次时间预算已用完，可提高 timeout_seconds 重新检索；"
         "该候选需重新检索后核价，任务已暂停时可续采"
+    ),
+    "resume_pending": (
+        "该候选在暂停前未完成核价，续采不会重新打开已保存的卡片；"
+        "需重新检索该商品后再核价"
     ),
     "missing_card_reference": (
         "列表卡片缺少可定位引用，且未读到可回验的商品链接；"
