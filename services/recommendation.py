@@ -1385,7 +1385,7 @@ def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
         parts.append(f"选择「{choice.sku_option}」")
     elif choice.sku:
         parts.append("选择" + "、".join(f"「{value}」" for value in choice.sku.values()))
-    quantity = f"购买 {choice.packages} 件"
+    quantity = f"购买 {choice.packages or 1} 件"
     if choice.unit is not None and choice.quantity is not None:
         # 规格是「12瓶/箱」这类组合包装时，写明每件有多少，避免把「2 件」当成 2 瓶。
         each = choice.quantity / choice.packages if choice.packages else None

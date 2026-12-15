@@ -4532,6 +4532,21 @@ def test_quantity_and_budget_limits_only_count_single_gap_offers() -> None:
     assert "purchase.max_total 调整为 15.00" in result.next_action
 
 
+def test_order_instruction_never_prints_a_missing_package_count() -> None:
+    """价格构成缺失时也要写出一句能照做的动作，不能出现「购买 None 件」。"""
+    from models.result import PurchaseChoice
+    from services.recommendation import _order_instruction
+
+    choice = PurchaseChoice(
+        rank=1, role="lowest_verified_price", total=2639.0,
+        platform="taobao", shop_name="映众官方旗舰店",
+    )
+    action = _order_instruction(choice)
+
+    assert "购买 1 件" in action
+    assert "None" not in action
+
+
 def test_stock_action_quotes_the_purchase_unit_when_the_page_sells_fewer() -> None:
     """可购数量按 purchase.unit 换算过，建议里的数量也要用同一单位。"""
     from models.recommendation import PurchaseRequirements
