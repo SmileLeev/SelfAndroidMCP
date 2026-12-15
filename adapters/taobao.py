@@ -497,6 +497,25 @@ class TaobaoAdapter(BaseShoppingAdapter):
     def read_targeted_purchase_offer(self, prefix: str) -> tuple[ProductDetail, list[SKU]]:
         return self._read_purchase_offer(prefix)
 
+    def _open_sku_panel(self) -> bool:
+        if super()._open_sku_panel():
+            return True
+        # 详情页的活动弹窗会盖住「共N款」入口；确认仍在原生详情页且有可关的弹窗时才重试一次。
+        current = self.device.foreground_intent()
+        if (
+            current is None or current.package != self.profile.package_name
+            or not current.activity.endswith((".TTDetailActivity", ".DetailActivity"))
+        ):
+            return False
+        tree = self.device.get_ui_tree(refresh=True)
+        if not any(
+            tree.find(Selector(text=text, clickable=True))
+            for text in self.profile.popup_close_texts
+        ):
+            return False
+        self._dismiss_popups()
+        return super()._open_sku_panel()
+
     def _read_purchase_offer(self, prefix: str | None) -> tuple[ProductDetail, list[SKU]]:
         self._wait_for_purchase_detail()
         detail = self.get_purchase_detail()

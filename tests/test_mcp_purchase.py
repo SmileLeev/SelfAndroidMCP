@@ -2331,6 +2331,63 @@ def test_taobao_purchase_offer_reports_a_detail_page_that_never_opens():
         adapter.read_purchase_offer()
 
 
+def test_taobao_opens_the_sku_panel_under_a_detail_popup():
+    """详情页弹窗盖住「共N款」入口时，关掉明确可关的弹窗后仍能打开规格面板。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    package = "com.taobao.taobao"
+    popup = (
+        '<hierarchy><node text="关闭" clickable="true" bounds="[500,280][580,320]" />'
+        "</hierarchy>"
+    )
+    entry = (
+        '<hierarchy><node content-desc="共29款" clickable="true" '
+        'bounds="[700,1000][1000,1080]" /></hierarchy>'
+    )
+
+    class Driver(FakeDriver):
+        def click(self, x: int, y: int) -> None:
+            super().click(x, y)
+            if (x, y) == (540, 300):
+                self.xml = entry
+            elif (x, y) == (850, 1040):
+                self.xml = "<hierarchy />"
+
+    driver = Driver(popup)
+    driver.foreground_intent = lambda: ActivityIntent(
+        "record", package, "com.taobao.taobao.TTDetailActivity",
+    )
+    adapter = TaobaoAdapter(DeviceController(driver, sleep=lambda _: None), sleep=lambda _: None)
+
+    assert adapter._open_sku_panel() is True
+    # 先关弹窗，再点规格入口；面板打开后入口消失，说明确实进了面板。
+    assert driver.clicks == [(540, 300), (850, 1040)]
+
+
+def test_taobao_does_not_close_unrelated_pages_when_the_panel_is_missing():
+    """前台不是详情页时不按「关闭」处理，避免把搜索结果页或网页容器整页关掉。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    package = "com.taobao.taobao"
+    driver = FakeDriver(
+        '<hierarchy><node text="关闭" clickable="true" bounds="[500,280][580,320]" />'
+        "</hierarchy>"
+    )
+    driver.foreground_intent = lambda: ActivityIntent(
+        "record", package, "com.taobao.search.sf.MainSearchResultActivity",
+    )
+    adapter = TaobaoAdapter(DeviceController(driver, sleep=lambda _: None), sleep=lambda _: None)
+
+    assert adapter._open_sku_panel() is False
+    assert driver.clicks == []
+
+
 def test_verify_price_waits_for_the_taobao_detail_before_reading_the_panel():
     """直链打开后前台还在搜索页时，进入详情再读，一次调用仍给出 3060 的可下单建议。"""
     from core.adb import ActivityIntent
