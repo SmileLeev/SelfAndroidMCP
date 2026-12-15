@@ -4143,6 +4143,53 @@ def test_verify_price_names_the_conditional_free_shipping_banner_of_a_jd_page():
     assert "核实目标地区实际运费" not in purchase["next_action"]
 
 
+def test_verify_price_keeps_jd_limited_time_free_shipping_pending():
+    """「限时免运费」依赖活动资格，不能按零运费核价，待确认项要写出页面原文。"""
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b5p": "浙江省杭州市西湖区 文三路88号，有货，限时免运费",
+        "b60": "有货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    nodes += (
+        '<node resource-id="com.jingdong.app.mall:id/tv_link"'
+        ' text="https://item.jd.com/100012043978.html" bounds="[0,0][10,10]" />'
+    )
+    device = DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>"))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    device.view_uri = lambda *_: True
+    service = SearchService({"jd": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "jd",
+        "productUrl": "https://item.jd.com/100012043978.html",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending", purchase
+    (pending,) = purchase["pending"]
+    assert "delivery" in pending["missing"]
+    assert "限时免运费" in pending["checks"]["delivery"]
+    assert "限时免运费" in purchase["next_action"]
+
+
 def test_verify_price_orders_the_jd_3060_when_the_free_shipping_threshold_is_met():
     """京东配送行写「满59元免基础运费」时，订单金额已达标就按包邮一次核出可下单报价。"""
     from adapters.jd import JDAdapter
