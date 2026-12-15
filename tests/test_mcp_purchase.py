@@ -2747,6 +2747,172 @@ def test_search_products_gives_one_shot_jd_3060_order_from_the_list():
     assert purchase["coverage"]["jd"]["verify_attempts"] == 1
 
 
+def _jd_3060_card_without_ids_page() -> str:
+    """京东搜索列表：卡片不带商品编号和商品链接，身份只能靠唯一定位与完整标题。"""
+    return """<hierarchy rotation="0">
+      <node class="android.widget.FrameLayout" package="com.jingdong.app.mall"
+        bounds="[0,0][1080,2400]">
+        <node text="RTX 3060 12G" class="android.widget.TextView"
+          bounds="[0,80][1080,160]" />
+        <node class="android.widget.FrameLayout" clickable="true"
+          resource-id="com.jingdong.app.mall:id/product_card" bounds="[0,200][1080,900]">
+          <node text="技嘉RTX3060 WINDFORCE OC 12G 风魔 台式电脑显卡"
+            resource-id="com.jingdong.app.mall:id/tv_title"
+            class="android.widget.TextView" bounds="[20,220][1060,380]" />
+          <node text="¥2699" resource-id="com.jingdong.app.mall:id/tv_price"
+            class="android.widget.TextView" bounds="[20,600][240,680]" />
+          <node text="京东自营" class="android.widget.TextView"
+            bounds="[20,700][240,760]" />
+        </node>
+      </node>
+    </hierarchy>"""
+
+
+def _jd_3060_detail_with_share_page() -> str:
+    """京东详情页不显示商品链接，只能点分享后复制：已选中 RTX3060 12G 与京东价。"""
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "cj": "技嘉RTX3060 WINDFORCE OC 12G 风魔 台式电脑显卡",
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b5p": "浙江省杭州市西湖区 文三路88号，有货，包邮",
+        "b60": "有货",
+        "bgy": "分享",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+        if key != "bgy"
+    )
+    # 顶栏分享入口：真实控件把状态栏也算进 bounds，复制动作只能点下半部分。
+    nodes += (
+        f'<node resource-id="{prefix}bgy" content-desc="分享" '
+        'class="android.widget.ImageView" bounds="[980,380][1060,460]" />'
+    )
+    return f"<hierarchy>{nodes}</hierarchy>"
+
+
+_JD_SHARE_PANEL = """<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="com.jingdong.app.mall"
+    bounds="[0,1200][1080,2400]">
+    <node resource-id="com.jingdong.app.mall:id/dx" text="复制链接"
+      class="android.widget.TextView" bounds="[60,2000][1020,2100]" />
+  </node>
+</hierarchy>"""
+
+
+def test_search_products_copies_the_jd_share_link_and_orders_from_a_card_without_ids():
+    """一次 searchProducts 靠分享面板复制链接完成京东回验，卡片无编号也能下单。"""
+    from adapters.jd import JDAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    product_id = "100012043978"
+    list_xml = _jd_3060_card_without_ids_page()
+    detail_xml = _jd_3060_detail_with_share_page()
+    share_xml = _JD_SHARE_PANEL
+    share_text = (
+        "【京东】技嘉RTX3060 WINDFORCE OC 12G 风魔 台式电脑显卡 "
+        f"https://item.jd.com/{product_id}.html?utm_source=share"
+    )
+
+    class Driver(FakeDriver):
+        def __init__(self) -> None:
+            super().__init__(list_xml)
+            self.screen = "list"
+            self.record = "search"
+            self.clipboard = "上一条剪贴板"
+
+        def foreground_intent(self):
+            detail = self.screen == "detail"
+            return ActivityIntent(
+                self.record, "com.jingdong.app.mall",
+                "com.jd.lib.productdetail.ProductDetailActivity" if detail
+                else "com.jd.lib.search.view.Activity.ProductListActivity",
+                f"http://item.jd.com/{product_id}.html",
+            )
+
+        def view_uri(self, package_name, uri):
+            assert (package_name, uri) == (
+                "com.jingdong.app.mall", f"https://item.jd.com/{product_id}.html"
+            )
+            self.record = "reopened"
+            return True
+
+        def press_back(self) -> None:
+            if self.record == "reopened":
+                self.record = "detail"
+            elif self.screen == "detail":
+                self.screen, self.record = "list", "list"
+                self.xml = list_xml
+            else:
+                self.record = "search"
+
+        def current_package(self):
+            return "com.jingdong.app.mall"
+
+        def clipboard_text(self):
+            return self.clipboard
+
+        def set_clipboard_text(self, text):
+            self.clipboard = text
+            return True
+
+        def click(self, x, y) -> None:
+            super().click(x, y)
+            if self.xml == list_xml:
+                self.screen, self.record = "detail", "detail"
+                self.xml = detail_xml
+            elif self.xml == detail_xml:
+                self.xml = share_xml
+            elif self.xml == share_xml:
+                self.clipboard = share_text
+                self.xml = detail_xml
+
+    driver = Driver()
+    device = DeviceController(driver)
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    adapter.launch = lambda: True
+    adapter.search = lambda keyword: True
+    adapter.apply_filters = lambda filters: None
+    service = SearchService({"jd": adapter})
+    search = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "searchProducts")
+    result = search({
+        "platforms": ["jd"],
+        "keyword": "RTX 3060 12G",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["product_id"] == product_id
+    assert choice["sku_option"] == "RTX3060 12G"
+    assert choice["delivery_region"] == "浙江省杭州市西湖区"
+    assert (choice["total"], choice["shipping"]) == (2699.0, 0.0)
+    # 分享入口按顶栏下半部分点击，复制面板点“复制链接”后才读到链接。
+    assert (1020, 433) in driver.clicks
+    assert (540, 2050) in driver.clicks
+    # 复制期间写入的探针与读到的分享文案都要还原成原剪贴板内容。
+    assert driver.clipboard == "上一条剪贴板"
+    action = purchase["next_action"] or ""
+    for needle in (
+        "按已核实报价下单（京东",
+        "选择「RTX3060 12G」",
+        f"商品链接 https://item.jd.com/{product_id}.html",
+    ):
+        assert needle in action
+
+
 def _taobao_rtx3060_page(
     region: str, street: str, option: str = "映众RTX3060 12G 黑金至尊随机发货",
     header: str | None = None,

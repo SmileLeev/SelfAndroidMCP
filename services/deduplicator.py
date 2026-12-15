@@ -40,13 +40,13 @@ class Deduplicator:
             url_key = normalize_url(url_key)
         fingerprint: str | None = self._fingerprint(product)
         if self.exact_offers:
-            fingerprint = (
-                json.dumps(
-                    [fingerprint, product.shop_name, product.display_price], ensure_ascii=False
-                )
-                if product.shop_name and not (pid_key or url_key)
-                else None
-            )
+            if not (pid_key or url_key):
+                # 无编号无链接的卡片（京东常见）只能按标题与页面价区分报价；
+                # 店铺名读不到时也必须判重，否则翻页重复的同一张卡片会被再次核价。
+                parts = [fingerprint, product.shop_name, product.display_price]
+                fingerprint = json.dumps(parts, ensure_ascii=False)
+            else:
+                fingerprint = None
 
         if pid_key and pid_key in self._product_ids:
             return "duplicate_product_id"

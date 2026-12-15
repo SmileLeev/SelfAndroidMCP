@@ -348,6 +348,8 @@ class BaseShoppingAdapter:
     def back_to_list(self) -> None:
         self._assert_foreground()
         self.device.back()
+        # 返回后缓存里仍是详情页控件树；不失效会让下一次翻页把刚扫过的列表页当成新页。
+        self.device.invalidate()
         self._sleep(0.8)
 
     def _assert_no_manual(self, tree: UiTree) -> None:
