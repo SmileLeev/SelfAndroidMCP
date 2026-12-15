@@ -2365,3 +2365,56 @@ def test_verify_price_switches_to_the_requested_12g_when_the_page_defaults_to_8g
     assert "选择「映众RTX3060 12G 黑金至尊随机发货」" in purchase["next_action"]
     # 只点一次规格行；配送摘要另点一次。
     assert len(driver.clicks) == 2
+
+
+def test_verify_price_reports_the_selected_sku_of_a_pdd_group_offer():
+    """拼多多直链核价读到唯一已选规格后，仍按拼团价与配送缺口给出可执行的下一步。"""
+    from adapters.pdd import PDDAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    package = "com.xunmeng.pinduoduo"
+    title = "技嘉RTX3060 WINDFORCE OC 12G风魔 台式电脑显卡 全新国行"
+    xml = f"""<hierarchy>
+      <node package="{package}" resource-id="{package}:id/tv_title"
+        class="android.view.ViewGroup" clickable="true" content-desc="{title}"
+        bounds="[0,300][1080,420]" />
+      <node package="{package}" class="android.widget.TextView"
+        text="已选：RTX3060 12G 风魔 1件" bounds="[0,1900][1080,1960]" />
+      <node package="{package}" resource-id="{package}:id/pdd"
+        class="android.view.ViewGroup" clickable="true" content-desc="最后19件 ¥2782"
+        bounds="[0,2100][1080,2200]">
+        <node package="{package}" class="android.widget.TextView"
+          text="发起拼单" bounds="[0,2100][200,2160]" />
+      </node>
+    </hierarchy>"""
+    device = DeviceController(FakeDriver(xml))
+    adapter = PDDAdapter(device, sleep=lambda _: None)
+    device.view_uri = lambda *_: True
+    service = SearchService({"pdd": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "pdd",
+        "productUrl": "https://mobile.yangkeduo.com/goods.html?goods_id=123456789012",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "上海市浦东新区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending", purchase
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert pending["product"]["specifications"]["verified_sku_attributes"] == {
+        "型号": "RTX 3060", "显存": "12GB",
+    }
+    for key in ("identity", "link", "stock", "delivery", "total"):
+        assert key in pending["missing"], pending["missing"]
+    assert "最后19件" in pending["checks"]["stock"]
+    assert "发起拼单" in pending["checks"]["total"]
+    assert "配送" in pending["checks"]["total"]
+    assert "purchase.region" in purchase["next_action"]
