@@ -44,10 +44,15 @@ class BaseShoppingAdapter:
         self.perception = perception
         self._sleep = sleep
         self.purchase_region: str | None = None
+        self.purchase_sku: dict[str, str] = {}
 
     def set_purchase_region(self, region: str | None) -> None:
         """核价前记录目标收货地区；适配器只用它核对页面上的实际地址。"""
         self.purchase_region = region
+
+    def set_purchase_sku(self, sku: dict[str, str] | None) -> None:
+        """核价前记录目标规格；支持的平台可在页面默认选中别的规格时改选。"""
+        self.purchase_sku = dict(sku or {})
 
     # ---------- 生命周期 ----------
     def launch(self) -> bool:

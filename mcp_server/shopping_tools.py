@@ -299,6 +299,9 @@ def tool_specs(
             set_region = getattr(adapter, "set_purchase_region", None)
             if set_region is not None:
                 set_region(request.region)
+            set_sku = getattr(adapter, "set_purchase_sku", None)
+            if set_sku is not None and request.sku:
+                set_sku(request.sku)
             service = get_service()
             package = adapter.profile.package_name
             if service.allowed_packages and package not in service.allowed_packages:

@@ -16,7 +16,7 @@ from models.recommendation import PurchaseEvidence, sku_option_matches
 from models.sku import SKU
 from perception.ocr import OcrText
 from services.product_parser import PlatformProfile, product_id_from_url
-from services.recommendation import region_covers, region_text
+from services.recommendation import region_covers, region_text, sku_attributes_match
 from services.sku_parser import gpu_board_brand
 
 _POPUP_CLOSE = ["关闭", "跳过", "以后再说", "我知道了"]
@@ -314,6 +314,17 @@ class TaobaoAdapter(BaseShoppingAdapter):
                     selected = None if error else _visual_gpu_sku(image, lines)
                 if selected is None or not sku_option_matches(selected.sku_id, prefix):
                     return detail, []
+            elif self.purchase_sku and (
+                selected is None
+                or not sku_attributes_match(self.purchase_sku, selected.attributes)
+            ):
+                # 页面默认选中别的规格时，按 purchase.sku 唯一匹配可见选项并改选。
+                if not error and self._select_matching_option(
+                    lines, self.purchase_sku, detail.product_id
+                ):
+                    image = self.device.screenshot()
+                    lines, error = self.perception.ocr.extract(image)
+                    selected = None if error else _visual_gpu_sku(image, lines)
             if selected is not None and selected.available is not False:
                 delivery = self._read_delivery_region(lines, selected)
                 if delivery is not None:
@@ -361,6 +372,42 @@ class TaobaoAdapter(BaseShoppingAdapter):
             detail.specifications["observed_sku_prices"] = fields
             return detail, [selected]
         return detail, skus
+
+    def _select_matching_option(
+        self, lines: list[OcrText], target: dict[str, str], item_id: str | None,
+    ) -> bool:
+        """按目标规格唯一匹配可见选项并点击，避免默认选中的是别的显存。"""
+        screen = self.device.screen_size
+        panel = _sku_panel_header(lines)
+        if not target or screen is None or panel is None or not item_id:
+            return False
+        width, height = screen
+        matches = []
+        for line in lines:
+            bounds = line.bounds
+            if not bounds or not (panel[0] < bounds[1] < bounds[3] < height * 0.86):
+                continue
+            if not (0 < bounds[0] < bounds[2] < width) or find_forbidden_action(line.text):
+                continue
+            models = list(_GPU.finditer(line.text))
+            if len(models) != 1:
+                continue
+            attributes = {
+                "型号": f"RTX {models[0][1]}"
+                + (f" {models[0][2].upper()}" if models[0][2] else ""),
+                "显存": f"{models[0][3]}GB",
+            }
+            if sku_attributes_match(target, attributes):
+                matches.append(bounds)
+        if len(matches) != 1:
+            return False
+        left, top, right, bottom = matches[0]
+        current_item = self._activity_product_id(self.device.foreground_intent())
+        if current_item != item_id:
+            return False
+        self.device.click_point((left + right) // 2, (top + bottom) // 2)
+        self._sleep(0.8)
+        return self._activity_product_id(self.device.foreground_intent()) == item_id
 
     def _select_visible_option(
         self, lines: list[OcrText], prefix: str, item_id: str | None,

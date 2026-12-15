@@ -9869,3 +9869,166 @@ def test_region_covers_accepts_a_province_prefix(requested, observed, covered):
     from services.recommendation import region_covers
 
     assert region_covers(requested, observed) is covered
+
+
+
+def _taobao_scripted_gpu_page(script, highlights):
+    """按截图序号返回对应高亮面板，模拟默认选中 8G 后改选 12G。"""
+    import io
+
+    from PIL import Image
+
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    pngs = []
+    for box in highlights:
+        image = Image.new("RGB", (1080, 2400), "white")
+        image.paste((234, 90, 10), box)
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        pngs.append(buffer.getvalue())
+
+    class Driver(FakeDriver):
+        def __init__(self) -> None:
+            super().__init__("<hierarchy />")
+            self.shots = 0
+
+        def screenshot(self, path: str | None = None) -> bytes:
+            index = min(self.shots, len(pngs) - 1)
+            self.shots += 1
+            return pngs[index]
+
+    class Ocr:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def extract(self, image):
+            result = script[min(self.calls, len(script) - 1)]
+            self.calls += 1
+            return result, None
+
+    class Perception:
+        def __init__(self) -> None:
+            self.ocr = Ocr()
+
+    driver = Driver()
+    adapter = TaobaoAdapter(
+        DeviceController(driver), sleep=lambda _: None, perception=Perception(),
+    )
+    adapter._open_sku_panel = lambda: True
+    adapter.back_to_list = lambda: None
+    return adapter, driver
+
+
+def _gpu_panel(header_model: str, price: str, rows):
+    from perception.ocr import OcrText
+
+    return [
+        OcrText(text=text, confidence=0.99, bounds=bounds)
+        for text, bounds in [
+            (header_model, [40, 560, 700, 640]),
+            (price, [120, 700, 420, 780]),
+            ("有货", [60, 800, 200, 860]),
+            ("商品规格（29）", [20, 900, 400, 960]),
+            *rows,
+            ("文三路测试街道88号 ⋯1 包邮 预计5小时内发货", [760, 400, 1070, 470]),
+            ("立即购买", [400, 2250, 700, 2320]),
+        ]
+    ]
+
+
+def _address_lines():
+    from perception.ocr import OcrText
+
+    return [
+        OcrText(text=text, confidence=0.99, bounds=bounds)
+        for text, bounds in [
+            ("收货地址", [430, 570, 650, 631]),
+            ("杭州市 西湖区", [44, 830, 450, 873]),
+            ("文三路测试街道88号", [44, 893, 730, 942]),
+        ]
+    ]
+
+
+def _taobao_gpu_adapter(adapter):
+    from core.adb import ActivityIntent
+    from models.product import ProductDetail, now_cn
+    from models.recommendation import PurchaseEvidence
+
+    adapter.device.foreground_intent = lambda: ActivityIntent(
+        "detail", "com.taobao.taobao", "com.taobao.taobao.TTDetailActivity",
+        "http://item.taobao.com/item.htm?id=123",
+    )
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        purchase_evidence={"link": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    return adapter
+
+
+def test_taobao_selects_the_requested_memory_when_the_page_defaults_elsewhere():
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    rows = [
+        ("映众RTX3060 8G 曜夜 ¥2499", [30, 1000, 780, 1080]),
+        ("映众RTX3060 12G 黑金至尊随机发货 ¥2639", [30, 1120, 780, 1200]),
+    ]
+    script = [
+        _gpu_panel("映众RTX3060 8G 曜夜", "¥2499", rows),
+        _gpu_panel("映众RTX3060 12G 黑金至尊", "¥2639", rows),
+        _address_lines(),
+        _gpu_panel("映众RTX3060 12G 黑金至尊", "¥2639", rows),
+    ]
+    adapter, driver = _taobao_scripted_gpu_page(
+        script, [(30, 1000, 260, 1080), (30, 1120, 260, 1200), (30, 1120, 260, 1200)]
+    )
+    adapter = _taobao_gpu_adapter(adapter)
+    adapter.set_purchase_region("杭州市西湖区")
+    adapter.set_purchase_sku({"型号": "RTX 3060", "显存": "12GB"})
+
+    detail, skus = adapter.read_purchase_offer()
+    # 先点目标规格行，再点配送摘要核对地区。
+    assert len(driver.clicks) == 2
+    (sku,) = skus
+    assert sku.attributes == {"型号": "RTX 3060", "显存": "12GB"}
+    assert sku.sku_id == "映众RTX3060 12G 黑金至尊随机发货 ¥2639"
+    assert detail.specifications["delivery_region"] == "杭州市 西湖区"
+
+    product = Product(platform="taobao", product_id="123", title="映众RTX3060 12G 黑金至尊 显卡")
+    request = PurchaseRequirements(
+        sku={"型号": "RTX 3060", "显存": "12GB"}, region="杭州市西湖区",
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+    assert verified
+    assert result.choices[0].sku_option == "映众RTX3060 12G 黑金至尊随机发货"
+
+
+@pytest.mark.parametrize("rows", [
+    # 两行都标注 12G：无法判断该点哪一行，保持页面默认选项。
+    [
+        ("映众RTX3060 8G 曜夜 ¥2499", [30, 1000, 780, 1080]),
+        ("映众RTX3060 12G 黑金至尊随机发货 ¥2639", [30, 1120, 780, 1200]),
+        ("微星RTX3060 12G 万图师 ¥2699", [30, 1240, 780, 1320]),
+    ],
+    # 页面没有 12G 行：不点击，保留默认的 8G 供调用方说明冲突。
+    [
+        ("映众RTX3060 8G 曜夜 ¥2499", [30, 1000, 780, 1080]),
+        ("微星RTX3060Ti 8G 万图师 ¥2699", [30, 1120, 780, 1200]),
+    ],
+])
+def test_taobao_does_not_click_when_the_target_option_is_not_unique(rows):
+    adapter, driver = _taobao_scripted_gpu_page(
+        [_gpu_panel("映众RTX3060 8G 曜夜", "¥2499", rows)], [(30, 1000, 260, 1080)]
+    )
+    adapter = _taobao_gpu_adapter(adapter)
+    adapter.set_purchase_sku({"型号": "RTX 3060", "显存": "12GB"})
+
+    _, skus = adapter.read_purchase_offer()
+    assert driver.clicks == []
+    (sku,) = skus
+    assert sku.attributes["型号"] == "RTX 3060"
+    assert sku.attributes["显存"] == "8GB"

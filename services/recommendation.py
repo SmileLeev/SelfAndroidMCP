@@ -467,7 +467,7 @@ def _canonical_attribute(value: str) -> str:
     return re.sub(r"(?<=\d)(tb|t)(?![a-z0-9])", "t", text)
 
 
-def _same_attributes(requested: dict[str, str], observed: dict[str, str]) -> bool:
+def sku_attributes_match(requested: dict[str, str], observed: dict[str, str]) -> bool:
     normalized = {
         _canonical_attribute(key): _canonical_attribute(value)
         for key, value in observed.items()
@@ -688,7 +688,7 @@ def collect_purchase_evidence(
         product.purchase_evidence = evidence
         return
 
-    matches = [sku for sku in skus if _same_attributes(request.sku, sku.attributes)]
+    matches = [sku for sku in skus if sku_attributes_match(request.sku, sku.attributes)]
     selected = [
         sku for sku in matches if sku.selected is True and (
             request.sku_option_prefix is None

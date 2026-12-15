@@ -2250,3 +2250,118 @@ def test_verify_price_gives_one_shot_jd_rtx3060_order_for_another_region():
         "配送至 浙江省杭州市西湖区",
     ):
         assert needle in action
+
+
+def test_verify_price_switches_to_the_requested_12g_when_the_page_defaults_to_8g():
+    """页面默认选中 8G 时，一次核价改选 12G 并给出可下单建议。"""
+    import io
+
+    from PIL import Image
+
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from perception.ocr import OcrText
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    rows = [
+        ("映众RTX3060 8G 曜夜 ¥2499", [30, 1000, 780, 1080]),
+        ("映众RTX3060 12G 黑金至尊随机发货 ¥2639", [30, 1120, 780, 1200]),
+    ]
+
+    def lines(items):
+        return [OcrText(text=text, confidence=0.99, bounds=bounds) for text, bounds in items]
+
+    def panel(header_model, price):
+        return lines([
+            (header_model, [40, 560, 700, 640]),
+            (price, [120, 700, 420, 780]),
+            ("有货", [60, 800, 200, 860]),
+            ("商品规格（29）", [20, 900, 400, 960]),
+            *rows,
+            ("文三路测试街道88号 ⋯1 包邮 预计5小时内发货", [760, 400, 1070, 470]),
+            ("立即购买", [400, 2250, 700, 2320]),
+        ])
+
+    address = lines([
+        ("收货地址", [430, 570, 650, 631]),
+        ("杭州市 西湖区", [44, 830, 450, 873]),
+        ("文三路测试街道88号", [44, 893, 730, 942]),
+    ])
+    script = [
+        panel("映众RTX3060 8G 曜夜", "¥2499"),
+        panel("映众RTX3060 12G 黑金至尊", "¥2639"),
+        address,
+        panel("映众RTX3060 12G 黑金至尊", "¥2639"),
+    ]
+    pngs = []
+    for box in [(30, 1000, 260, 1080), (30, 1120, 260, 1200), (30, 1120, 260, 1200)]:
+        image = Image.new("RGB", (1080, 2400), "white")
+        image.paste((234, 90, 10), box)
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        pngs.append(buffer.getvalue())
+
+    class Driver(FakeDriver):
+        def __init__(self) -> None:
+            super().__init__("<hierarchy />")
+            self.shots = 0
+
+        def screenshot(self, path: str | None = None) -> bytes:
+            index = min(self.shots, len(pngs) - 1)
+            self.shots += 1
+            return pngs[index]
+
+    class Ocr:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def extract(self, image):
+            result = script[min(self.calls, len(script) - 1)]
+            self.calls += 1
+            return result, None
+
+    class Perception:
+        def __init__(self) -> None:
+            self.ocr = Ocr()
+
+    driver = Driver()
+    device = DeviceController(driver)
+    adapter = TaobaoAdapter(device, sleep=lambda _: None, perception=Perception())
+    adapter._open_sku_panel = lambda: True
+    adapter.back_to_list = lambda: None
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao",
+        title="映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
+        shop_name="映众官方旗舰店",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    device.foreground_intent = lambda: ActivityIntent(
+        "detail", "com.taobao.taobao", "com.taobao.taobao.TTDetailActivity",
+        "http://item.taobao.com/item.htm?id=123",
+    )
+    device.view_uri = lambda *_: True
+    service = SearchService({"taobao": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    (choice,) = purchase["choices"]
+    assert choice["sku"] == {"型号": "RTX 3060", "显存": "12GB"}
+    assert choice["sku_option"] == "映众RTX3060 12G 黑金至尊随机发货"
+    assert (choice["total"], choice["unit_price"]) == (2639.0, 2639.0)
+    assert "选择「映众RTX3060 12G 黑金至尊随机发货」" in purchase["next_action"]
+    # 只点一次规格行；配送摘要另点一次。
+    assert len(driver.clicks) == 2
