@@ -2272,6 +2272,122 @@ def test_stdio_verify_price_returns_the_one_shot_3060_order():
     assert "¥2639.00" in purchase["next_action"]
 
 
+def test_taobao_purchase_offer_waits_for_the_detail_page_before_reading():
+    """打开卡片后前台还在搜索页时，先等进入详情再读，避免把列表页读成报价证据。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    package = "com.taobao.taobao"
+    activities = [
+        "com.taobao.search.sf.MainSearchResultActivity",
+        "com.taobao.tao.welcome.Welcome",
+        "com.taobao.taobao.TTDetailActivity",
+    ]
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    polls: list[int] = []
+
+    def foreground_intent():
+        polls.append(len(polls))
+        return ActivityIntent(
+            "record", package, activities[min(len(polls), len(activities)) - 1]
+        )
+
+    device.foreground_intent = foreground_intent
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    adapter._open_sku_panel = lambda: False
+    order: list[str] = []
+
+    def purchase_detail():
+        order.append("detail")
+        return ProductDetail(platform="taobao", title="映众RTX3060 12G", product_id="123")
+
+    adapter.get_purchase_detail = purchase_detail
+    adapter.read_purchase_offer()
+
+    # 前两次前台仍是搜索页与欢迎页，第三次进入详情后才开始读证据。
+    assert len(polls) == 3
+    assert order == ["detail"]
+
+
+def test_taobao_purchase_offer_reports_a_detail_page_that_never_opens():
+    """页面始终没进原生详情时直接说明，不把当前页面上的内容读成该商品的报价。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController, DeviceError
+    from tests.helpers import FakeDriver
+
+    package = "com.taobao.taobao"
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    device.foreground_intent = lambda: ActivityIntent(
+        "record", package, "com.taobao.search.sf.MainSearchResultActivity",
+    )
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    adapter._open_sku_panel = lambda: False
+    adapter.get_purchase_detail = lambda: pytest.fail("未进入详情时不能读取报价证据")
+
+    with pytest.raises(DeviceError, match="淘宝商品详情尚未加载"):
+        adapter.read_purchase_offer()
+
+
+def test_verify_price_waits_for_the_taobao_detail_before_reading_the_panel():
+    """直链打开后前台还在搜索页时，进入详情再读，一次调用仍给出 3060 的可下单建议。"""
+    from core.adb import ActivityIntent
+    from services.search import SearchService
+
+    adapter, device = _taobao_rtx3060_page("杭州市 西湖区", "文三路测试街道88号")
+    package = "com.taobao.taobao"
+    state = {"polls": 0, "detail": False}
+
+    def foreground_intent():
+        state["polls"] += 1
+        state["detail"] = state["polls"] >= 3
+        activity = (
+            "com.taobao.taobao.TTDetailActivity" if state["detail"]
+            else "com.taobao.search.sf.MainSearchResultActivity"
+        )
+        return ActivityIntent(
+            "record", package, activity, "http://item.taobao.com/item.htm?id=123"
+        )
+
+    device.foreground_intent = foreground_intent
+    device.view_uri = lambda *_: True
+    listed = adapter.get_purchase_detail
+
+    def purchase_detail():
+        # 没进详情页时读到的是列表页，只有进入详情后的读取才带规格面板证据。
+        return listed() if state["detail"] else ProductDetail(platform="taobao", title="淘宝")
+
+    adapter.get_purchase_detail = purchase_detail
+    panel = adapter.perception.ocr
+    read_panel = panel.extract
+    panel.extract = lambda image: read_panel(image) if state["detail"] else ([], None)
+
+    service = SearchService({"taobao": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase["next_action"]
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert (choice["sku_option"], choice["delivery_region"]) == (
+        "映众RTX3060 12G 黑金至尊随机发货", "杭州市 西湖区",
+    )
+    assert (choice["total"], choice["shipping"]) == (2639.0, 0.0)
+    assert purchase["next_action"].startswith("按已核实报价下单")
+
+
 def test_verify_price_orders_the_vendor_code_option_of_a_3060_panel():
     """规格行写成「华硕 DUAL RTX3060 O12G V2」时，仍按同一 12G 报价给出可下单建议。"""
     option = "华硕 DUAL RTX3060 O12G V2"

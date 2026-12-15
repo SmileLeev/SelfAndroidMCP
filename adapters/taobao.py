@@ -498,6 +498,7 @@ class TaobaoAdapter(BaseShoppingAdapter):
         return self._read_purchase_offer(prefix)
 
     def _read_purchase_offer(self, prefix: str | None) -> tuple[ProductDetail, list[SKU]]:
+        self._wait_for_purchase_detail()
         detail = self.get_purchase_detail()
         opened = self._open_sku_panel()
         tree = self.device.get_ui_tree()
@@ -734,6 +735,18 @@ class TaobaoAdapter(BaseShoppingAdapter):
             and parsed.netloc in {"e.tb.cn", "m.tb.cn"}
             and re.fullmatch(r"/(?:h\.)?[A-Za-z0-9_-]+/?", parsed.path) is not None
         )
+
+    def _wait_for_purchase_detail(self) -> None:
+        """点开卡片或标准链接后等页面进入原生详情，避免把列表页、欢迎页当作详情读证据。"""
+        for _ in range(5):
+            current = self.device.foreground_intent()
+            # 读不到前台信息时不靠等待判断，交给后续证据核对，别把可用设备判成失败。
+            if current is None or current.package != self.profile.package_name:
+                return
+            if current.activity.endswith((".TTDetailActivity", ".DetailActivity")):
+                return
+            self._sleep(0.6)
+        raise DeviceError("淘宝商品详情尚未加载，无法读取报价证据")
 
     def get_purchase_detail(self) -> ProductDetail:
         tree = self.device.get_ui_tree()
