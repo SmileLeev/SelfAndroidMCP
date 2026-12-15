@@ -52,6 +52,18 @@ def test_duplicate_title_variant_with_leading_ocr_noise() -> None:
     assert dedup.add(noisy) == "duplicate_title_variant"
 
 
+def test_exact_offer_without_id_url_or_shop_dedupes_by_title_and_price() -> None:
+    """京东卡片常不带编号、链接和店铺名；同标题同价的重复卡片不能算成第二个报价。"""
+    dedup = Deduplicator(exact_offers=True)
+    title = "技嘉RTX3060 WINDFORCE OC 12G 风魔 台式电脑显卡"
+    assert dedup.add(_product(platform="jd", title=title, display_price=2699.0)) is None
+    assert (
+        dedup.add(_product(platform="jd", title=title, display_price=2699.0))
+        == "duplicate_fingerprint"
+    )
+    assert dedup.add(_product(platform="jd", title=title, display_price=2799.0)) is None
+
+
 def test_disabled_deduplicator_accepts_everything() -> None:
     dedup = Deduplicator(enabled=False)
     assert dedup.add(_product(product_id="1")) is None

@@ -42,6 +42,7 @@ def test_parse_detail() -> None:
 def test_price_and_sales_helpers() -> None:
     assert extract_price("¥79.9") == 79.9
     assert extract_price("￥1.99") == 1.99
+    assert extract_price("¥2,699.00") == 2699.0
     assert extract_price("暂无报价") is None
     assert parse_sales("2000+人付款") == 2000
     assert parse_sales("已售2.5万") == 25000
@@ -74,6 +75,7 @@ def test_parse_shipping_from_visible_text() -> None:
     assert shipping("包邮") == 0.0
     assert shipping("运费¥8") == 8.0
     assert shipping("快递费：12.5") == 12.5
+    assert shipping("运费￥1,008.50") == 1008.5
     assert shipping("满99包邮") is None
     assert shipping("不包邮") is None
 

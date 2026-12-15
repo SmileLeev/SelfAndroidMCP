@@ -29,7 +29,11 @@ from services.recommendation import (
     classify_purchase,
     collect_purchase_evidence,
     missing_title_terms,
+    note_option_selection,
+    offer_is_fresh,
+    result_next_action,
     verification_priority,
+    verified_next_action,
 )
 from services.task_control import TaskCancelled, TaskControl, TaskPaused
 from storage.repository import (
@@ -107,9 +111,18 @@ class SearchService:
                 if resume_context is not None and resume_context.platform == platform
                 else None
             )
+            # 续采起点页要在采集前记录：context.page 会随本轮翻页继续增长。
+            resume_page = active_resume.page if active_resume is not None else 0
             products, platform_excluded, stat = self._search_platform(
                 adapter, params, active_resume, coverage.get(platform), timed_out
             )
+            if resume_page > 1:
+                # 续采只读本轮页数，把暂停前读过的页数补进统计，进度才与覆盖信息一致。
+                stat.pages += resume_page - 1
+            if platform in coverage:
+                # 覆盖信息要说明实际读了几页，否则「已核实最低价」像全量比价结果；
+                # 续采时 stat.pages 已累计前序页数，这里直接同步。
+                coverage[platform].pages = stat.pages
             all_products.extend(products)
             excluded.extend(platform_excluded)
             stats.append(stat)
@@ -128,10 +141,42 @@ class SearchService:
                 )
             purchase.coverage = coverage
             result_limit = max(0, params.limit)
+            pending_total = len(purchase.pending)
+            choices_total = len(purchase.choices)
             products = products[:result_limit]
             purchase.choices = purchase.choices[:result_limit]
             purchase.pending = purchase.pending[:max(0, result_limit - len(products))]
+            purchase.pending_omitted = pending_total - len(purchase.pending)
+            purchase.choices_omitted = choices_total - len(purchase.choices)
             purchase.status = "verified" if products else "pending" if purchase.pending else "empty"
+            purchase.next_action = result_next_action(
+                purchase.status,
+                purchase.pending,
+                excluded,
+                purchase.pending_omitted,
+                purchase.choices_omitted,
+                coverage,
+                request=params.purchase,
+                stock_limit=purchase.stock_limit,
+                budget_floor=purchase.budget_floor,
+                chosen_total=(
+                    purchase.choices[0].total
+                    if purchase.status == "verified" and purchase.choices
+                    else None
+                ),
+                chosen_platform=(
+                    purchase.choices[0].platform
+                    if purchase.status == "verified" and purchase.choices
+                    else None
+                ),
+            )
+            if purchase.status == "verified" and purchase.choices:
+                # 截断后重算提示会丢掉下单动作，这里按保留的首条报价重新写回。
+                purchase.next_action = verified_next_action(
+                    purchase.choices,
+                    products[0].specifications.get("purchase_stock"),
+                    purchase.next_action,
+                )
         else:
             sort_by = params.sort_by or "unit_price"
             products = Comparator().compare(all_products, sort_by, excluded=excluded).products
@@ -224,13 +269,54 @@ class SearchService:
                 for product, key in zip(products, ids, strict=True):
                     self.repository.upsert(product, record_id=key)
             return ids
+
+        def note_verify_budget(products: list[Product]) -> None:
+            if coverage is not None and any(
+                product.specifications.get("verification_stage")
+                in {"verify_budget", "verify_page_budget"}
+                for product in products
+            ):
+                coverage.verify_budget_exhausted = True
         purchase_products: list[Product] = []
         prior_purchase_products: list[Product] = []
 
-        def purchase_filter_reason(product: Product) -> str | None:
-            if params.purchase is not None and missing_title_terms(product, params.purchase):
-                return "purchase:missing_title_terms"
-            return self._local_filter_reason(product, params.filters)
+        def purchase_filtered(product: Product) -> ExcludedItem | None:
+            if params.purchase is not None:
+                sku_evidence = product.purchase_evidence.get("sku")
+                detail_terms_proven = (
+                    sku_evidence is not None and sku_evidence.status == "confirmed"
+                )
+                missing = (
+                    [] if detail_terms_proven
+                    else missing_title_terms(product, params.purchase)
+                )
+                if missing:
+                    return ExcludedItem(
+                        product_ref=product.source_ref,
+                        title=product.title,
+                        reason="purchase:missing_title_terms",
+                        evidence_reasons={
+                            "title": "标题未包含必要条件：" + "、".join(missing),
+                        },
+                    )
+            reason = self._local_filter_reason(
+                product, params.filters, defer_unverified=params.purchase is not None
+            )
+            if reason:
+                return ExcludedItem(
+                    product_ref=product.source_ref, title=product.title, reason=reason
+                )
+            return None
+
+        def verified_filter_reason(product: Product) -> str | None:
+            """采购模式按核价后的实际总价与已核实规格判断价格和品牌条件。"""
+            if (
+                params.purchase is None
+                or product.actual_price is None
+                or not offer_is_fresh(product, params.purchase.evidence_max_age_seconds)
+            ):
+                return None
+            return self._local_filter_reason(product, params.filters, verified=True)
 
         if coverage is not None:
             coverage.verify_attempts = context.purchase_verify_attempts
@@ -238,9 +324,16 @@ class SearchService:
             for product in prior_products:
                 if record_id(product) not in persisted_ids or not product.purchase_evidence:
                     self._clear_purchase_evidence(product)
-                reason = purchase_filter_reason(product)
-                if reason:
-                    excluded.append(ExcludedItem(title=product.title, reason=reason))
+                    # 续采不会回到已保存卡片重新核价，需说明该候选的真实缺口。
+                    product.specifications["verification_stage"] = "resume_pending"
+                if excluded_item := purchase_filtered(product):
+                    excluded.append(excluded_item)
+                elif (reason := verified_filter_reason(product)) is not None:
+                    excluded.append(
+                        ExcludedItem(
+                            product_ref=product.source_ref, title=product.title, reason=reason
+                        )
+                    )
                 else:
                     prior_purchase_products.append(product)
 
@@ -274,10 +367,18 @@ class SearchService:
             if coverage is not None:
                 coverage.stop_reason = target.value
                 if target is TaskStatus.PAUSED:
-                    return prior_purchase_products + purchase_products, excluded, stat
+                    available = prior_purchase_products + purchase_products
+                    for product in available:
+                        if product.specifications.get("verification_stage") in {
+                            None, "not_attempted", "opening_detail", "reading_detail",
+                        }:
+                            product.specifications["verification_stage"] = "interrupted"
+                    note_verify_budget(available)
+                    return available, excluded, stat
             return result
 
         def on_page(page_number: int, page_products: list[Product]) -> None:
+            nonlocal purchase_products
             if page_number != context.page:
                 context.purchase_page_verify_attempts = 0
             context.page = page_number
@@ -292,9 +393,8 @@ class SearchService:
                 coverage.scanned += len(page_products)
                 candidates = []
                 for product in page_products:
-                    reason = purchase_filter_reason(product)
-                    if reason:
-                        excluded.append(ExcludedItem(title=product.title, reason=reason))
+                    if excluded_item := purchase_filtered(product):
+                        excluded.append(excluded_item)
                     else:
                         candidates.append(product)
                 purchase_products.extend(candidates)
@@ -303,8 +403,13 @@ class SearchService:
                 )
                 page_cap = params.purchase.verify_per_page
                 verify_params = params
+                page_capped = False
                 if page_cap is not None:
                     remaining_on_page = max(0, page_cap - context.purchase_page_verify_attempts)
+                    page_capped = (
+                        remaining_on_page < len(ordered)
+                        and coverage.verify_attempts + remaining_on_page < params.verify_limit
+                    )
                     verify_params = params.model_copy(update={
                         "verify_limit": min(
                             params.verify_limit, coverage.verify_attempts + remaining_on_page
@@ -314,7 +419,25 @@ class SearchService:
                     self._verify(
                         adapter, ordered, verify_params, excluded, excluded_products,
                         context.task_id, coverage, should_stop, save_purchase_attempt,
+                        page_capped,
                     )
+                    kept: list[Product] = []
+                    for product in candidates:
+                        reason = verified_filter_reason(product)
+                        if reason is None:
+                            kept.append(product)
+                            continue
+                        purchase_products = [
+                            offer for offer in purchase_products if offer is not product
+                        ]
+                        excluded.append(
+                            ExcludedItem(
+                                product_ref=product.source_ref,
+                                title=product.title,
+                                reason=reason,
+                            )
+                        )
+                    candidates[:] = kept
                 finally:
                     persist(candidates)
 
@@ -401,7 +524,10 @@ class SearchService:
                     adapter, products, params, excluded, excluded_products, context.task_id
                 )
             else:
-                coverage.stop_reason = collection.stop_reason
+                coverage.stop_reason = (
+                    "time_budget" if should_stop is not None and should_stop()
+                    else collection.stop_reason
+                )
                 products = prior_purchase_products + purchase_products
             stat.verified = sum(1 for product in products if product.price_verified)
 
@@ -423,6 +549,7 @@ class SearchService:
                 stat.perception = self._perception_counts(products)
                 save(TaskStatus.COMPLETED)
                 self.control.clear(context.task_id)
+            note_verify_budget(products)
             return products, excluded, stat
 
         except (TaskPaused, TaskCancelled):
@@ -464,6 +591,11 @@ class SearchService:
             if coverage is not None:
                 coverage.stop_reason = stat.status
                 available = prior_purchase_products + purchase_products
+                if kind is ErrorKind.MANUAL_REQUIRED:
+                    for product in available:
+                        if product.specifications.get("verification_stage") == "not_attempted":
+                            product.specifications["verification_stage"] = "manual_required"
+                note_verify_budget(available)
                 stat.collected = len(available)
                 return available, excluded, stat
             return [], excluded, stat
@@ -479,29 +611,47 @@ class SearchService:
         coverage: PurchaseCoverage | None = None,
         should_stop: Callable[[], bool] | None = None,
         on_attempt: Callable[[int], None] | None = None,
+        page_capped: bool = False,
     ) -> list[Product]:
         if params.purchase is not None:
             for product in products:
                 self._clear_purchase_evidence(product)
-                product.specifications["verification_stage"] = "not_attempted"
+                product.specifications["verification_stage"] = (
+                    "not_attempted" if params.verify_sku else "verification_disabled"
+                )
 
         if not params.verify_sku:
             return products
 
+        if params.purchase is not None:
+            set_region = getattr(adapter, "set_purchase_region", None)
+            if set_region is not None:
+                set_region(params.purchase.region)
+            set_sku = getattr(adapter, "set_purchase_sku", None)
+            if set_sku is not None and params.purchase.sku:
+                set_sku(params.purchase.sku)
         keep: list[Product] = []
         attempts = coverage.verify_attempts if coverage is not None else 0
         limit = max(0, params.verify_limit)
-        for product in products:
+        for index, product in enumerate(products):
             if should_stop and should_stop():
+                if params.purchase is not None:
+                    for remaining in products[index:]:
+                        remaining.specifications["verification_stage"] = "time_budget"
                 break
             if task_id is not None:
                 self._checkpoint(task_id)
             # 已核价、断点恢复后缺少节点引用或超出核价上限时，保留现有数据
             if product.price_verified or product.source_ref is None or attempts >= limit:
                 if params.purchase is not None:
-                    product.specifications["verification_stage"] = (
-                        "missing_card_reference" if product.source_ref is None else "verify_budget"
-                    )
+                    if product.source_ref is None:
+                        stage = "missing_card_reference"
+                    elif page_capped:
+                        # 约束来自每页核价上限时，再提高 verify_limit 不会解锁这些候选。
+                        stage = "verify_page_budget"
+                    else:
+                        stage = "verify_budget"
+                    product.specifications["verification_stage"] = stage
                 keep.append(product)
                 continue
             attempts += 1
@@ -528,6 +678,9 @@ class SearchService:
                         collect_purchase_evidence(
                             product, detail, skus, params.purchase, card_relocated=True,
                         )
+                        note_option_selection(
+                            product, params.purchase, read_target is not None
+                        )
                         product.specifications["verification_stage"] = "evidence_collected"
                     except Exception as exc:
                         if classify_error(exc) is not ErrorKind.MANUAL_REQUIRED:
@@ -536,8 +689,10 @@ class SearchService:
                     self._safe_back(adapter)
                     recheck = getattr(adapter, "recheck_purchase_identity", None)
                     evidence = product.purchase_evidence
+                    observed_identity = evidence.get("identity")
                     if (
-                        recheck and detail.product_id and "identity" not in evidence
+                        recheck and detail.product_id
+                        and (observed_identity is None or observed_identity.status == "unknown")
                         and all(key in evidence and evidence[key].status == "confirmed"
                                 for key in ("link", "sku", "stock", "delivery", "total"))
                     ):
@@ -547,9 +702,10 @@ class SearchService:
                     continue
                 price = self._verify_product(adapter, product)
             except Exception as exc:  # noqa: BLE001 - 单个商品核价失败不阻断整批
-                if params.purchase is not None:
-                    product.specifications["verification_error"] = classify_error(exc).value
-                if classify_error(exc) is ErrorKind.MANUAL_REQUIRED:
+                kind = classify_error(exc)
+                if params.purchase is not None and kind is not ErrorKind.MANUAL_REQUIRED:
+                    product.specifications["verification_error"] = kind.value
+                if kind is ErrorKind.MANUAL_REQUIRED:
                     raise
                 logger.warning("verify failed for %s: %s", product.title, exc)
                 if params.purchase is not None:
@@ -612,8 +768,10 @@ class SearchService:
         product.purchase_evidence.clear()
         for field in (
             "observed_sku_prices", "observed_store_terms", "observed_hardware_specs",
+            "observed_stock",
             "verified_delivery_region",
             "verified_sku_attributes",
+            "verified_condition",
             "verification_stage",
             "verification_error",
         ):
@@ -812,12 +970,17 @@ class SearchService:
         evidence = []
         if product.brand:
             evidence.append(SearchService._normalize_text(product.brand))
-        for key, value in product.specifications.items():
-            if (
-                isinstance(value, str)
-                and SearchService._normalize_text(str(key)) in {"品牌", "brand"}
-            ):
-                evidence.append(SearchService._normalize_text(value))
+        sources: list[dict] = [product.specifications]
+        verified = product.specifications.get("verified_sku_attributes")
+        if isinstance(verified, dict):
+            sources.append(verified)
+        for source in sources:
+            for key, value in source.items():
+                if (
+                    isinstance(value, str)
+                    and SearchService._normalize_text(str(key)) in {"品牌", "brand"}
+                ):
+                    evidence.append(SearchService._normalize_text(value))
         return [item for item in evidence if item]
 
     @staticmethod

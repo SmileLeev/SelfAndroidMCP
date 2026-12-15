@@ -71,7 +71,7 @@ def rate(numerator: int, denominator: int) -> dict[str, int | float | None]:
 
 
 def score(comparison: Comparison, version: Literal["baseline", "candidate"]) -> dict:
-    top_three = cheapest_hits = cheapest_tasks = empty = 0
+    top_one = top_three = cheapest_hits = cheapest_tasks = empty = 0
     unverified = unavailable = comparable = correct = reported = failures = 0
     latencies = []
     for sample in comparison.samples.values():
@@ -98,6 +98,7 @@ def score(comparison: Comparison, version: Literal["baseline", "candidate"]) -> 
             price_correct = recommendation.total == label.total
             correct += price_correct
             has_valid_top_three |= rank <= 3
+            top_one += rank == 1
             has_cheapest |= price_correct and label.total == minimum
         top_three += has_valid_top_three
         cheapest_hits += has_cheapest
@@ -105,6 +106,7 @@ def score(comparison: Comparison, version: Literal["baseline", "candidate"]) -> 
     tasks = len(comparison.samples)
     latencies.sort()
     return {
+        "top1_purchasable_hits": rate(top_one, tasks),
         "top3_purchasable_hits": rate(top_three, tasks),
         "lowest_verified_price_hits": rate(cheapest_hits, cheapest_tasks),
         "known_unavailable_recommendations": rate(unavailable, reported),

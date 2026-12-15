@@ -9,10 +9,12 @@ from adapters.base import BaseShoppingAdapter
 from core.device import DeviceError
 from core.http_redirect import StopRedirect
 from core.selector import Selector
+from core.ui_tree import UiTree
 from models.product import ProductDetail, now_cn
 from models.recommendation import PurchaseEvidence
 from models.sku import SKU
 from services.product_parser import PlatformProfile, product_id_from_url
+from services.sku_parser import gpu_board_brand
 
 _PACKAGE = "com.xunmeng.pinduoduo"
 _NATIVE_TITLE = Selector(
@@ -26,6 +28,22 @@ _CLOSE_TERMS = Selector(resource_id=f"{_PACKAGE}:id/pdd", labels=("关闭",), cl
 _SHARE_URL = re.compile(
     r"https://mobile\.yangkeduo\.com/goods[12]?\.html\?ps=[A-Za-z0-9_%=-]{1,250}"
 )
+# 详情页底部规格栏把当前选项写成「已选：xxx」，只在全文唯一时才当作证据。
+_SELECTED_OPTION = re.compile(r"已选(?:中)?\s*[：:]?\s*(?P<option>\S.*)")
+_MODEL = re.compile(r"RTX\s*(\d{4})(?:\s*(Ti|SUPER))?", re.I)
+_MEMORY = re.compile(r"(?<!\d)(\d{1,2})\s*GB?(?![A-Za-z0-9])", re.I)
+
+
+def _selected_option(tree: UiTree) -> str | None:
+    options = set()
+    for node in tree.iter_nodes():
+        if node.package != _PACKAGE:
+            continue
+        for text in (node.text, node.description):
+            match = _SELECTED_OPTION.fullmatch((text or "").strip())
+            if match and 4 <= len(match["option"].strip()) <= 60:
+                options.add(match["option"].strip())
+    return options.pop() if len(options) == 1 else None
 
 
 def _shared_pdd_item_id(clipboard: str) -> str | None:
@@ -91,6 +109,12 @@ class PDDAdapter(BaseShoppingAdapter):
                 if quantity:
                     observed["stock_label"] = f"最后{quantity}件"
                 detail.specifications["observed_sku_prices"] = observed
+        if option := _selected_option(tree):
+            observed = detail.specifications.get("observed_sku_prices")
+            if isinstance(observed, dict):
+                observed["selected_sku"] = option
+            else:
+                detail.specifications["observed_sku_prices"] = {"selected_sku": option}
         return detail
 
     def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
@@ -101,6 +125,29 @@ class PDDAdapter(BaseShoppingAdapter):
         if warranty := self._read_warranty_terms():
             detail.specifications["observed_store_terms"] = {"product_warranty_policy": warranty}
         return detail, self.get_purchase_skus()
+
+    def get_purchase_skus(self) -> list[SKU]:
+        return self._purchase_skus_from_detail(self.get_purchase_detail())
+
+    def _purchase_skus_from_detail(self, detail: ProductDetail) -> list[SKU]:
+        """只把唯一一条已选规格当作证据，读不出单型号单显存时保持待确认。"""
+        observed = detail.specifications.get("observed_sku_prices", {})
+        label = observed.get("selected_sku") if isinstance(observed, dict) else None
+        if not isinstance(label, str):
+            return super().get_purchase_skus()
+        models = list(_MODEL.finditer(label))
+        memory = {value.upper() for value in _MEMORY.findall(label)}
+        if len(models) != 1 or len(memory) != 1 or re.search(r"[/／]\s*\d{4}", label):
+            return super().get_purchase_skus()
+        number, variant = models[0][1], models[0][2]
+        attributes = {
+            "型号": f"RTX {number}" + (f" {variant.upper()}" if variant else ""),
+            "显存": f"{memory.pop()}GB",
+        }
+        if brand := gpu_board_brand(label):
+            attributes["品牌"] = brand
+        # 拼团展示价不是无条件售价，价格留待页面普通售价或结算页核实。
+        return [SKU(sku_id=label, attributes=attributes, selected=True)]
 
     def _read_warranty_terms(self) -> str | None:
         tree = self.device.get_ui_tree()

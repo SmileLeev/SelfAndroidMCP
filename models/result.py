@@ -94,12 +94,24 @@ class PurchaseCandidate(BaseModel):
     missing: list[str] = Field(default_factory=list)
     stale: list[str] = Field(default_factory=list)
     checks: dict[str, str] = Field(default_factory=dict)
+    verification_stage: str | None = None
+    next_action: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_actions(self, handler):
+        data = handler(self)
+        for key in ("verification_stage", "next_action"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class PurchaseCoverage(BaseModel):
     scanned: int = 0
+    pages: int = 0
     verify_attempts: int = 0
     stop_reason: str | None = None
+    verify_budget_exhausted: bool = False
 
 
 class PurchaseChoice(BaseModel):
@@ -109,15 +121,49 @@ class PurchaseChoice(BaseModel):
     platform: str | None = None
     product_id: str | None = None
     product_url: str | None = None
+    title: str | None = None
+    shop_name: str | None = None
+    condition: Literal["new", "used"] | None = None
+    delivery_region: str | None = None
+    sku: dict[str, str] = Field(default_factory=dict)
+    sku_option: str | None = None
+    packages: int | None = None
+    quantity: float | None = None
+    unit: str | None = None
+    requested_quantity: float | None = None
+    over_supply: float | None = None
+    unit_price: float | None = None
+    shipping: float | None = None
+    base_total: float | None = None
+    applied_promotion: str | None = None
+    applied_discount: float = 0
+    conditional_totals: dict[str, float] = Field(default_factory=dict)
     checked_at: datetime | None = None
     matching_preferences: list[str] = Field(default_factory=list)
+    # 用户明确要求的售后条件里，详情页已确认支持的部分。
+    confirmed_services: list[str] = Field(default_factory=list)
 
 
 class PurchaseResult(BaseModel):
     status: Literal["verified", "pending", "empty"]
     pending: list[PurchaseCandidate] = Field(default_factory=list)
+    pending_omitted: int = 0
+    choices_omitted: int = 0
     coverage: dict[str, PurchaseCoverage] = Field(default_factory=dict)
     choices: list[PurchaseChoice] = Field(default_factory=list)
+    next_action: str | None = None
+    # 因超预算被排除的候选里已核实的最低总价，用于给出可直接调整到的预算。
+    budget_floor: float | None = None
+    # 仅因库存不足被排除的候选里页面可购的数量（按 purchase.unit 换算）。
+    stock_limit: float | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_missing_action(self, handler):
+        data = handler(self)
+        for key in ("next_action", "budget_floor", "stock_limit"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class SearchResult(BaseModel):

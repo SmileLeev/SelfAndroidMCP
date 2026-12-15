@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from urllib.parse import urlsplit
 
@@ -16,57 +17,316 @@ from models.recommendation import PurchaseEvidence, sku_option_matches
 from models.sku import SKU
 from perception.ocr import OcrText
 from services.product_parser import PlatformProfile, product_id_from_url
+from services.recommendation import region_covers, region_text, sku_attributes_match
 from services.sku_parser import gpu_board_brand
 
 _POPUP_CLOSE = ["关闭", "跳过", "以后再说", "我知道了"]
-_GPU = re.compile(r"RTX\s*(\d{4})\s*(Ti|SUPER)?\s*[- ]*\s*(\d{1,2})\s*GB?(?![A-Za-z0-9])", re.I)
+_GPU = re.compile(
+    r"RTX\s*(\d{4})\s*(Ti|SUPER)?[\s-]*(?:[A-Z]{1,3}[\s-]*)?(\d{1,2})\s*GB?(?![A-Za-z0-9])",
+    re.I,
+)
 _CAPACITY = re.compile(r"(?<!\d)(\d{1,2})\s*GB?(?![A-Za-z0-9])", re.I)
 _GPU_MODEL = re.compile(r"RTX\s*(\d{4})(?:\s*(Ti|SUPER))?", re.I)
-_MONEY = re.compile(r"[¥￥]\s*(\d{1,7}(?:\.\d{1,2})?)")
+_MONEY = re.compile(
+    r"[¥￥]\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,7}(?:\.\d{1,2})?)"
+)
 _SUBSIDY_PRICE = re.compile(r"平台(?:加补|补贴)后\s*" + _MONEY.pattern)
+# 「券后¥2639」是领券后的条件价，没有资格证据时只能作为页面观测值。
+_COUPON_PRICE = re.compile(r"券后(?:价)?\s*" + _MONEY.pattern)
 _REFERENCE_PRICE = re.compile(r"[|｜一—-]?\s*优惠前\s*" + _MONEY.pattern)
-_TAOBAO_FREE_DELIVERY = re.compile(r"[\s|｜]包邮\s+预计[^\n]{1,18}(?:发货|送达)\s*$")
+# 「¥2639起」是多规格面板的起价，只有所选行自己写着同一金额时才算该规格成交价。
+_STARTING_PRICE = re.compile(_MONEY.pattern + r"\s*起(?:价|售)?")
+_TAOBAO_DELIVERY = re.compile(
+    # 无条件免运费与「包邮」同一口径；「满99包邮」这类有条件免邮不在此列。
+    r"[\s|｜](?:(?P<free>包邮|免运费)"
+    r"|(?:运费|快递费)\s*[：:]?\s*[¥￥]?\s*(?P<amount>\d{1,4}(?:\.\d{1,2})?))"
+    r"\s*[，,、;；]?\s*预计[^\n]{1,18}(?:发货|送达)\s*$"
+)
+_TAOBAO_CONDITIONAL_DELIVERY = re.compile(
+    # 「满99包邮」「满99元免运费」是有条件免邮，不能按零运费核价，但页面地区仍可核对。
+    r"[\s|｜](?P<conditional>(?:满|限时|新客|首单)[^，,、;；|｜\s]{0,12}"
+    r"(?:包邮|免(?:基础)?运费|免邮))"
+    r"\s*[，,、;；]?\s*预计[^\n]{1,18}(?:发货|送达)\s*$"
+)
 _CONDITIONAL_PRICE = re.compile(r"券|会员|补贴|新人|预估|到手|定金|尾款|拼团|限购|起购|低至")
 
 
-def _delivery_street(label: str) -> str | None:
-    terms = _TAOBAO_FREE_DELIVERY.search(label)
-    if terms is None:
+def _money_key(value: str | Decimal) -> Decimal | None:
+    """带千位分隔符的金额按同一数字比较，「¥2,639」与「2639」是同一报价。"""
+    if isinstance(value, Decimal):
+        return value
+    try:
+        return Decimal(value.replace(",", "").strip())
+    except (AttributeError, InvalidOperation):
         return None
-    summary = label[:terms.start()].strip().lstrip("◎")
+
+
+def _delivery_banner(label: str) -> tuple[str, float | None, str | None] | None:
+    """配送摘要里的街道、包邮/运费，以及「满99包邮」这类有条件免邮的页面原文。"""
+    terms = _TAOBAO_DELIVERY.search(label)
+    conditional = None if terms is not None else _TAOBAO_CONDITIONAL_DELIVERY.search(label)
+    match = terms if terms is not None else conditional
+    if match is None:
+        return None
+    summary = label[:match.start()].strip().lstrip("◎")
     # Vision may render the same ellipsis and separator as "⋯1" or ".|".
-    prefix = re.match(r"^([\u4e00-\u9fff0-9\s]{8,})\s*[⋯….|｜]", summary)
+    # 门牌常带楼座字母、连字符与「#」，这些字符不能截断街道摘要。
+    prefix = re.match(
+        r"^([\u4e00-\u9fff0-9A-Za-z\s·#\-－–—]{8,})\s*[⋯….|｜]", summary
+    )
     if prefix is None:
         return None
     street = "".join(prefix[1].split())
-    return street if len(street) >= 8 else None
+    if len(street) < 8:
+        return None
+    if conditional is not None:
+        # 有条件免邮不是零运费，把页面原文留给核价时说明该条件。
+        return street, None, conditional["conditional"]
+    amount = terms["amount"]
+    return street, 0.0 if amount is None else float(amount), None
 
 
-def _address_is_pudong(lines: list[OcrText], street: str) -> bool:
+def _delivery_terms(label: str) -> tuple[str, float | None] | None:
+    """配送摘要里的街道，以及包邮（0）或页面写明的运费金额。"""
+    banner = _delivery_banner(label)
+    if banner is None or banner[2] is not None:
+        return None
+    return banner[0], banner[1]
+
+
+def _delivery_street(label: str) -> str | None:
+    terms = _delivery_terms(label)
+    return terms[0] if terms else None
+
+
+_REGION_TOKEN = re.compile(r"[^\s\d，,。.、:：;；()（）]{2,8}?(?:省|自治区|市|区|县|旗)")
+
+
+def _region_prefix(text: str) -> str | None:
+    """街道前的省市/区县，如「张三 138… 上海市 浦东新区」里的行政区划。"""
+    matches = list(_REGION_TOKEN.finditer(text))
+    if not matches:
+        return None
+    end = matches[0].end()
+    for match in matches[1:]:
+        # 相邻行政区划之间只允许空白与分隔符，遇到「（近城市广场）」这类说明就停。
+        if text[end:match.start()].strip(" \u3000·-—|") != "":
+            break
+        end = match.end()
+    return region_text(text[matches[0].start():end])
+
+
+def _address_region(lines: list[OcrText], street: str) -> str | None:
+    """地址弹层里与配送摘要同一街道的唯一地址行，返回该地址的省市/区县。"""
     headings = [line for line in lines if line.bounds and line.text.strip()
                 in {"收货地址", "选择收货地址", "选择地址"}]
     if len(headings) != 1:
-        return False
+        return None
     rows = [line for line in lines if line.bounds and line.bounds[1] > headings[0].bounds[3]]
     matches = [line for line in rows if street in "".join(line.text.split())]
     if len(matches) != 1:
-        return False
-    street_box = matches[0].bounds
+        return None
+    matched = matches[0]
+    compact = "".join(matched.text.split())
+    street_at = compact.find(street)
+    # 地址行没有换行时，省市/区县与街道写在同一行、就在街道前面。
+    if street_at > 0 and (region := _region_prefix(compact[:street_at])) is not None:
+        return region
+    street_box = matched.bounds
     row_height = street_box[3] - street_box[1]
     preceding = [
         line for line in rows if 0 <= street_box[1] - line.bounds[3] <= row_height
         and abs(line.bounds[0] - street_box[0]) <= 20
     ]
-    return len(preceding) == 1 and bool(
-        re.search(r"上海(?:市)?\s*浦东新区", preceding[0].text)
-    )
+    if len(preceding) != 1:
+        return None
+    region = " ".join(preceding[0].text.split())
+    return region_text(region)
 
 
 def _orange_pixel(red: int, green: int, blue: int) -> bool:
     return red >= 180 and 40 <= green <= 155 and blue <= 95 and red - green >= 75
 
 
-def _visual_outlined_sku(image, lines: list[OcrText], top: int, amount: str) -> SKU | None:
+_IN_STOCK = re.compile(r"有货|现货(?:速发|发货|直发)?")
+_STOCK_LABEL = re.compile(
+    r"有货|现货(?:速发|发货|直发)?|缺货|无货|售罄|(?:已)?售完|暂时缺货"
+)
+_STOCK_COUNT = re.compile(
+    r"库存\s*[：:]?\s*(\d{1,6})\s*(?:件|个|台|张|套|只|条|块|盒|瓶)?"
+)
+# 面板只给低库存提示时引用原话，由采购复核项说明还差哪些证据。
+_STOCK_HINT = re.compile(
+    r"(?:即将售[罄完]|库存(?:紧张|告急|不足)|仅剩少量|数量有限|所剩不多"
+    r"|仅剩|只剩|还剩|剩余|最后|余量|仅余)"
+    r"[\s，,、:：]*"
+    r"(?:最后|还剩|剩余|仅剩|余)*"
+    r"[\s，,、:：]*"
+    r"(?:\d{1,6}\s*"
+    r"(?:件|个|台|张|套|只|条|块|盒|瓶|包|箱|袋|提|卷|板|排|副|筒|捆)?"
+    r")?"
+    r"(?:[\s，,、:：]*(?:库存|余量))?"
+)
+_SUBSIDY_LABEL = re.compile(r"平台(?:加补|补贴)后")
+_COUPON_LABEL = re.compile(r"券后(?:价)?")
+_REFERENCE_LABEL = re.compile(r"(?:优惠前|原价|划线价)(?:参考价)?")
+
+
+def _panel_stock(header: list[OcrText]) -> tuple[bool | None, int | None]:
+    """面板顶部所选规格的库存：有货/现货、缺货类标签，以及「库存5件」的件数。"""
+    labels = {line.text.strip() for line in header if _STOCK_LABEL.fullmatch(line.text.strip())}
+    counts = {
+        int(match[1]) for line in header
+        if (match := _STOCK_COUNT.fullmatch(line.text.strip()))
+    }
+    available = None
+    if len(labels) == 1:
+        available = bool(_IN_STOCK.fullmatch(labels.pop()))
+    count = counts.pop() if len(counts) == 1 else None
+    if available is None and count is not None:
+        available = count > 0
+    return available, count
+
+
+def _stock_hint(header: list[OcrText]) -> str | None:
+    """面板顶部唯一的库存紧张提示原话，如「即将售罄」「仅剩3件」。"""
+    hints = {
+        line.text.strip() for line in header
+        if _STOCK_HINT.fullmatch(line.text.strip())
+    }
+    return hints.pop() if len(hints) == 1 else None
+
+
+def _struck_through(image, bounds: tuple[int, int, int, int]) -> bool:
+    """划线价：数字中间被一条横线整行贯穿，普通售价没有这条线。"""
+    left, top, right, bottom = bounds
+    if right - left < 20 or bottom - top < 10:
+        return False
+    crop = image.crop((left, top, right, bottom))
+    pixels = crop.load()
+    width, height = crop.size
+    colors = crop.getcolors(maxcolors=width * height) or []
+    if not colors:
+        return False
+    # 笔画相对面板底色判断，浅灰底不会让整行都被当成删除线。
+    paper = min(max(colors, key=lambda item: item[0])[1])
+    for y in range(height // 4, height * 3 // 4):
+        run = longest = 0
+        for x in range(width):
+            if min(pixels[x, y]) <= paper - 40:
+                run += 1
+                longest = max(longest, run)
+            else:
+                run = 0
+        if longest >= width * 0.7:
+            return True
+    return False
+
+
+def _row_quote(lines: list[OcrText], label: OcrText) -> str | None:
+    """标签右侧同一行的唯一裸金额，如「优惠前」旁边的「¥4789」。"""
+    bounds = label.bounds
+    if bounds is None:
+        return None
+    left, top, right, bottom = bounds
+    height = max(bottom - top, 1)
+    quotes = [
+        line for line in lines if line.bounds and line is not label
+        and 0 <= line.bounds[0] - right <= 3 * height
+        and abs(line.bounds[1] - top) <= height * 0.6
+        and _MONEY.fullmatch(line.text.strip())
+    ]
+    return quotes[0].text.strip() if len(quotes) == 1 else None
+
+
+def _panel_quote(image, header: list[OcrText]) -> tuple[Decimal, bool] | None:
+    """面板顶部的成交价及其是否为普通售价；划线价与「优惠前」金额只是参考价。"""
+    quotes: dict[Decimal, OcrText] = {}
+    roles: dict[Decimal, str] = {}
+    conditional: dict[Decimal, str] = {}
+    for line in header:
+        text = line.text.strip()
+        if match := _MONEY.fullmatch(text):
+            quotes[_money_key(match[1])] = line
+        elif match := _STARTING_PRICE.fullmatch(text):
+            quotes[_money_key(match[1])] = line
+        elif match := _SUBSIDY_PRICE.fullmatch(text):
+            roles[_money_key(match[1])] = "subsidy"
+        elif match := _COUPON_PRICE.fullmatch(text):
+            conditional[_money_key(match[1])] = "券后"
+        elif match := _REFERENCE_PRICE.fullmatch(text):
+            roles[_money_key(match[1])] = "reference"
+    for label in header:
+        text = label.text.strip().rstrip("：:")
+        role = (
+            "subsidy" if _SUBSIDY_LABEL.fullmatch(text)
+            else "reference" if _REFERENCE_LABEL.fullmatch(text) else None
+        )
+        quote = _row_quote(header, label)
+        amount = _MONEY.search(quote)[1] if quote else None
+        if amount is None:
+            continue
+        if role is not None:
+            roles[_money_key(amount)] = role
+        elif _COUPON_LABEL.fullmatch(text):
+            conditional[_money_key(amount)] = text
+    for amount, line in quotes.items():
+        if amount not in roles and line.bounds and _struck_through(image, line.bounds):
+            roles[amount] = "reference"
+    candidates = (set(quotes) | {amount for amount, role in roles.items() if role == "subsidy"}) - {
+        amount for amount, role in roles.items() if role == "reference"
+    }
+    if len(candidates) == 1:
+        amount = candidates.pop()
+        return amount, roles.get(amount) != "subsidy"
+    if not candidates and len(conditional) == 1:
+        # 面板只有券后价时保留该金额，但它是条件价，不能当普通售价核出可下单建议。
+        return next(iter(conditional)), False
+    return None
+
+
+def _conditional_label(header: list[OcrText], amount: Decimal | None) -> str | None:
+    """面板给该金额加条件说明的原文标签，如「平台加补后」「券后」。"""
+    if amount is None:
+        return None
+    for line in header:
+        text = line.text.strip()
+        for pattern, labels in ((_SUBSIDY_PRICE, _SUBSIDY_LABEL), (_COUPON_PRICE, _COUPON_LABEL)):
+            if (match := pattern.fullmatch(text)) and _money_key(match[1]) == amount:
+                return labels.match(text)[0]
+    for label in header:
+        text = label.text.strip().rstrip("：:")
+        if _SUBSIDY_LABEL.fullmatch(text) or _COUPON_LABEL.fullmatch(text):
+            quote = _row_quote(header, label)
+            if quote is not None and _money_key(_MONEY.search(quote)[1]) == amount:
+                return text
+    return None
+
+
+def _panel_references(header: list[OcrText]) -> dict[str, str]:
+    """面板里被标成「优惠前」「原价」的金额；标签与金额同行或拆成两段都算参考价。"""
+    found = {
+        match[1]: "优惠前" for line in header
+        if (match := _REFERENCE_PRICE.fullmatch(line.text.strip()))
+    }
+    for label in header:
+        text = label.text.strip().rstrip("：:")
+        if not _REFERENCE_LABEL.fullmatch(text):
+            continue
+        quote = _row_quote(header, label)
+        if quote is not None:
+            found.setdefault(_MONEY.search(quote)[1], text)
+    return found
+
+
+def _visual_outlined_sku(
+    image, lines: list[OcrText], header: list[OcrText], top: int, amount: str | Decimal,
+    *, unconditional: bool,
+) -> SKU | None:
+    """描边选中的规格行；价格与型号分成两段 OCR 行时，库存与普通价仍按面板核对。"""
+    available, stock_count = _panel_stock(header)
+    footer = [line.text.strip() for line in lines if line.bounds
+              and line.bounds[1] >= image.height * 0.8]
     options = []
     for item in lines:
         if not item.bounds or item.bounds[1] <= top:
@@ -83,7 +343,8 @@ def _visual_outlined_sku(image, lines: list[OcrText], top: int, amount: str) -> 
             line for line in lines if line.bounds
             and -height * 0.25 <= line.bounds[0] - right <= height
             and min(line.bounds[3], y2) - max(line.bounds[1], y1) >= height * 0.65
-            and (match := _MONEY.fullmatch(line.text.strip())) and match[1] == amount
+            and (match := _MONEY.fullmatch(line.text.strip()))
+            and _money_key(match[1]) == _money_key(amount)
         ]
         if len(prices) != 1:
             continue
@@ -100,6 +361,11 @@ def _visual_outlined_sku(image, lines: list[OcrText], top: int, amount: str) -> 
         ]
         if not any(y < y1 for y in borders) or not any(y >= y2 for y in borders):
             continue
+        verified = (
+            unconditional and available is True and footer.count("立即购买") == 1
+            and not any(_CONDITIONAL_PRICE.search(line.text) for line in (*header, item))
+            and not any(_CONDITIONAL_PRICE.search(label) for label in footer)
+        )
         model = f"RTX {models[0][1]}" + (f" {models[0][2].upper()}" if models[0][2] else "")
         attributes = {"型号": model, "显存": f"{sizes[0]}GB"}
         if brand := gpu_board_brand(item.text):
@@ -107,6 +373,8 @@ def _visual_outlined_sku(image, lines: list[OcrText], top: int, amount: str) -> 
         options.append(SKU(
             sku_id=f"{item.text.strip()} {prices[0].text.strip()}",
             attributes=attributes, selected=True,
+            available=available, stock_count=stock_count,
+            price=float(amount) if verified else None, price_verified=verified,
         ))
     return options[0] if len(options) == 1 else None
 
@@ -123,6 +391,16 @@ def _sku_panel_header(lines: list[OcrText]) -> tuple[int, list[OcrText]] | None:
     return top, header
 
 
+def _header_names_model(header: list[OcrText], match: re.Match[str]) -> bool:
+    """面板标题可能同时销售多个型号，标题里出现同一型号就说明是该商品的面板。"""
+    number, variant = match[1], (match[2] or "").casefold()
+    return any(
+        model[1] == number and (model[2] or "").casefold() == variant
+        for line in header
+        for model in _GPU_MODEL.finditer(line.text)
+    )
+
+
 def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
     """Require the highlighted option and the price in the panel header to agree."""
     try:
@@ -133,51 +411,46 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
     if panel is None:
         return None
     top, header = panel
-    prices = {match[1] for line in header if (match := _MONEY.fullmatch(line.text.strip()))}
-    if len(prices) != 1:
-        subsidies = {
-            match[1] for line in header if (match := _SUBSIDY_PRICE.fullmatch(line.text.strip()))
-        }
-        if not prices and len(subsidies) == 1:
-            with Image.open(BytesIO(png)) as source:
-                return _visual_outlined_sku(source.convert("RGB"), lines, top, subsidies.pop())
-        return None
-    option_price = prices.pop()
-    selected = []
     with Image.open(BytesIO(png)) as source:
         image = source.convert("RGB")
-        for line in lines:
-            bounds = line.bounds
-            if not bounds or bounds[1] <= top or bounds[3] >= image.height * 0.9:
-                continue
-            models = list(_GPU.finditer(line.text))
-            if (
-                len(models) != 1 or _MONEY.findall(line.text) != [option_price]
-                or _CAPACITY.findall(line.text) != [models[0][3]]
-                or re.search(r"[/／]\s*\d{4}", line.text)
-            ):
-                continue
-            crop = image.crop(tuple(bounds))
-            area = crop.width * crop.height
-            colors = crop.getcolors(maxcolors=area) or []
-            orange = sum(count for count, rgb in colors if _orange_pixel(*rgb))
-            if area and orange / area >= 0.055:
-                selected.append((line, models[0]))
+    quote = _panel_quote(image, header)
+    if quote is None:
+        return None
+    option_price, unconditional = quote
+    selected = []
+    for line in lines:
+        bounds = line.bounds
+        if not bounds or bounds[1] <= top or bounds[3] >= image.height * 0.9:
+            continue
+        models = list(_GPU.finditer(line.text))
+        if (
+            len(models) != 1
+            or [_money_key(value) for value in _MONEY.findall(line.text)]
+            != [option_price]
+            or _CAPACITY.findall(line.text) != [models[0][3]]
+            or re.search(r"[/／]\s*\d{4}", line.text)
+        ):
+            continue
+        crop = image.crop(tuple(bounds))
+        area = crop.width * crop.height
+        colors = crop.getcolors(maxcolors=area) or []
+        orange = sum(count for count, rgb in colors if _orange_pixel(*rgb))
+        if area and orange / area >= 0.055:
+            selected.append((line, models[0]))
     if not selected:
-        return _visual_outlined_sku(image, lines, top, option_price)
+        return _visual_outlined_sku(
+            image, lines, header, top, option_price, unconditional=unconditional,
+        )
     if len(selected) != 1:
         return None
     option, match = selected[0]
-    if not any((model := _GPU.search(line.text)) and model.groups() == match.groups()
-               for line in header):
+    if not _header_names_model(header, match):
         return None
-    stock = {line.text.strip() for line in header
-             if line.text.strip() in {"有货", "缺货", "无货", "售罄"}}
-    available = stock == {"有货"} if len(stock) == 1 else None
+    available, stock_count = _panel_stock(header)
     footer = [line.text.strip() for line in lines if line.bounds
               and line.bounds[1] >= image.height * 0.8]
     ordinary_price = (
-        available is True and footer.count("立即购买") == 1
+        unconditional and available is True and footer.count("立即购买") == 1
         and not any(_CONDITIONAL_PRICE.search(line.text) for line in (*header, option))
         and not any(_CONDITIONAL_PRICE.search(label) for label in footer)
     )
@@ -187,7 +460,7 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
         attributes["品牌"] = brand
     return SKU(
         sku_id=option.text.strip(), attributes=attributes,
-        selected=True, available=available,
+        selected=True, available=available, stock_count=stock_count,
         price=float(option_price) if ordinary_price else None, price_verified=ordinary_price,
     )
 
@@ -244,6 +517,16 @@ class TaobaoAdapter(BaseShoppingAdapter):
         self._assert_no_manual(tree)
         return self._has_query_header(tree, keyword)
 
+    def back_to_list(self) -> None:
+        current = self.device.foreground_intent()
+        if (
+            current is not None and current.package == self.profile.package_name
+            and current.activity == "com.taobao.search.sf.MainSearchResultActivity"
+        ):
+            # 详情没打开时仍停在搜索结果页，再返回一次就会退出列表，后续候选无法定位。
+            return
+        super().back_to_list()
+
     def recheck_purchase_identity(self, listed: Product, expected: str) -> PurchaseEvidence | None:
         origin = self.device.foreground_intent()
         if (
@@ -251,7 +534,7 @@ class TaobaoAdapter(BaseShoppingAdapter):
             or origin.activity != "com.taobao.search.sf.MainSearchResultActivity"
             or listed.data_source != "ocr"
         ):
-            return PurchaseEvidence(reason="返回后未能确认仍在原淘宝搜索页面")
+            return None
         if not self.open_purchase_product(listed):
             return PurchaseEvidence(reason="返回列表后未能再次唯一定位原报价卡片")
         observed = None
@@ -282,7 +565,7 @@ class TaobaoAdapter(BaseShoppingAdapter):
             return PurchaseEvidence(reason="第二次打开卡片时未取得商品编号或未恢复原列表")
         return PurchaseEvidence(
             status="confirmed" if observed == expected else "rejected",
-            source="ocr", checked_at=now_cn(),
+            source="ocr", checked_at=now_cn(), observed=observed,
             reason="从原搜索页两次唯一定位同一报价卡片，并比较详情商品编号",
         )
 
@@ -292,17 +575,40 @@ class TaobaoAdapter(BaseShoppingAdapter):
     def read_targeted_purchase_offer(self, prefix: str) -> tuple[ProductDetail, list[SKU]]:
         return self._read_purchase_offer(prefix)
 
+    def _open_sku_panel(self) -> bool:
+        if super()._open_sku_panel():
+            return True
+        # 详情页的活动弹窗会盖住「共N款」入口；确认仍在原生详情页且有可关的弹窗时才重试一次。
+        current = self.device.foreground_intent()
+        if (
+            current is None or current.package != self.profile.package_name
+            or not current.activity.endswith((".TTDetailActivity", ".DetailActivity"))
+        ):
+            return False
+        tree = self.device.get_ui_tree(refresh=True)
+        if not any(
+            tree.find(Selector(text=text, clickable=True))
+            for text in self.profile.popup_close_texts
+        ):
+            return False
+        self._dismiss_popups()
+        return super()._open_sku_panel()
+
     def _read_purchase_offer(self, prefix: str | None) -> tuple[ProductDetail, list[SKU]]:
+        self._wait_for_purchase_detail()
         detail = self.get_purchase_detail()
         opened = self._open_sku_panel()
         tree = self.device.get_ui_tree()
         self._assert_no_manual(tree)
         try:
             skus = self._parse_skus(tree, strict=True)
-            if (skus and prefix is None) or self.perception is None or not opened:
+            if (skus and prefix is None) or self.perception is None:
                 return detail, skus
             image = self.device.screenshot()
             lines, error = self.perception.ocr.extract(image)
+            if not opened and not error and _sku_panel_header(lines) is not None:
+                # 上一次操作可能把规格面板留在打开状态；读到面板标题就按已打开处理，读完统一关闭。
+                opened = True
             selected = None if error else _visual_gpu_sku(image, lines)
             if prefix and (selected is None or not sku_option_matches(selected.sku_id, prefix)):
                 if not error and self._select_visible_option(lines, prefix, detail.product_id):
@@ -311,14 +617,44 @@ class TaobaoAdapter(BaseShoppingAdapter):
                     selected = None if error else _visual_gpu_sku(image, lines)
                 if selected is None or not sku_option_matches(selected.sku_id, prefix):
                     return detail, []
+            elif self.purchase_sku and (
+                selected is None
+                or not sku_attributes_match(self.purchase_sku, selected.attributes)
+            ):
+                # 页面默认选中别的规格时，按 purchase.sku 唯一匹配可见选项并改选。
+                if not error and self._select_matching_option(
+                    lines, self.purchase_sku, detail.product_id
+                ):
+                    image = self.device.screenshot()
+                    lines, error = self.perception.ocr.extract(image)
+                    selected = None if error else _visual_gpu_sku(image, lines)
             if selected is not None and selected.available is not False:
-                if self._check_pudong_shipping(lines, selected):
-                    detail.specifications["delivery_region"] = "上海市浦东新区"
-                    detail.shipping = 0.0
-                    detail.purchase_evidence["delivery"] = PurchaseEvidence(
-                        status="confirmed", source="ocr", checked_at=now_cn(),
-                        reason="所选规格显示包邮及配送预计时间，地址摘要唯一匹配上海浦东新区",
-                    )
+                delivery = self._read_delivery_region(lines, selected)
+                if delivery is not None:
+                    observed, matched, shipping, conditional = delivery
+                    detail.specifications["delivery_region"] = observed
+                    if matched and conditional is not None:
+                        # 有条件免邮不是零运费：地区已核对，运费仍取决于是否满足该条件。
+                        # 条件原文留给核价按本次订单金额或件数判定是否已满足。
+                        detail.specifications["delivery_condition"] = conditional
+                        detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                            status="unknown", source="ocr", checked_at=now_cn(),
+                            reason=(
+                                f"页面配送摘要写「{conditional}」，属有条件免邮；"
+                                f"地址摘要唯一匹配{observed}，需确认所选规格与件数是否满足该条件"
+                            ),
+                        )
+                    elif matched:
+                        detail.shipping = shipping
+                        detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                            status="confirmed", source="ocr", checked_at=now_cn(),
+                            reason=(
+                                "所选规格显示"
+                                + ("包邮" if not shipping else f"运费 ¥{shipping:.2f}")
+                                + "及配送预计时间，"
+                                f"地址摘要唯一匹配{observed}"
+                            ),
+                        )
         finally:
             if opened:
                 self.back_to_list()
@@ -328,30 +664,66 @@ class TaobaoAdapter(BaseShoppingAdapter):
             panel = _sku_panel_header(lines)
             header = panel[1] if panel else []
             price_label = "淘宝规格面板单价" if selected.price_verified else "淘宝规格面板展示价"
-            if not selected.price_verified and price and any(
-                (match := _SUBSIDY_PRICE.fullmatch(line.text.strip())) and match[1] == price[1]
-                for line in header
+            if not selected.price_verified and price is not None and (
+                label := _conditional_label(header, _money_key(price[1]))
             ):
-                price_label = "平台加补后"
+                # 加补价、券后价的标签与金额可能分成两段 OCR 行，仍按页面原文写明这是条件价。
+                price_label = label
             fields = {
                 "selected_sku": selected.sku_id,
                 "price_label": price_label,
                 "prominent_price": price[0] if price else "",
             }
-            if selected.available is None and any(
-                line.text.strip() == "即将售罄" for line in header
-            ):
-                fields["stock_label"] = "即将售罄"
-            references = {
-                match[1] for line in header
-                if (match := _REFERENCE_PRICE.fullmatch(line.text.strip()))
-            }
+            if hint := _stock_hint(header):
+                # 「有货」旁的「仅剩3件」等提示同样要留给采购复核，多件采购不能按有货放行。
+                fields["stock_label"] = hint
+            references = _panel_references(header)
             if len(references) == 1:
-                fields["reference_price"] = f"¥{references.pop()}"
-                fields["reference_price_label"] = "优惠前"
+                amount, reference_label = references.popitem()
+                fields["reference_price"] = f"¥{amount}"
+                fields["reference_price_label"] = reference_label
             detail.specifications["observed_sku_prices"] = fields
             return detail, [selected]
         return detail, skus
+
+    def _select_matching_option(
+        self, lines: list[OcrText], target: dict[str, str], item_id: str | None,
+    ) -> bool:
+        """按目标规格唯一匹配可见选项并点击，避免默认选中的是别的显存。"""
+        screen = self.device.screen_size
+        panel = _sku_panel_header(lines)
+        if not target or screen is None or panel is None or not item_id:
+            return False
+        width, height = screen
+        matches = []
+        for line in lines:
+            bounds = line.bounds
+            if not bounds or not (panel[0] < bounds[1] < bounds[3] < height * 0.86):
+                continue
+            if not (0 < bounds[0] < bounds[2] < width) or find_forbidden_action(line.text):
+                continue
+            models = list(_GPU.finditer(line.text))
+            if len(models) != 1:
+                continue
+            attributes = {
+                "型号": f"RTX {models[0][1]}"
+                + (f" {models[0][2].upper()}" if models[0][2] else ""),
+                "显存": f"{models[0][3]}GB",
+            }
+            if brand := gpu_board_brand(line.text):
+                # 同一 12G 有多个品牌行时，purchase.sku.品牌 要能定位到对应那一行。
+                attributes["品牌"] = brand
+            if sku_attributes_match(target, attributes):
+                matches.append(bounds)
+        if len(matches) != 1:
+            return False
+        left, top, right, bottom = matches[0]
+        current_item = self._activity_product_id(self.device.foreground_intent())
+        if current_item != item_id:
+            return False
+        self.device.click_point((left + right) // 2, (top + bottom) // 2)
+        self._sleep(0.8)
+        return self._activity_product_id(self.device.foreground_intent()) == item_id
 
     def _select_visible_option(
         self, lines: list[OcrText], prefix: str, item_id: str | None,
@@ -377,44 +749,63 @@ class TaobaoAdapter(BaseShoppingAdapter):
         self._sleep(0.8)
         return self._activity_product_id(self.device.foreground_intent()) == item_id
 
-    def _check_pudong_shipping(self, lines: list[OcrText], sku: SKU) -> bool:
-        if self.perception is None or self.device.screen_size is None:
-            return False
+    def _read_delivery_region(
+        self, lines: list[OcrText], sku: SKU,
+    ) -> tuple[str, bool, float | None, str | None] | None:
+        """点击配送摘要核对目标地区的地址；返回页面地区、是否覆盖请求地区与运费。
+
+        页面写的是「满99包邮」这类有条件免邮时，运费按 None 返回并带出页面原文，
+        避免把有条件免邮当成零运费核价。
+        """
+        requested = self.purchase_region
+        if not requested or self.perception is None or self.device.screen_size is None:
+            return None
         width, height = self.device.screen_size
         banners = [
             line for line in lines if line.bounds
             and height * 0.12 <= line.bounds[1] <= height * 0.27
             and line.bounds[2] > width * 0.65
-            and _TAOBAO_FREE_DELIVERY.search(line.text)
+            and _delivery_banner(line.text) is not None
         ]
         if len(banners) != 1:
-            return False
+            return None
         banner = banners[0]
-        street = _delivery_street(banner.text)
-        if street is None:
-            return False
+        terms = _delivery_banner(banner.text)
+        if terms is None:
+            return None
+        street, shipping, conditional = terms
         self._assert_foreground()
         x = int(width * 0.94)
         y = (banner.bounds[1] + banner.bounds[3]) // 2
+        before = self._screenshot_digest()
         self.device.click_point(x, y)
         self._sleep(0.6)
         self._assert_foreground()
-        address_lines, error = self.perception.ocr.extract(self.device.screenshot())
-        if error or not any(line.text.strip() in {"收货地址", "选择收货地址", "选择地址"}
-                            for line in address_lines):
-            return False
+        image = self.device.screenshot()
+        address_lines, error = self.perception.ocr.extract(image)
+        headed = not error and any(
+            line.text.strip() in {"收货地址", "选择收货地址", "选择地址"}
+            for line in address_lines
+        )
         try:
-            matches = _address_is_pudong(address_lines, street)
+            observed = _address_region(address_lines, street) if headed else None
         finally:
-            self.device.back()
-            self._sleep(0.5)
-        if not matches:
-            return False
+            # 点配送摘要后页面可能已弹出地址弹层但没读到标题；只有页面确实变化时才返回，
+            # 否则会退出详情页，让后续候选在错误页面上继续。
+            if headed or (before is not None and self._screenshot_digest() != before):
+                self.device.back()
+                self._sleep(0.5)
+        if observed is None:
+            return None
         image = self.device.screenshot()
         restored, error = self.perception.ocr.extract(image)
         reread = None if error else _visual_gpu_sku(image, restored)
-        return bool(reread and reread.sku_id == sku.sku_id and reread.available is sku.available
-                    and reread.price == sku.price and reread.price_verified == sku.price_verified)
+        if not (
+            reread and reread.sku_id == sku.sku_id and reread.available is sku.available
+            and reread.price == sku.price and reread.price_verified == sku.price_verified
+        ):
+            return None
+        return observed, region_covers(requested, observed), shipping, conditional
 
     @staticmethod
     def _has_query_header(tree: UiTree, keyword: str) -> bool:
@@ -455,13 +846,31 @@ class TaobaoAdapter(BaseShoppingAdapter):
             and re.fullmatch(r"/(?:h\.)?[A-Za-z0-9_-]+/?", parsed.path) is not None
         )
 
+    def _wait_for_purchase_detail(self) -> None:
+        """点开卡片或标准链接后等页面进入原生详情，避免把列表页、欢迎页当作详情读证据。"""
+        for _ in range(5):
+            current = self.device.foreground_intent()
+            # 读不到前台信息时不靠等待判断，交给后续证据核对，别把可用设备判成失败。
+            if current is None or current.package != self.profile.package_name:
+                return
+            if current.activity.endswith((".TTDetailActivity", ".DetailActivity")):
+                return
+            self._sleep(0.6)
+        raise DeviceError("淘宝商品详情尚未加载，无法读取报价证据")
+
     def get_purchase_detail(self) -> ProductDetail:
         tree = self.device.get_ui_tree()
         self._assert_no_manual(tree)
         detail = self.parser.parse_purchase_detail(tree)
         original = self.device.foreground_intent()
         item_id = self._activity_product_id(original)
-        if original is None or item_id is None:
+        if original is None:
+            return detail
+        if item_id is None:
+            if not original.activity.endswith((".TTDetailActivity", ".DetailActivity")):
+                return detail
+            item_id = detail.product_id
+        if item_id is None:
             return detail
         if detail.product_id and detail.product_id != item_id:
             detail.purchase_evidence["identity"] = PurchaseEvidence(

@@ -16,6 +16,7 @@ from models.product import ProductDetail, now_cn
 from models.recommendation import PurchaseEvidence
 from models.sku import SKU
 from services.product_parser import PlatformProfile, product_id_from_url
+from services.recommendation import region_in_address, region_text
 
 _POPUP_CLOSE = ["关闭", "跳过", "以后再说", "我知道了"]
 _SHARE = Selector(resource_id="com.jd.lib.productdetail.feature:id/bgy", description="分享")
@@ -29,6 +30,16 @@ _SERVICE_BADGE = Selector(text="免费上门退换", class_name="android.widget.
 _SERVICE_SHEET = Selector(resource_id="com.jd.lib.productdetail.feature:id/brx", text="安心保障")
 _WARRANTY = Selector(resource_id="com.jd.lib.productdetail.feature:id/bqi", text="三年质保")
 _SERVICE_TERM = Selector(resource_id="com.jd.lib.productdetail.feature:id/bq6")
+_JD_PRICE = r"[¥￥]\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
+# 「满99包邮」「满59元免基础运费」是有条件免邮，不能按零运费核价。
+_CONDITIONAL_SHIPPING = re.compile(
+    r"(?:满|限时|新客|首单)[^，,、；;｜|]{0,12}(?:包邮|免(?:基础)?运费|免邮)"
+)
+
+
+def _money_value(text: str) -> float:
+    """去掉货币符号与千位分隔符，兼容「¥2,699.00」这类页面金额。"""
+    return float(re.sub(r"[,，]", "", text).lstrip("¥￥").strip())
 
 
 def _three_year_warranty(tree: UiTree) -> str | None:
@@ -63,7 +74,7 @@ def _jd_alternate_price_fields(tree: UiTree) -> dict[str, str]:
     amounts = {
         node.text.strip() for node in group
         if node.resource_id == _JD_DETAIL_PREFIX + "sv"
-        and re.fullmatch(r"[¥￥]\s*\d+(?:\.\d{1,2})?", node.text.strip())
+        and re.fullmatch(_JD_PRICE, node.text.strip())
     }
     if len(labels) != 1 or len(amounts) != 1:
         return {}
@@ -75,14 +86,41 @@ def _jd_alternate_price_fields(tree: UiTree) -> dict[str, str]:
             for node in tree.subtree(section.short_id)
             if node.resource_id == _JD_DETAIL_PREFIX + "se"
             for child in tree.subtree(node.short_id)
-            if re.fullmatch(r"[¥￥]\s*\d+(?:\.\d{1,2})?", child.text.strip())
+            if re.fullmatch(_JD_PRICE, child.text.strip())
         }
         if len(references) == 1:
             fields["reference_price"] = references.pop()
     return fields
 
 
-def _pudong_address_has_stock(xml: str | None) -> bool:
+_REGION_STEP = re.compile(r"[^\s\d，,。、:：;；()（）]{1,8}?(?:省|自治区|市|区|县|旗)")
+# 地区里不会出现街道写法；出现时说明把门牌一并读进了地区。
+_STREET_MARKERS = re.compile(r"(?:路|街|巷|弄|号|幢|栋|镇|乡|村|楼|室)")
+
+
+def _region_chain(head: str) -> str | None:
+    """地址行开头连续的行政区划；没有分隔符时（浙江省杭州市西湖区文三路88号）逐级读出。"""
+    compact = "".join(head.split())
+    end = 0
+    for match in _REGION_STEP.finditer(compact):
+        if match.start() != end:
+            break
+        end = match.end()
+    return region_text(compact[:end]) if end else None
+
+
+def _delivery_region(text: str) -> str | None:
+    """配送行开头的省市/区县部分；后面的地址与状态不算地区。"""
+    head = re.split(r"[，,；;｜|]", text, maxsplit=1)[0].strip()
+    head = re.sub(r"\s*(?:有货|现货|无货|缺货|不配送).*$", "", head).strip()
+    match = re.match(r"^(.{2,}(?:省|自治区|市|区|县|旗))(?=[\s，,；;｜|]|$)", head)
+    if match is not None and _STREET_MARKERS.search(match[1]) is None:
+        return region_text(match[1])
+    # 地区与街道之间没有分隔符（或地址本身以「3区」这类写法结尾）时，按区划名逐级读出地区。
+    return _region_chain(head)
+
+
+def _checked_address_has_stock(xml: str | None, requested: str) -> bool:
     if not xml:
         return False
     try:
@@ -106,7 +144,7 @@ def _pudong_address_has_stock(xml: str | None) -> bool:
     row_width = max((width for width, _, _ in radios), default=0)
     addresses = [label for width, checked, label in radios
                  if width == row_width and checked == "true"]
-    if len(addresses) != 1 or not _PUDONG.search(addresses[0]):
+    if len(addresses) != 1 or not region_in_address(requested, addresses[0]):
         return False
     banners = {
         label for node, label in zip(nodes, labels, strict=True)
@@ -237,7 +275,7 @@ class JDAdapter(BaseShoppingAdapter):
                     )
                 ):
                     for label in (offer.text.strip(), offer.description.strip()):
-                        if re.fullmatch(r"预估仅需[¥￥]\s*\d+(?:\.\d{1,2})?", label):
+                        if re.fullmatch(r"预估仅需" + _JD_PRICE, label):
                             trade_in.add(label)
             if len(trade_in) == 1:
                 fields["trade_in_estimate"] = trade_in.pop()
@@ -254,28 +292,65 @@ class JDAdapter(BaseShoppingAdapter):
         if len(delivery) == 1:
             text = delivery.pop()
             # Only the city/district and status are evidence; never retain the address.
-            if _PUDONG.search(text):
-                detail.specifications["delivery_region"] = "上海市浦东新区"
+            requested = self.purchase_region
+            observed = _delivery_region(text)
+            head = re.split(r"[，,；;｜|]", text, maxsplit=1)[0].strip()
+            if requested:
+                matched = bool(head) and region_in_address(requested, head)
+                region = observed or (requested if matched else None)
+                if region:
+                    # 页面显示的地区即使与请求不同也保留，供调用方说明两个地区。
+                    detail.specifications["delivery_region"] = region
+            else:
+                matched = bool(observed and _PUDONG.search(observed))
+                region = observed if matched else None
+                if region:
+                    detail.specifications["delivery_region"] = region
+            if matched:
                 unavailable = any(word in text for word in ("无货", "缺货", "不配送"))
-                if unavailable or any(word in text for word in ("有货", "现货")):
+                # Standalone promo banners can be unbound. Use only this delivery row.
+                fees = set()
+                for part in re.split(r"(?<!\d)[，,](?!\d)|[；;｜|\n]", text):
+                    part = part.strip()
+                    if part in {"包邮", "免运费"}:
+                        fees.add(0.0)
+                    elif amount := re.fullmatch(
+                        r"(?:运费|配送费)[：:]?\s*[¥￥]?\s*"
+                        r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)元?",
+                        part,
+                    ):
+                        fees.add(_money_value(amount[1]))
+                conditional = None if unavailable else _CONDITIONAL_SHIPPING.search(text)
+                # 配送行写明包邮、运费或免邮条件时，运费本身就是该地区的证据；
+                # 库存由详情页的库存字段单独核实，这里不再要求同一行写「有货」。
+                stated = (
+                    unavailable
+                    or any(word in text for word in ("有货", "现货"))
+                    or bool(fees)
+                    or conditional is not None
+                )
+                if stated:
                     detail.shipping = None
-                    detail.purchase_evidence["delivery"] = PurchaseEvidence(
-                        status="rejected" if unavailable else "confirmed",
-                        source="accessibility", checked_at=detail.collected_at,
-                    )
-                    # Standalone promo banners can be unbound. Use only this delivery row.
-                    fees = set()
-                    for part in re.split(r"[，,；;｜|\n]", text):
-                        part = part.strip()
-                        if part in {"包邮", "免运费"}:
-                            fees.add(0.0)
-                        elif amount := re.fullmatch(
-                            r"(?:运费|配送费)[：:]?\s*[¥￥]?\s*(\d{1,6}(?:\.\d{1,2})?)元?",
-                            part,
-                        ):
-                            fees.add(float(amount[1]))
                     if not unavailable and len(fees) == 1:
                         detail.shipping = fees.pop()
+                        conditional = None
+                    if conditional is not None:
+                        # 有条件免邮不是零运费：地区已核对，运费仍取决于是否满足该条件。
+                        # 条件原文留给核价按本次订单金额或件数判定是否已满足。
+                        detail.specifications["delivery_condition"] = conditional[0]
+                        detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                            status="unknown", source="accessibility",
+                            checked_at=detail.collected_at,
+                            reason=(
+                                f"页面配送信息写「{conditional[0]}」，属有条件免邮；"
+                                f"页面地区已匹配{region}，需确认所选规格与件数是否满足该条件"
+                            ),
+                        )
+                    else:
+                        detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                            status="rejected" if unavailable else "confirmed",
+                            source="accessibility", checked_at=detail.collected_at,
+                        )
         return detail
 
     def get_purchase_skus(self) -> list[SKU]:
@@ -290,13 +365,13 @@ class JDAdapter(BaseShoppingAdapter):
         if (
             delivery is None and len(selected) == 1 and selected[0].available is not False
             and observed.get("selected_sku") == f"已选中{selected[0].sku_id}"
-            and self._read_pudong_delivery(observed["selected_sku"])
+            and (region := self._read_region_delivery(observed["selected_sku"]))
         ):
             selected[0].available = True
-            detail.specifications["delivery_region"] = "上海市浦东新区"
+            detail.specifications["delivery_region"] = region
             detail.purchase_evidence["delivery"] = PurchaseEvidence(
                 status="confirmed", source="accessibility", checked_at=now_cn(),
-                reason="京东地址弹层当前选中浦东地址，并显示现货和预计送达",
+                reason=f"京东地址弹层当前选中{region}地址，并显示现货和预计送达",
             )
         if skus and (delivery is None or delivery.status != "rejected"):
             if len(selected) == 1 and observed.get("selected_sku") == f"已选中{selected[0].sku_id}":
@@ -371,13 +446,16 @@ class JDAdapter(BaseShoppingAdapter):
             self._sleep(0.5)
         raise DeviceError("京东商品详情尚未加载，无法读取报价证据")
 
-    def _read_pudong_delivery(self, selected_label: str) -> bool:
+    def _read_region_delivery(self, selected_label: str) -> str | None:
+        requested = self.purchase_region
+        if not requested:
+            return None
         original = self.device.foreground_intent()
         if (
             original is None or original.package != self.profile.package_name
             or not original.activity.endswith(".ProductDetailActivity")
         ):
-            return False
+            return None
         tree = self.device.get_ui_tree()
         row = tree.find(_DELIVERY_ROW)
         scrolled = row is None
@@ -388,7 +466,7 @@ class JDAdapter(BaseShoppingAdapter):
             row = tree.find(_DELIVERY_ROW)
         if row is None:
             self.device.scroll("down", scale=0.9)
-            return False
+            return None
         self.device.click_node(row.short_id, page_version=tree.page_version)
         found = False
         try:
@@ -398,7 +476,9 @@ class JDAdapter(BaseShoppingAdapter):
                 if current is None or current.package != original.package:
                     raise DeviceError("京东配送核验离开了商品页面")
                 if current.activity == _ADDRESS_ACTIVITY:
-                    found = _pudong_address_has_stock(self.device.get_ui_tree().raw_xml)
+                    found = _checked_address_has_stock(
+                        self.device.get_ui_tree().raw_xml, requested
+                    )
                     if found:
                         break
                 elif current.record != original.record:
@@ -421,10 +501,12 @@ class JDAdapter(BaseShoppingAdapter):
                 self.device.scroll("down", scale=0.9)
                 self._sleep(0.5)
         if not found:
-            return False
+            return None
         detail = self.get_purchase_detail()
         prices = detail.specifications.get("observed_sku_prices", {})
-        return prices.get("selected_sku") == selected_label
+        if prices.get("selected_sku") != selected_label:
+            return None
+        return detail.specifications.get("delivery_region") or requested
 
     def _verify_offer_link(self, detail: ProductDetail, skus: list[SKU]) -> None:
         url = detail.product_url
@@ -526,9 +608,9 @@ class JDAdapter(BaseShoppingAdapter):
         # An advertised checkout, membership or new-customer price is not an unconditional price.
         price = None
         if observed.get("price_label") == "京东价" and re.fullmatch(
-            r"[¥￥]\s*\d+(\.\d{1,2})?", price_text
+            _JD_PRICE, price_text
         ):
-            price = float(price_text[1:].strip())
+            price = _money_value(price_text)
         availability = {"有货": True, "现货": True, "无货": False, "缺货": False, "售罄": False}
         return [SKU(
             sku_id=label, attributes={"型号": model, "显存": f"{memory[0]}GB"}, selected=True,

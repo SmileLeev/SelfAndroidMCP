@@ -2,25 +2,57 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from threading import Lock
+from urllib.parse import urlsplit
+
+from pydantic import ValidationError
 
 from adapters import build_adapter
 from adapters.base import BaseShoppingAdapter
 from adapters.douyin import resolve_douyin_product_url
 from core.config import Config, SearchConfig
 from core.device import DeviceController
+from core.recovery import ErrorKind, classify_error
 from models.product import Product
-from models.recommendation import PurchaseRequirements
-from models.result import SearchParams
+from models.recommendation import PurchaseEvidence, PurchaseRequirements
+from models.result import ExcludedItem, PurchaseCoverage, PurchaseResult, SearchParams
 from models.task import TaskContext, TaskStatus
 from perception.ocr import OcrFallback, build_ocr_engine
 from perception.pipeline import PerceptionPipeline
 from services.comparator import Comparator
 from services.price_calculator import calculate_actual_price
 from services.product_parser import product_id_from_url
-from services.recommendation import classify_purchase, collect_purchase_evidence
+from services.recommendation import (
+    classify_purchase,
+    collect_purchase_evidence,
+    missing_title_terms,
+    note_option_selection,
+    orderable_title,
+    result_next_action,
+)
 from services.search import SearchService
 from storage.database import Database
 from storage.repository import ProductRepository, TaskRepository
+
+_URL_PLATFORMS = {
+    "item.jd.com": "jd",
+    "item.m.jd.com": "jd",
+    "mobile.yangkeduo.com": "pdd",
+    "item.taobao.com": "taobao",
+    "detail.tmall.com": "taobao",
+    "v.douyin.com": "douyin",
+    "www.iesdouyin.com": "douyin",
+}
+
+
+def _platform_from_url(value: str) -> str | None:
+    """按商品链接域名判断平台，省去调用方重复指定 taobao/jd；未知域名返回 None。"""
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return None
+    if url.scheme != "https":
+        return None
+    return _URL_PLATFORMS.get(url.netloc)
 
 
 def build_service(config: Config, controller: DeviceController) -> SearchService:
@@ -63,6 +95,50 @@ def _lazy_service(factory: Callable[[], SearchService]) -> Callable[[], SearchSe
     return get
 
 
+_PURCHASE_FIELD_HINTS = {
+    "sku": 'purchase.sku 需为规格键值对象，例如 {"显存": "12GB"}',
+    "sku_option_prefix": "purchase.sku_option_prefix 需为至少 8 个字符的字符串",
+    "required_title_terms": (
+        'purchase.required_title_terms 需为字符串列表，例如 ["RTX 3060"]'
+    ),
+    "quantity": "purchase.quantity 需为大于 0 的整数",
+    "unit": "purchase.unit 需为非空字符串，例如 张、袋、盒、克",
+    "max_total": "purchase.max_total 需为不小于 0 的数字（元）",
+    "region": "purchase.region 需为非空字符串，例如 上海市 浦东新区",
+    "condition": 'purchase.condition 只能是 "new" 或 "used"',
+    "service_tags": 'purchase.service_tags 需为字符串列表，例如 ["七天无理由"]',
+    "preferred_service_tags": "purchase.preferred_service_tags 需为字符串列表",
+    "scan_limit": "purchase.scan_limit 需为大于 0 的整数",
+    "max_pages": "purchase.max_pages 需为大于 0 的整数",
+    "verify_per_page": "purchase.verify_per_page 需为大于 0 的整数",
+    "timeout_seconds": "purchase.timeout_seconds 需为大于 0 的秒数",
+    "evidence_max_age_seconds": "purchase.evidence_max_age_seconds 需为大于 0 的秒数",
+}
+
+
+def _purchase_requirements(payload: object) -> PurchaseRequirements:
+    """把校验错误翻成可直接修改的字段说明，避免把原始报错抛给调用方。"""
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        raise ValueError('purchase 需为对象，例如 {"quantity": 25, "unit": "袋"}')
+    try:
+        return PurchaseRequirements.model_validate(payload)
+    except ValidationError as exc:
+        hints: list[str] = []
+        for error in exc.errors():
+            field = str(error["loc"][0]) if error["loc"] else ""
+            if error["type"] == "extra_forbidden":
+                hint = f"purchase.{field} 不是支持的采购条件字段"
+            else:
+                hint = _PURCHASE_FIELD_HINTS.get(
+                    field, f"purchase.{field} 取值不合法" if field else "purchase 取值不合法"
+                )
+            if hint not in hints:
+                hints.append(hint)
+        raise ValueError("；".join(hints) + "；请修正后重试") from None
+
+
 def tool_specs(
     service_factory: Callable[[], SearchService],
     controller_factory: Callable[[], DeviceController],
@@ -77,6 +153,21 @@ def tool_specs(
         if isinstance(options, dict):
             provided.update(options)
         params = SearchParams.model_validate(arguments)
+        # 采购模式按 purchase.scan_limit 扫描；调用方只给顶层 scan_limit 时沿用同一预算，
+        # 避免一次调用悄悄扫到 purchase 的默认上限。
+        raw_purchase = arguments.get("purchase")
+        if (
+            params.purchase is not None
+            and isinstance(raw_purchase, dict)
+            and "scan_limit" not in raw_purchase
+            and "scan_limit" in provided
+            and params.scan_limit is not None
+        ):
+            params = params.model_copy(update={
+                "purchase": params.purchase.model_copy(
+                    update={"scan_limit": params.scan_limit}
+                )
+            })
         if search_config is None:
             return params
         updates = {}
@@ -85,7 +176,10 @@ def tool_specs(
         if "scan_limit" not in provided and "limit" not in provided:
             updates["scan_limit"] = search_config.limit
         if "verify_sku" not in provided:
-            updates["verify_sku"] = search_config.verify_sku
+            # 采购请求必须经过核价才能一次给出可下单建议，不能被普通检索的默认开关关掉。
+            updates["verify_sku"] = (
+                True if params.purchase is not None else search_config.verify_sku
+            )
         if "verify_limit" not in provided:
             updates["verify_limit"] = search_config.verify_limit
         return params.model_copy(update=updates)
@@ -226,7 +320,10 @@ def tool_specs(
             url = arguments["productUrl"]
             if not isinstance(url, str) or "productRef" in arguments:
                 raise ValueError("标准商品链接和列表商品引用只能选其一")
-            request = PurchaseRequirements.model_validate(arguments.get("purchase"))
+            request = _purchase_requirements(arguments.get("purchase"))
+            if not platform:
+                # 只给链接时按域名推断平台，避免对合法淘宝/京东链接报平台不支持。
+                platform = _platform_from_url(url) or ""
             if platform == "douyin":
                 resolved = resolve_douyin_product_url(url)
                 if resolved is None:
@@ -235,37 +332,133 @@ def tool_specs(
             else:
                 item_id = product_id_from_url(platform, url)
                 if not item_id or not item_id.isascii() or not item_id.isdigit():
-                    raise ValueError("请提供受支持平台的标准商品链接")
+                    raise ValueError(
+                        "请提供受支持平台的标准商品链接"
+                        "（taobao/tmall、jd、pdd、douyin），或显式传入 platform"
+                    )
                 launch_url = {
                     "jd": f"https://item.jd.com/{item_id}.html",
                     "taobao": f"https://item.taobao.com/item.htm?id={item_id}",
                     "pdd": f"https://mobile.yangkeduo.com/goods.html?goods_id={item_id}",
                 }[platform]
             adapter = _adapter(platform)
+            set_region = getattr(adapter, "set_purchase_region", None)
+            if set_region is not None:
+                set_region(request.region)
+            set_sku = getattr(adapter, "set_purchase_sku", None)
+            if set_sku is not None and request.sku:
+                set_sku(request.sku)
             service = get_service()
             package = adapter.profile.package_name
             if service.allowed_packages and package not in service.allowed_packages:
                 raise ValueError("商品所属 App 不在白名单")
             if adapter.device.is_screen_on() is False:
                 raise ValueError("请解锁手机后继续核价")
-            if not adapter.device.view_uri(package, launch_url):
-                raise ValueError("商品链接未能在目标 App 打开")
-            adapter._sleep(1.2)
-            adapter._assert_foreground()
-            wait_for_route = getattr(adapter, "wait_for_purchase_route", None)
-            if wait_for_route:
-                wait_for_route()
-            read_target = getattr(adapter, "read_targeted_purchase_offer", None)
-            if request.sku_option_prefix and read_target:
-                detail, skus = read_target(request.sku_option_prefix)
-            else:
-                detail, skus = adapter.read_purchase_offer()
+            try:
+                if not adapter.device.view_uri(package, launch_url):
+                    raise ValueError("商品链接未能在目标 App 打开")
+                adapter._sleep(1.2)
+                adapter._assert_foreground()
+                wait_for_route = getattr(adapter, "wait_for_purchase_route", None)
+                if wait_for_route:
+                    wait_for_route()
+                read_target = getattr(adapter, "read_targeted_purchase_offer", None)
+                if request.sku_option_prefix and read_target:
+                    detail, skus = read_target(request.sku_option_prefix)
+                else:
+                    detail, skus = adapter.read_purchase_offer()
+            except Exception as exc:
+                if classify_error(exc) is not ErrorKind.MANUAL_REQUIRED:
+                    raise
+                # 直链核价没有任务可续采，说明该链接尚未核完以及验证后怎么继续。
+                return {
+                    "products": [],
+                    "purchase": PurchaseResult(
+                        status="empty",
+                        next_action=(
+                            "检测到平台要求人工完成验证，该链接尚未核价；"
+                            "请在设备上完成验证码或安全验证后重新调用 verifyPrice 核价该链接"
+                        ),
+                        coverage={
+                            platform: PurchaseCoverage(
+                                scanned=1, pages=1, verify_attempts=1,
+                                stop_reason="manual_required",
+                            )
+                        },
+                    ).model_dump(mode="json"),
+                    "excluded": [],
+                }
             product = Product(
-                platform=platform, product_id=item_id, product_url=launch_url, title=detail.title,
+                platform=platform, product_id=item_id, product_url=launch_url,
+                title=orderable_title(detail.title),
             )
             collect_purchase_evidence(product, detail, skus, request)
-            excluded = []
-            verified, report = classify_purchase([product], request, excluded)
+            note_option_selection(
+                product, request, hasattr(adapter, "read_targeted_purchase_offer")
+            )
+            product.specifications["verification_stage"] = "evidence_collected"
+            product.shop_name = detail.shop_name or product.shop_name
+            identity = product.purchase_evidence.get("identity")
+            if (
+                identity is not None
+                and identity.status == "rejected"
+                and not identity.reason
+                and product.product_id
+                and detail.product_id
+                and product.product_id != detail.product_id
+            ):
+                product.purchase_evidence["identity"] = identity.model_copy(update={
+                    "reason": (
+                        f"输入链接的商品编号「{product.product_id}」"
+                        f"与详情页编号「{detail.product_id}」不同，无法确认打开的是同一商品"
+                    )
+                })
+            url = urlsplit(product.product_url or "")
+            if (
+                product.product_id
+                and detail.product_id == product.product_id
+                and url.scheme == "https"
+                and url.hostname
+                and product.purchase_evidence.get(
+                    "link", PurchaseEvidence()
+                ).status != "rejected"
+            ):
+                product.purchase_evidence["link"] = PurchaseEvidence(
+                    status="confirmed",
+                    source=detail.data_source,
+                    checked_at=detail.collected_at,
+                    reason="从输入的标准商品链接打开，核验到同一商品编号",
+                )
+            excluded: list[ExcludedItem] = []
+            selected_sku = product.purchase_evidence.get("sku")
+            sku_proves_terms = (
+                selected_sku is not None and selected_sku.status == "confirmed"
+            )
+            missing = missing_title_terms(product, request)
+            if missing and not sku_proves_terms:
+                excluded.append(
+                    ExcludedItem(
+                        product_ref=product.product_id,
+                        title=product.title,
+                        reason="purchase:missing_title_terms",
+                        evidence_reasons={"title": "标题未包含必要条件：" + "、".join(missing)},
+                    )
+                )
+                verified, report = [], PurchaseResult(
+                    status="empty",
+                    next_action=result_next_action(
+                        "empty", [], excluded, request=request, direct_verify=True
+                    ),
+                )
+            else:
+                verified, report = classify_purchase(
+                    [product], request, excluded, direct_verify=True
+                )
+            report.coverage = {
+                platform: PurchaseCoverage(
+                    scanned=1, pages=1, verify_attempts=1, stop_reason="completed"
+                )
+            }
             return {
                 "products": [item.model_dump(mode="json") for item in verified],
                 "purchase": report.model_dump(mode="json"),
@@ -299,7 +492,10 @@ def tool_specs(
     return [
         {
             "name": "searchProducts",
-            "description": "按平台、关键词和筛选条件执行完整检索与核价",
+            "description": (
+                "按平台、关键词和筛选条件执行完整检索与核价；"
+                "提供 purchase 时一次调用返回可直接下单的 choices、待确认项和下一步"
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -416,7 +612,10 @@ def tool_specs(
         },
         {
             "name": "verifyPrice",
-            "description": "通过商品引用核价，或用受支持的商品链接和采购条件复核",
+            "description": (
+                "通过商品引用核价，或用受支持的商品链接和采购条件复核；"
+                "带 purchase 时从详情给出可下单建议，证据不全时给出缺口和下一步"
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
