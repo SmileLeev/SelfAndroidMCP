@@ -628,7 +628,8 @@ class TaobaoAdapter(BaseShoppingAdapter):
                 "price_label": price_label,
                 "prominent_price": price[0] if price else "",
             }
-            if selected.available is None and (hint := _stock_hint(header)) is not None:
+            if hint := _stock_hint(header):
+                # 「有货」旁的「仅剩3件」等提示同样要留给采购复核，多件采购不能按有货放行。
                 fields["stock_label"] = hint
             references = {
                 match[1] for line in header

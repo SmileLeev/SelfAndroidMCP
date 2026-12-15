@@ -2064,7 +2064,8 @@ def _taobao_rtx3060_page(
     *, split_price: bool = False, price_label: str = "", label_split: bool = False,
     coupon_price: str | None = None,
     reference_price: str | None = None, reference_label: bool = False,
-    reference_struck: bool = True, stock: str = "有货", row_price: str | None = None,
+    reference_struck: bool = True, stock: str = "有货", stock_hint: str | None = None,
+    row_price: str | None = None,
     shipping_text: str = "包邮",
 ):
     """真实形态的淘宝 RTX 3060 12G 规格面板、配送摘要与地址弹层。"""
@@ -2120,6 +2121,7 @@ def _taobao_rtx3060_page(
         *([("优惠前", [440, 700, 560, 780])] if reference_price and reference_label else []),
         *([(reference_price, [580, 700, 780, 780])] if reference_price else []),
         (stock, [60, 800, 300, 860]),
+        *([(stock_hint, [340, 800, 640, 860])] if stock_hint else []),
         ("商品规格（29）", [20, 900, 400, 960]),
         *rows,
         (f"{street} ⋯1 {shipping_text} 预计5小时内发货", [760, 400, 1070, 470]),
@@ -3093,6 +3095,41 @@ def test_verify_price_quotes_the_panel_low_stock_hint():
         (pending,) = purchase["pending"]
         assert "stock" in pending["missing"]
         assert f"「{stock}」" in pending["checks"]["stock"], stock
+
+
+def test_verify_price_keeps_a_low_stock_hint_beside_an_in_stock_label():
+    """「有货」旁另有「仅剩3件」时，采购 4 张要按提示确认库存，不能直接核成可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock_hint="仅剩3件",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区", quantity=4)
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert "stock" in pending["missing"]
+    assert "仅剩3件" in pending["checks"]["stock"]
+    assert "4 件" in pending["checks"]["stock"]
+    prices = pending["product"]["specifications"]["observed_sku_prices"]
+    assert prices["stock_label"] == "仅剩3件"
+
+
+def test_verify_price_orders_an_in_stock_panel_whose_hint_covers_the_quantity():
+    """「有货」旁的「仅剩3件」足够采购 2 张时，仍一次给出可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock_hint="仅剩3件",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区", quantity=2)
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert (choice["packages"], choice["quantity"]) == (2, 2.0)
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 5278.0)
 
 
 def test_verify_price_orders_the_3060_panel_that_charges_shipping():
