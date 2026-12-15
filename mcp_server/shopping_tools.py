@@ -11,6 +11,7 @@ from adapters.base import BaseShoppingAdapter
 from adapters.douyin import resolve_douyin_product_url
 from core.config import Config, SearchConfig
 from core.device import DeviceController
+from core.recovery import ErrorKind, classify_error
 from models.product import Product
 from models.recommendation import PurchaseEvidence, PurchaseRequirements
 from models.result import ExcludedItem, PurchaseCoverage, PurchaseResult, SearchParams
@@ -335,18 +336,39 @@ def tool_specs(
                 raise ValueError("商品所属 App 不在白名单")
             if adapter.device.is_screen_on() is False:
                 raise ValueError("请解锁手机后继续核价")
-            if not adapter.device.view_uri(package, launch_url):
-                raise ValueError("商品链接未能在目标 App 打开")
-            adapter._sleep(1.2)
-            adapter._assert_foreground()
-            wait_for_route = getattr(adapter, "wait_for_purchase_route", None)
-            if wait_for_route:
-                wait_for_route()
-            read_target = getattr(adapter, "read_targeted_purchase_offer", None)
-            if request.sku_option_prefix and read_target:
-                detail, skus = read_target(request.sku_option_prefix)
-            else:
-                detail, skus = adapter.read_purchase_offer()
+            try:
+                if not adapter.device.view_uri(package, launch_url):
+                    raise ValueError("商品链接未能在目标 App 打开")
+                adapter._sleep(1.2)
+                adapter._assert_foreground()
+                wait_for_route = getattr(adapter, "wait_for_purchase_route", None)
+                if wait_for_route:
+                    wait_for_route()
+                read_target = getattr(adapter, "read_targeted_purchase_offer", None)
+                if request.sku_option_prefix and read_target:
+                    detail, skus = read_target(request.sku_option_prefix)
+                else:
+                    detail, skus = adapter.read_purchase_offer()
+            except Exception as exc:
+                if classify_error(exc) is not ErrorKind.MANUAL_REQUIRED:
+                    raise
+                # 直链核价没有任务可续采，说明该链接尚未核完以及验证后怎么继续。
+                return {
+                    "products": [],
+                    "purchase": PurchaseResult(
+                        status="empty",
+                        next_action=(
+                            "检测到平台要求人工完成验证，该链接尚未核价；"
+                            "请在设备上完成验证码或安全验证后重新调用 verifyPrice 核价该链接"
+                        ),
+                        coverage={
+                            platform: PurchaseCoverage(
+                                scanned=1, verify_attempts=1, stop_reason="manual_required"
+                            )
+                        },
+                    ).model_dump(mode="json"),
+                    "excluded": [],
+                }
             product = Product(
                 platform=platform, product_id=item_id, product_url=launch_url,
                 title=orderable_title(detail.title),

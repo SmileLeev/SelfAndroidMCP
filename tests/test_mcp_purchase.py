@@ -1043,6 +1043,67 @@ def test_verify_price_url_without_detail_id_reports_the_missing_identity(monkeyp
     assert "verifyPrice" not in action
 
 
+def test_verify_price_url_reports_a_manual_verification_wall(monkeypatch):
+    """直链核价遇到验证码时返回结构化缺口，而不是只留一个错误字符串。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+
+    def wall():
+        raise RuntimeError("检测到验证码或安全验证，需要人工接管")
+
+    monkeypatch.setattr(adapter, "read_purchase_offer", wall)
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {"sku": {"显存": "12GB"}, "region": "上海市浦东新区"},
+    })
+
+    assert not result["products"] and not result["excluded"]
+    purchase = result["purchase"]
+    assert purchase["status"] == "empty"
+    assert purchase["coverage"]["taobao"]["stop_reason"] == "manual_required"
+    action = purchase["next_action"]
+    assert "完成验证" in action
+    assert "verifyPrice" in action
+    # 直链核价没有可续采的任务，不能再指向 resumeSearch。
+    assert "resumeSearch" not in action
+
+
+def test_verify_price_url_keeps_other_read_errors_visible(monkeypatch):
+    """非人工验证的读取失败仍按错误返回，不被包装成空结果。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+
+    def broken():
+        raise RuntimeError("详情页尚未加载，无法读取报价证据")
+
+    monkeypatch.setattr(adapter, "read_purchase_offer", broken)
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    with pytest.raises(RuntimeError, match="尚未加载"):
+        verify({
+            "platform": "taobao",
+            "productUrl": "https://item.taobao.com/item.htm?id=123",
+            "purchase": {"region": "上海市浦东新区"},
+        })
+
+
 def test_verify_price_url_keeps_the_input_link_when_the_detail_omits_it(monkeypatch):
     from adapters.taobao import TaobaoAdapter
     from core.device import DeviceController
