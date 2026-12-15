@@ -8787,7 +8787,7 @@ def test_purchase_resume_keeps_verification_budget_after_later_page_failure() ->
     [
         ("可配送", "运费：¥5.00", "confirmed", 5),
         ("可配送", "包邮", "confirmed", 0),
-        ("可配送", "满99元包邮", "confirmed", None),
+        ("可配送", "满99元包邮", "unknown", None),
         ("不配送", "包邮", "rejected", None),
         ("配送状态加载中", "包邮", None, None),
     ],
@@ -12623,3 +12623,52 @@ def test_conditional_free_shipping_counts_the_packages_bought():
     assert not verified
     (item,) = result.pending
     assert "还差 1 件" in item.checks["delivery"]
+
+
+def test_purchase_conditional_delivery_panel_reaches_the_one_shot_order():
+    """配送字段写「满99元包邮」时，解析层保留条件并由核价按订单金额核成包邮。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.ui_tree import parse_ui_tree
+    from models.sku import SKU
+    from services.product_parser import ProductParser
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+    from tests.helpers import load_fixture
+
+    panel = (
+        '<node resource-id="com.taobao.taobao:id/delivery_panel" bounds="[0,930][100,990]">'
+        '<node resource-id="com.taobao.taobao:id/delivery_region" text="测试地区"'
+        ' bounds="[0,930][90,940]" />'
+        '<node resource-id="com.taobao.taobao:id/delivery_status" text="可配送"'
+        ' bounds="[0,940][90,950]" />'
+        '<node resource-id="com.taobao.taobao:id/shipping_fee" text="满99元包邮"'
+        ' bounds="[0,950][90,960]" /></node>'
+    )
+    xml = load_fixture("taobao_detail.xml").replace("</hierarchy>", panel + "</hierarchy>")
+    detail = ProductParser(TaobaoAdapter.profile).parse_purchase_detail(parse_ui_tree(xml))
+
+    assert detail.specifications["delivery_condition"] == "满99元包邮"
+    assert detail.purchase_evidence["delivery"].status == "unknown"
+    assert detail.shipping is None
+
+    when = now_cn()
+    detail.product_id = "1"
+    detail.product_url = "https://item.taobao.com/item.htm?id=1"
+    detail.purchase_evidence["identity"] = PurchaseEvidence(status="confirmed", checked_at=when)
+    detail.purchase_evidence["link"] = PurchaseEvidence(status="confirmed", checked_at=when)
+    product = Product(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+    )
+    request = PurchaseRequirements(region="测试地区", unit="张")
+    sku = SKU(
+        sku_id="rtx3060", attributes={"型号": "RTX 3060", "显存": "12GB"}, price=2639,
+        available=True, stock_count=5, selected=True, price_verified=True,
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified == [product]
+    (choice,) = result.choices
+    assert (choice.shipping, choice.total) == (0.0, 2639.0)
+    assert choice.delivery_region == "测试地区"

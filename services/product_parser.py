@@ -31,6 +31,11 @@ _SHIPPING_FEE_RE = re.compile(
     r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)"
 )
 
+# 配送字段里的条件免邮原文，交给核价按本次订单金额或件数核对。
+_CONDITIONAL_FREE_SHIPPING = re.compile(
+    r"(?:满|限时|新客|首单)[^，,、；;｜|\s]{0,10}包邮"
+)
+
 _TITLE_EXCLUDE = (
     "热销榜",
     "人浏览",
@@ -323,7 +328,7 @@ class ProductParser:
         detail.shipping = None
         self._read_purchase_terms(tree, detail)
         prefix = f"{self.profile.package_name}:id/"
-        observations: set[tuple[str, bool, float | None]] = set()
+        observations: set[tuple[str, bool, float | None, str | None]] = set()
         for node in tree.iter_nodes():
             if node.resource_id != prefix + "delivery_panel":
                 continue
@@ -341,6 +346,7 @@ class ProductParser:
             if not region or status not in {"可配送", "不配送", "该地区不配送"}:
                 continue
             fee = None
+            terms: str | None = None
             fees = fields.get("shipping_fee", set())
             if status == "可配送" and len(fees) == 1:
                 text = next(iter(fees))
@@ -350,16 +356,32 @@ class ProductParser:
                     match = re.fullmatch(r"(?:运费[：:]?\s*)?[¥￥]?\s*(\d+(?:\.\d{1,2})?)元?", text)
                     if match:
                         fee = float(match.group(1))
-            observations.add((region, status == "可配送", fee))
+                    elif _CONDITIONAL_FREE_SHIPPING.search(text):
+                        # 条件原文留给核价按本次订单金额或件数判定是否已满足。
+                        terms = text.strip()
+            observations.add((region, status == "可配送", fee, terms))
 
         if len(observations) == 1:
-            region, available, detail.shipping = next(iter(observations))
+            region, available, detail.shipping, terms = next(iter(observations))
             detail.specifications["delivery_region"] = region
-            detail.purchase_evidence["delivery"] = PurchaseEvidence(
-                status="confirmed" if available else "rejected",
-                source="accessibility",
-                checked_at=detail.collected_at,
-            )
+            if available and terms:
+                # 有条件免邮不是零运费：地区已核对，运费仍取决于是否满足该条件。
+                detail.specifications["delivery_condition"] = terms
+                detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                    status="unknown",
+                    source="accessibility",
+                    checked_at=detail.collected_at,
+                    reason=(
+                        f"页面配送信息写「{terms}」，属有条件免邮；"
+                        f"页面地区已匹配{region}，需确认所选规格与件数是否满足该条件"
+                    ),
+                )
+            else:
+                detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                    status="confirmed" if available else "rejected",
+                    source="accessibility",
+                    checked_at=detail.collected_at,
+                )
         return detail
 
     def _read_purchase_terms(self, tree: UiTree, detail: ProductDetail) -> None:
