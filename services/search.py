@@ -111,13 +111,18 @@ class SearchService:
                 if resume_context is not None and resume_context.platform == platform
                 else None
             )
+            # 续采起点页要在采集前记录：context.page 会随本轮翻页继续增长。
+            resume_page = active_resume.page if active_resume is not None else 0
             products, platform_excluded, stat = self._search_platform(
                 adapter, params, active_resume, coverage.get(platform), timed_out
             )
+            if resume_page > 1:
+                # 续采只读本轮页数，把暂停前读过的页数补进统计，进度才与覆盖信息一致。
+                stat.pages += resume_page - 1
             if platform in coverage:
                 # 覆盖信息要说明实际读了几页，否则「已核实最低价」像全量比价结果；
-                # 续采时这里是本轮页数，与已计入的前序页数累加。
-                coverage[platform].pages += stat.pages
+                # 续采时 stat.pages 已累计前序页数，这里直接同步。
+                coverage[platform].pages = stat.pages
             all_products.extend(products)
             excluded.extend(platform_excluded)
             stats.append(stat)
@@ -316,9 +321,6 @@ class SearchService:
         if coverage is not None:
             coverage.verify_attempts = context.purchase_verify_attempts
             coverage.scanned = len(prior_products)
-            if resume_context is not None and context.page > 1:
-                # 续采时把暂停前已经读完的页数一并计入，覆盖信息才是整个任务的进度。
-                coverage.pages = context.page - 1
             for product in prior_products:
                 if record_id(product) not in persisted_ids or not product.purchase_evidence:
                     self._clear_purchase_evidence(product)

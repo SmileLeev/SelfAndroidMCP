@@ -113,6 +113,41 @@ def test_pause_stops_after_page_and_resume_completes() -> None:
     assert tasks.load(context.task_id).status is TaskStatus.COMPLETED
 
 
+def test_resumed_search_reports_the_pages_scanned_before_the_pause() -> None:
+    """续采后的页数要包含暂停前读过的页，进度与覆盖信息保持一致。"""
+    class PauseOnSecondPage(TaskRepository):
+        def __init__(self, database: Database, control: TaskControl) -> None:
+            super().__init__(database)
+            self.control = control
+            self.fired = False
+
+        def save(self, context: TaskContext) -> None:
+            super().save(context)
+            if self.fired or context.status is not TaskStatus.COLLECTING or context.page < 2:
+                return
+            self.fired = True
+            self.control.request_pause(context.task_id)
+
+    database = Database(":memory:")
+    control = TaskControl()
+    tasks = PauseOnSecondPage(database, control)
+    adapter = PageAdapter(load_fixture("taobao_list.xml"))
+    service = _service(database, adapter, tasks, control)
+
+    first = service.search(
+        SearchParams(platforms=["taobao"], keyword="A4打印纸", limit=10, verify_sku=False)
+    )
+    assert first.stats[0].status == "paused"
+    context = tasks.list_all()[0]
+    assert context.page == 2
+
+    resumed = service.resume(context.task_id)
+
+    assert resumed.stats[0].status == "completed"
+    # 暂停前已读完第 1 页，续采读了第 2 页，统计应报 2 页而不是 1 页。
+    assert resumed.stats[0].pages == 2
+
+
 def test_paused_purchase_candidates_point_to_resume() -> None:
     from models.recommendation import PurchaseRequirements
     from tests.test_search_service import FakeAdapter

@@ -8777,6 +8777,7 @@ def test_purchase_resume_keeps_verification_budget_after_later_page_failure() ->
     assert resumed.purchase.coverage["taobao"].verify_attempts == 1
     # 续采的覆盖信息要累计暂停前读过的页，不能只报本轮页数。
     assert resumed.purchase.coverage["taobao"].pages == 2
+    assert resumed.stats[0].pages == 2
     assert [offer.product.product_id for offer in resumed.purchase.pending] == ["2"]
     assert adapter.opened == 1
 
