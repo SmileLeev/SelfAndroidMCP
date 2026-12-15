@@ -233,7 +233,7 @@ def test_verify_price_returns_one_shot_verified_offer(monkeypatch):
     action = result["purchase"]["next_action"]
     assert action.startswith("按已核实报价下单")
     for needle in (
-        "（示例旗舰店）", "「A4」", "购买 1 件", "共 500 张", "超出需求 499 张",
+        "（淘宝·示例旗舰店）", "「A4」", "购买 1 件", "共 500 张", "超出需求 499 张",
         "¥10.00", "配送至 测试地区", "约合 ¥0.02/张",
     ):
         assert needle in action
@@ -2473,7 +2473,7 @@ def test_verify_price_gives_one_shot_rtx3060_order_with_the_verified_option():
     assert (choice["unit_price"], choice["total"], choice["shipping"]) == (2639.0, 2639.0, 0.0)
     action = purchase["next_action"]
     for needle in (
-        "按已核实报价下单（映众官方旗舰店）",
+        "按已核实报价下单（淘宝·映众官方旗舰店）",
         "选择「映众RTX3060 12G 黑金至尊随机发货」",
         "购买 1 件",
         "共 1 张",

@@ -3029,6 +3029,25 @@ def test_order_instruction_asks_to_confirm_a_page_without_condition() -> None:
     assert "未写明新旧状态" not in stated
 
 
+def test_order_instruction_names_the_platform_before_the_shop() -> None:
+    """跨平台比价时先写平台，免得只凭店铺名去错 App 下单。"""
+    from models.result import PurchaseChoice
+    from services.recommendation import _order_instruction
+
+    choice = PurchaseChoice(
+        rank=1, role="lowest_verified_price", total=2699, platform="jd",
+        shop_name="映众旗舰店", packages=1, quantity=1.0, unit="张",
+    )
+
+    assert _order_instruction(choice).startswith("按已核实报价下单（京东·映众旗舰店）")
+    assert _order_instruction(
+        choice.model_copy(update={"shop_name": None})
+    ).startswith("按已核实报价下单（京东）")
+    assert _order_instruction(
+        choice.model_copy(update={"platform": None})
+    ).startswith("按已核实报价下单（映众旗舰店）")
+
+
 def test_verified_result_states_one_actionable_order() -> None:
     """已核实时，整体下一步要直接说明规格、购买件数、多买量与总价构成。"""
     from models.product import ProductDetail
@@ -3077,7 +3096,7 @@ def test_verified_result_states_one_actionable_order() -> None:
     action = paid.next_action or ""
     assert action.startswith("按已核实报价下单")
     for needle in (
-        "（示例旗舰店）",
+        "（淘宝·示例旗舰店）",
         "「500g/袋 2袋/盒 12盒/箱」",
         "购买 2 件",
         "超出需求 23 袋",
@@ -3132,7 +3151,7 @@ def test_verified_result_mentions_other_verified_choices() -> None:
 
     assert len(verified) == 2 and len(result.choices) == 2
     action = result.next_action or ""
-    assert action.startswith("按已核实报价下单（示例店1）")
+    assert action.startswith("按已核实报价下单（淘宝·示例店1）")
     assert "另有 1 个已核实报价" in action
     assert "¥40.00" in action
 

@@ -1328,11 +1328,24 @@ def _coverage_action(coverage: dict[str, PurchaseCoverage] | None) -> str | None
     )
 
 
+_PLATFORM_LABELS = {
+    "taobao": "淘宝",
+    "jd": "京东",
+    "pdd": "拼多多",
+    "douyin": "抖音",
+    "xianyu": "闲鱼",
+    "1688": "1688",
+}
+
+
 def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
     """把已核实报价写成一次可直接照做的下单动作。"""
     head = "按已核实报价下单"
-    if choice.shop_name:
-        head += f"（{choice.shop_name}）"
+    # 跨平台检索时，只有店铺名不足以说明去哪个 App 下单，先把平台写出来。
+    platform = _PLATFORM_LABELS.get(choice.platform or "", choice.platform)
+    where = [label for label in (platform, choice.shop_name) if label]
+    if where:
+        head += f"（{'·'.join(where)}）"
     parts = []
     if choice.condition in ("new", "used"):
         # 页面写明的新旧状态直接影响下单判断，放在建议最前面。
