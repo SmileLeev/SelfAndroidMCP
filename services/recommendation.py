@@ -684,6 +684,12 @@ def _without_province(value: str) -> str:
     return ""
 
 
+def _region_key(value: str) -> str:
+    """去掉省名与行政区划后缀，只留可比较的地名主干（浙江省杭州市西湖区 → 杭州西湖）。"""
+    core = _without_province(value) or value
+    return re.sub(r"(?:自治区|省|市|区|县|旗)", "", core)
+
+
 def _covers_prefix(scope: str, asked: str) -> bool:
     """asked 是页面上更粗或更细的地名时，只有行政区划边界处才算同一地区。"""
     if not scope.startswith(asked):
@@ -726,7 +732,12 @@ def region_covers(requested: str, observed: object) -> bool:
         shown.endswith(asked + suffix) for suffix in ("市", "区", "县", "旗")
     ):
         return True
-    return len(asked) >= 3 and shown.endswith(asked)
+    if len(asked) >= 3 and shown.endswith(asked):
+        return True
+    # 页面把省市连写而不带「市」（浙江 杭州 西湖区）时，按去掉行政区划后缀的地名主干比较：
+    # 地址行总是省→市→区排列，城市名在前，因此主干前缀一致即为同一城市下的地区。
+    key = _region_key(asked)
+    return bool(key) and _region_key(shown).startswith(key)
 
 
 def region_in_address(requested: str, address: str) -> bool:
@@ -735,7 +746,10 @@ def region_in_address(requested: str, address: str) -> bool:
     shown = _region_compact(address)
     if not asked or not shown:
         return False
-    return shown.startswith(asked) or (len(asked) >= 4 and asked in shown)
+    if shown.startswith(asked) or (len(asked) >= 4 and asked in shown):
+        return True
+    key = _region_key(asked)
+    return bool(key) and _region_key(shown).startswith(key)
 
 
 _STOCK_WARNINGS = (

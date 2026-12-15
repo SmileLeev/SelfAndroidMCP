@@ -12343,6 +12343,37 @@ def test_region_covers_a_city_name_without_the_admin_suffix(requested, observed,
     assert region_covers(requested, observed) is covered
 
 
+@pytest.mark.parametrize(("requested", "observed", "covered"), [
+    # 页面把省市连写又不带「市」时，请求写全称仍应算同一城市。
+    ("浙江省杭州市", "浙江 杭州 西湖区", True),
+    ("杭州市", "浙江 杭州 西湖区", True),
+    # 同省不同市不能因为去掉行政区划后缀后都有「浙」就当作同一地区。
+    ("浙江省宁波市", "浙江 杭州 西湖区", False),
+    ("江苏省南京市", "浙江 杭州 西湖区", False),
+])
+def test_region_covers_a_page_region_written_without_the_admin_suffix(
+    requested, observed, covered,
+):
+    from services.recommendation import region_covers
+
+    assert region_covers(requested, observed) is covered
+
+
+@pytest.mark.parametrize(("requested", "address", "matched"), [
+    # 京东方地址行常写成「浙江 杭州 西湖区 …」，请求带省名时仍要能核对上。
+    ("浙江省杭州市", "浙江 杭州 西湖区 文三路88号", True),
+    ("浙江省杭州市西湖区", "浙江 杭州 西湖区 文三路88号", True),
+    ("浙江省宁波市", "浙江 杭州 西湖区 文三路88号", False),
+    ("上海市浦东新区", "上海市浦东新区 文三路88号", True),
+])
+def test_region_in_address_matches_a_province_qualified_request(
+    requested, address, matched,
+):
+    from services.recommendation import region_in_address
+
+    assert region_in_address(requested, address) is matched
+
+
 
 def _taobao_scripted_gpu_page(script, highlights):
     """按截图序号返回对应高亮面板，模拟默认选中 8G 后改选 12G。"""

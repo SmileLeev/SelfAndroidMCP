@@ -4044,6 +4044,53 @@ def test_verify_price_gives_one_shot_jd_rtx3060_order_for_another_region():
         assert needle in action
 
 
+def test_verify_price_gives_one_shot_jd_order_when_the_row_omits_the_province_suffix():
+    """京东方地址行写成「浙江 杭州 西湖区」时，请求写全称仍能一次核出可下单报价。"""
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b5p": "浙江 杭州 西湖区 文三路88号，有货，包邮",
+        "b60": "有货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    nodes += (
+        '<node resource-id="com.jingdong.app.mall:id/tv_link"'
+        ' text="https://item.jd.com/100012043978.html" bounds="[0,0][10,10]" />'
+    )
+    device = DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>"))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    device.view_uri = lambda *_: True
+    service = SearchService({"jd": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "jd",
+        "productUrl": "https://item.jd.com/100012043978.html",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "浙江省杭州市",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    (choice,) = purchase["choices"]
+    assert (choice["total"], choice["shipping"]) == (2699.0, 0.0)
+    assert "杭州" in choice["delivery_region"]
+    assert "配送至" in purchase["next_action"] and "包邮" in purchase["next_action"]
+
+
 def test_verify_price_names_the_conditional_free_shipping_banner_of_a_jd_page():
     """京东配送行写「满99包邮」时，待确认项要写出该条件而不是泛泛要求核实运费。"""
     from adapters.jd import JDAdapter
