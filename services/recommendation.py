@@ -1405,6 +1405,12 @@ def result_next_action(
             for note in (
                 hidden_choices,
                 (
+                    # 已展示的待确认项同样要露出来，否则更便宜的候选可能被下单动作盖住。
+                    f"另有 {len(pending)} 个候选待确认，可按 pending 的 checks 复核后再比较"
+                    if pending
+                    else None
+                ),
+                (
                     f"另有 {omitted} 个待确认项因 limit 未展示；提高 limit 后可继续复核"
                     if omitted
                     else None

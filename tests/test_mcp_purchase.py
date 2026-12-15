@@ -2507,6 +2507,29 @@ def test_verify_price_quotes_the_panel_price_when_the_stock_state_is_unlabelled(
     )
 
 
+def test_verified_purchase_names_the_pending_offers_in_the_next_step():
+    """已核出可下单报价时，下一步仍要说明还有待确认的候选可比。"""
+    from models.recommendation import PurchaseRequirements
+    from models.result import SearchParams
+
+    service, _, _ = _service(PurchaseAdapter(load_fixture("taobao_list.xml")))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="打印纸",
+            verify_limit=10,
+            purchase=PurchaseRequirements(sku={"规格": "A4"}, region="测试地区"),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "verified"
+    assert len(purchase.pending) == 1
+    action = purchase.next_action
+    assert action.startswith("按已核实报价下单")
+    assert "另有 1 个候选待确认，可按 pending 的 checks 复核后再比较" in action
+
+
 def test_verify_price_reports_the_used_state_of_the_3060_in_the_order_advice():
     """没传采购条件时，标题写明的「二手」也要出现在可下单建议里。"""
     adapter, device = _taobao_rtx3060_page(
