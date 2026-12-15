@@ -2063,7 +2063,7 @@ def _taobao_rtx3060_page(
     price: str = "¥2639",
     *, split_price: bool = False, price_label: str = "",
     reference_price: str | None = None, reference_label: bool = False,
-    reference_struck: bool = True, stock: str = "有货",
+    reference_struck: bool = True, stock: str = "有货", row_price: str | None = None,
 ):
     """真实形态的淘宝 RTX 3060 12G 规格面板、配送摘要与地址弹层。"""
     from PIL import Image, ImageDraw
@@ -2082,22 +2082,23 @@ def _taobao_rtx3060_page(
         draw.text((590, 720), reference_price, fill=(150, 150, 150))
         if reference_struck:
             draw.line((580, 740, 780, 740), fill=(150, 150, 150), width=4)
+    row = row_price or price
     if split_price:
         # 型号与价格是两段 OCR 行时，选中行只剩上下两条橙色描边。
         image.paste((234, 90, 10), (30, 990, 820, 1000))
         image.paste((234, 90, 10), (30, 1080, 820, 1090))
         rows = [
             (option, [30, 1000, 620, 1080]),
-            (price, [660, 1000, 820, 1080]),
+            (row, [660, 1000, 820, 1080]),
             ("微星RTX3060Ti 8G", [30, 1120, 620, 1200]),
-            (price, [660, 1120, 820, 1200]),
+            (row, [660, 1120, 820, 1200]),
         ]
     else:
         # 选中行的高亮底色，用来证明面板上被选中的是 12G 而不是 Ti 8G。
         image.paste((234, 90, 10), (30, 1000, 260, 1080))
         rows = [
-            (f"{option} {price}", [30, 1000, 780, 1080]),
-            (f"微星RTX3060Ti 8G {price}", [30, 1120, 780, 1200]),
+            (f"{option} {row}", [30, 1000, 780, 1080]),
+            (f"微星RTX3060Ti 8G {row}", [30, 1120, 780, 1200]),
         ]
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
@@ -2424,6 +2425,37 @@ def test_verify_price_excludes_stock_count_below_the_requested_quantity():
     assert excluded["reason"] == "purchase:stock"
     assert "库存 1 件" in excluded["evidence_reasons"]["stock"]
     assert "2 件" in excluded["evidence_reasons"]["stock"]
+
+
+def test_verify_price_orders_the_3060_panel_whose_price_is_a_starting_price():
+    """多规格面板写「¥2639起」时，所选行自己也写同一金额，仍按该行核出可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", price="¥2639起",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    (choice,) = purchase["choices"]
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+    assert choice["sku_option"].endswith("¥2639起")
+
+
+def test_verify_price_keeps_a_starting_price_without_a_matching_row_pending():
+    """起价与所选行的金额不同时，起价不是该规格成交价，保持待确认。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        price="¥2639起", row_price="¥2999",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert "sku" in pending["missing"]
 
 
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():

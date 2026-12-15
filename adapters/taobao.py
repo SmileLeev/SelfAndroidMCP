@@ -32,6 +32,8 @@ _MONEY = re.compile(
 )
 _SUBSIDY_PRICE = re.compile(r"平台(?:加补|补贴)后\s*" + _MONEY.pattern)
 _REFERENCE_PRICE = re.compile(r"[|｜一—-]?\s*优惠前\s*" + _MONEY.pattern)
+# 「¥2639起」是多规格面板的起价，只有所选行自己写着同一金额时才算该规格成交价。
+_STARTING_PRICE = re.compile(_MONEY.pattern + r"\s*起(?:价|售)?")
 _TAOBAO_FREE_DELIVERY = re.compile(r"[\s|｜]包邮\s+预计[^\n]{1,18}(?:发货|送达)\s*$")
 _CONDITIONAL_PRICE = re.compile(r"券|会员|补贴|新人|预估|到手|定金|尾款|拼团|限购|起购|低至")
 
@@ -157,6 +159,8 @@ def _panel_quote(image, header: list[OcrText]) -> tuple[Decimal, bool] | None:
     for line in header:
         text = line.text.strip()
         if match := _MONEY.fullmatch(text):
+            quotes[_money_key(match[1])] = line
+        elif match := _STARTING_PRICE.fullmatch(text):
             quotes[_money_key(match[1])] = line
         elif match := _SUBSIDY_PRICE.fullmatch(text):
             roles[_money_key(match[1])] = "subsidy"
