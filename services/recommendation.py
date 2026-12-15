@@ -711,6 +711,22 @@ def sku_attributes_match(requested: dict[str, str], observed: dict[str, str]) ->
     )
 
 
+def _selected_covers_request(sku: SKU, request: PurchaseRequirements) -> bool:
+    """页面选项比采购值更长时，只要包含同一规格词就按同一规格处理。
+
+    规格面板常把型号和卖点写在一起（如「RTX3060 12G 黑金至尊」），
+    采购条件只写「RTX 3060」时不能因此判定冲突；「3060」仍不会命中「3060Ti」。
+    """
+    if not request.sku or any(key not in sku.attributes for key in request.sku):
+        return False
+    return all(
+        _contains_title_term(
+            _canonical_attribute(sku.attributes[key]), _canonical_attribute(value)
+        )
+        for key, value in request.sku.items()
+    )
+
+
 def note_option_selection(
     product: Product, request: PurchaseRequirements, supported: bool
 ) -> None:
@@ -987,6 +1003,15 @@ def collect_purchase_evidence(
     ]
     sku = selected[0] if len(selected) == 1 else None
     explicitly_selected = [option for option in skus if option.selected is True]
+    if sku is None and len(explicitly_selected) == 1:
+        covered = explicitly_selected[0]
+        if (
+            request.sku_option_prefix is None
+            or sku_option_matches(covered.sku_id, request.sku_option_prefix)
+        ) and _selected_covers_request(covered, request):
+            # 页面选项文案更长（如「RTX3060 12G 黑金至尊」）但覆盖了采购值时，
+            # 选中的就是目标规格，继续核价而不是当成规格冲突排除。
+            sku = covered
     observed_keys = sorted({key for option in skus for key in option.attributes})
     normalized_keys = {_canonical_attribute(key) for key in observed_keys}
     # 请求里的键名在页面属性里完全不存在时，改规格值也匹配不上，先指出真实键名。

@@ -3176,6 +3176,51 @@ def test_verified_advice_flags_a_conditional_price_on_the_runner_up() -> None:
     assert "会员价" not in verified_next_action([first, plain], None)
 
 
+def test_selected_option_text_that_covers_the_request_is_not_a_conflict() -> None:
+    """规格面板把型号和卖点写在一起时，包含采购值即视为同一规格，不能判成冲突。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    when = now_cn()
+
+    def classify(attributes):
+        detail = ProductDetail(
+            platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", shop_name="映众旗舰店",
+            product_id="123", product_url="https://item.taobao.com/item.htm?id=123",
+            shipping=0, specifications={"delivery_region": "浙江 杭州"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=when),
+                "link": PurchaseEvidence(status="confirmed", checked_at=when),
+            },
+        )
+        sku = SKU(
+            sku_id="rtx", attributes=attributes, price=2639, available=True,
+            stock_count=5, selected=True, price_verified=True,
+        )
+        product = Product(
+            platform="taobao", title=detail.title, product_id="123",
+            product_url=detail.product_url, display_price=2639,
+        )
+        request = PurchaseRequirements(
+            sku={"型号": "RTX 3060"}, quantity=1, unit="张",
+            region="浙江 杭州", max_total=3000,
+        )
+        collect_purchase_evidence(product, detail, [sku], request)
+        return classify_purchase([product], request, [])
+
+    verified, result = classify({"型号": "RTX3060 12G 黑金至尊"})
+    assert [product.product_id for product in verified] == ["123"]
+    assert result.status == "verified"
+    assert "选择「RTX3060 12G 黑金至尊」" in (result.next_action or "")
+
+    # 只是包含相同字样但型号不同的选项仍要按规格冲突排除。
+    for attributes in ({"型号": "RTX3060Ti 12G"}, {"型号": "RTX 3070 12G"}):
+        verified, result = classify(attributes)
+        assert not verified, attributes
+        assert result.status == "empty", attributes
+
+
 def test_verified_advice_names_candidates_filtered_locally() -> None:
     """已核实结果也要说明被本地筛选挡掉的候选，否则像是全量比价结果。"""
     from models.result import ExcludedItem
