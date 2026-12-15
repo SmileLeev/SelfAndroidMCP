@@ -662,7 +662,14 @@ def region_covers(requested: str, observed: object) -> bool:
     if shown == asked or (len(shown) > len(asked) and shown.startswith(asked)):
         return True
     # 页面地区带省份前缀时（浙江省杭州市西湖区），请求可只写「杭州市西湖区」。
-    return len(asked) >= 4 and asked in shown
+    if len(asked) >= 4 and asked in shown:
+        return True
+    # 请求只写到城市或区县名（如「杭州」「西湖」）时，页面带省市前缀的同一地区仍可用。
+    if len(asked) >= 2 and any(
+        shown.endswith(asked + suffix) for suffix in ("市", "区", "县", "旗")
+    ):
+        return True
+    return len(asked) >= 3 and shown.endswith(asked)
 
 
 def region_in_address(requested: str, address: str) -> bool:

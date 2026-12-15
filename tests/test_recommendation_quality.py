@@ -11957,6 +11957,21 @@ def test_region_covers_accepts_a_province_prefix(requested, observed, covered):
     assert region_covers(requested, observed) is covered
 
 
+@pytest.mark.parametrize(("requested", "observed", "covered"), [
+    ("杭州", "浙江省杭州市", True),
+    ("西湖", "浙江省杭州市西湖区", True),
+    ("西湖区", "浙江省杭州市西湖区", True),
+    ("杭州市", "浙江省杭州市", True),
+    ("杭州", "江苏省苏州市", False),
+    ("南山区", "苏州市姑苏区", False),
+])
+def test_region_covers_a_city_name_without_the_admin_suffix(requested, observed, covered):
+    """请求只写「杭州」这类城市或区县名时，页面带省市前缀的同一地区仍算覆盖。"""
+    from services.recommendation import region_covers
+
+    assert region_covers(requested, observed) is covered
+
+
 
 def _taobao_scripted_gpu_page(script, highlights):
     """按截图序号返回对应高亮面板，模拟默认选中 8G 后改选 12G。"""
