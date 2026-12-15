@@ -3497,6 +3497,35 @@ def test_title_and_option_naming_different_states_stays_pending() -> None:
     assert pending.checks["condition"] == "在详情页确认商品新旧状态"
 
 
+def test_the_page_stated_condition_reaches_the_choice_without_a_request() -> None:
+    """没传 purchase.condition 时也把页面写明的新旧状态带进建议，避免把二手当全新推荐。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "耕升 GeForce RTX 3060 12GB 追风 电竞显卡 二手", None,
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "used"
+
+
+def test_a_page_condition_field_reaches_the_choice_without_a_request() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "梅捷 RTX3060 12G 焱龙", None, field="new",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "new"
+
+
 def test_purchase_promotions_respect_eligibility_threshold_and_no_implicit_stacking() -> None:
     from datetime import timedelta
 

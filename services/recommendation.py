@@ -615,12 +615,12 @@ def collect_purchase_evidence(
         ):
             product.specifications["verified_delivery_region"] = matched_region.strip()
             product.shipping = detail.shipping
-    if request.condition:
+    if "condition" not in evidence:
         stated = _stated_condition(" ".join(
             [detail.title]
             + [sku.sku_id for sku in skus if sku.selected is True and sku.sku_id]
         ))
-        if "condition" not in evidence and stated is not None:
+        if stated is not None:
             # 淘宝等页面没有新旧字段时，标题或已选规格写明「二手」「全新」也是页面原文证据。
             observed, marker = stated
             detail.specifications["condition"] = observed
@@ -632,6 +632,7 @@ def collect_purchase_evidence(
                     + ("二手" if observed == "used" else "全新")
                 ),
             )
+    if request.condition:
         condition_evidence = evidence.get("condition")
         observed = detail.specifications.get("condition")
         if condition_evidence and condition_evidence.status == "confirmed":
@@ -648,6 +649,13 @@ def collect_purchase_evidence(
                 product.specifications["verified_condition"] = observed
             else:
                 evidence.pop("condition", None)
+    page_condition = detail.specifications.get("condition")
+    if (
+        page_condition in ("new", "used")
+        and evidence.get("condition", PurchaseEvidence()).status == "confirmed"
+    ):
+        # 页面写明新旧状态时一并写进建议，避免把二手报价当成全新下单。
+        product.specifications["verified_condition"] = page_condition
 
     for tag in set(request.preferred_service_tags):
         key = f"preferred_service:{tag}"
@@ -1021,6 +1029,9 @@ def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
     if choice.shop_name:
         head += f"（{choice.shop_name}）"
     parts = []
+    if choice.condition in ("new", "used"):
+        # 页面写明的新旧状态直接影响下单判断，放在建议最前面。
+        parts.append("商品为" + ("全新" if choice.condition == "new" else "二手"))
     if choice.sku_option:
         parts.append(f"选择「{choice.sku_option}」")
     elif choice.sku:

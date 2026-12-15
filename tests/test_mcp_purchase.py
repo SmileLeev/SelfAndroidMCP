@@ -2230,6 +2230,23 @@ def test_verify_price_gives_one_shot_rtx3060_order_with_the_verified_option():
         assert needle in action
 
 
+def test_verify_price_reports_the_used_state_of_the_3060_in_the_order_advice():
+    """没传采购条件时，标题写明的「二手」也要出现在可下单建议里。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        title="二手 多品牌 RTX3060 12G 随机发货 显卡",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase["next_action"]
+    (choice,) = purchase["choices"]
+    assert choice["condition"] == "used"
+    assert "商品为二手" in purchase["next_action"]
+    assert choice["total"] == 2639.0
+
+
 def test_verify_price_orders_the_used_3060_stated_in_the_detail_title():
     """标准商品是二手时，详情标题写着「二手」也能一次给出可下单建议。"""
     adapter, device = _taobao_rtx3060_page(
