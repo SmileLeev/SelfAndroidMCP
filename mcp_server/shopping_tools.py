@@ -161,7 +161,10 @@ def tool_specs(
         if "scan_limit" not in provided and "limit" not in provided:
             updates["scan_limit"] = search_config.limit
         if "verify_sku" not in provided:
-            updates["verify_sku"] = search_config.verify_sku
+            # 采购请求必须经过核价才能一次给出可下单建议，不能被普通检索的默认开关关掉。
+            updates["verify_sku"] = (
+                True if params.purchase is not None else search_config.verify_sku
+            )
         if "verify_limit" not in provided:
             updates["verify_limit"] = search_config.verify_limit
         return params.model_copy(update=updates)

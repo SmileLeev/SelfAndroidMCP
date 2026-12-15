@@ -121,6 +121,39 @@ def test_verify_price_rejects_an_unknown_host_without_a_platform(monkeypatch):
         verify({"productUrl": "https://example.com/item/123", "purchase": {}})
 
 
+def test_purchase_search_keeps_verification_on_even_if_the_config_disables_it() -> None:
+    """采购请求要一次给出可下单建议，不能被普通检索的 verify_sku 默认值关掉核价。"""
+    from core.config import SearchConfig
+    from models.result import SearchResult
+
+    captured = {}
+
+    class Service:
+        def search(self, params):
+            captured["params"] = params
+            return SearchResult(keyword=params.keyword, platforms=params.platforms)
+
+    search = next(
+        spec["handler"]
+        for spec in tool_specs(
+            lambda: Service(),
+            lambda: None,
+            SearchConfig(limit=5, verify_sku=False, verify_limit=3),
+        )
+        if spec["name"] == "searchProducts"
+    )
+    search({
+        "platforms": ["taobao"],
+        "keyword": "RTX 3060 12G",
+        "purchase": {"region": "杭州市西湖区"},
+    })
+    assert captured["params"].verify_sku is True
+    assert captured["params"].verify_limit == 3
+    # 普通检索仍按配置关闭核价，不受采购模式的调整影响。
+    search({"platforms": ["taobao"], "keyword": "RTX 3060 12G"})
+    assert captured["params"].verify_sku is False
+
+
 @pytest.mark.parametrize(("url", "platform"), [
     ("https://item.jd.com/123.html", "jd"),
     ("https://item.m.jd.com/product/123.html", "jd"),
