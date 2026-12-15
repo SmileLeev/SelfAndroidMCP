@@ -4532,6 +4532,22 @@ def test_quantity_and_budget_limits_only_count_single_gap_offers() -> None:
     assert "purchase.max_total 调整为 15.00" in result.next_action
 
 
+def test_stock_action_quotes_the_purchase_unit_when_the_page_sells_fewer() -> None:
+    """可购数量按 purchase.unit 换算过，建议里的数量也要用同一单位。"""
+    from models.recommendation import PurchaseRequirements
+    from services.recommendation import _stock_action
+
+    product = Product(platform="taobao", title="映众RTX3060 12G 黑金至尊")
+    product.specifications["observed_stock"] = 2
+    product.purchase_evidence["stock"] = PurchaseEvidence(status="unknown", checked_at=now_cn())
+
+    action = _stock_action(PurchaseRequirements(quantity=3, unit="张"), product)
+
+    assert "最多可购 2 张" in action
+    assert "调整为 2 张" in action
+    assert "2 件" not in action
+
+
 def test_empty_purchase_advice_names_the_unconfirmed_service_tag() -> None:
     """售后条件是用户要求时，空结果要直接说明哪个条件没被确认。"""
     from models.recommendation import PurchaseRequirements

@@ -124,10 +124,11 @@ def _stock_action(request: PurchaseRequirements, product: Product | None = None)
             # 页面提示或读到的件数已换算成采购单位，下一步直接引用同一句话。
             return evidence.reason
     if request.quantity > 1:
+        unit = request.unit or "件"
         if limit is not None and 0 < limit < request.quantity:
             return (
-                f"在规格面板确认目标规格有货；页面显示一次最多可购 {limit} 件，"
-                f"可将 purchase.quantity 调整为 {limit} 件"
+                f"在规格面板确认目标规格有货；页面显示一次最多可购 {limit} {unit}，"
+                f"可将 purchase.quantity 调整为 {limit} {unit}"
             )
         return "在规格面板确认目标规格有货，或减少 purchase.quantity"
     return "在规格面板确认目标规格有货；若确实无货，可改选同款其他规格或卖家"
