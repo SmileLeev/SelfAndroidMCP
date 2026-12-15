@@ -12504,3 +12504,36 @@ def test_taobao_does_not_click_when_the_target_option_is_not_unique(rows):
     (sku,) = skus
     assert sku.attributes["型号"] == "RTX 3060"
     assert sku.attributes["显存"] == "8GB"
+
+
+def test_pending_candidates_rank_by_price_after_the_evidence_gap_count():
+    """同缺口数的待确认项按价格升序，limit 截断时不会只剩更贵的选择。"""
+    from services.recommendation import classify_purchase
+
+    def pending_link_only(product_id: str, actual: float, display: float) -> Product:
+        # 只缺链接回验的候选：总价已核实，排序应优先用已核实总价而不是页面价。
+        evidence = {
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("identity", "sku", "stock", "delivery", "total")
+        }
+        return Product(
+            platform="taobao",
+            product_id=product_id,
+            source_ref=product_id,
+            title=f"映众RTX3060 12G 黑金至尊 显卡 {product_id}",
+            shop_name="映众官方旗舰店",
+            display_price=display,
+            actual_price=actual,
+            purchase_evidence=evidence,
+            specifications={"verified_sku_attributes": {"显存": "12GB"}},
+        )
+
+    # 页面价更低但已核实总价更高的一条排在后面，避免只按展示价排序。
+    expensive = pending_link_only("aaa", actual=2800, display=2500)
+    cheaper = pending_link_only("zzz", actual=2600, display=2600)
+    request = PurchaseRequirements(region="杭州市西湖区")
+
+    _, result = classify_purchase([expensive, cheaper], request, [])
+
+    assert [item.product.product_id for item in result.pending] == ["zzz", "aaa"]
+    assert [item.missing for item in result.pending] == [["link"], ["link"]]

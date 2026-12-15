@@ -705,6 +705,42 @@ def test_verified_result_reports_pending_items_hidden_by_limit() -> None:
     assert "另有 1 个待确认项因 limit 未展示" in result.purchase.next_action
 
 
+def test_pending_items_hidden_by_limit_keep_the_cheapest_candidate() -> None:
+    """待确认项被 limit 截断时，先保留页面价更低的候选，避免只剩更贵的选择。"""
+    from models.recommendation import PurchaseRequirements
+
+    class PendingAdapter(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡",
+                    product_id="111", source_ref="111", display_price=3000,
+                ),
+                Product(
+                    platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡",
+                    product_id="999", source_ref="999", display_price=2500,
+                ),
+            ]
+
+    service, _, _ = _service(PendingAdapter("<hierarchy />"))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="RTX 3060 12G",
+            limit=1,
+            verify_limit=0,
+            purchase=PurchaseRequirements(sku={"型号": "RTX 3060"}, region="测试地区"),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase is not None
+    assert purchase.status == "pending"
+    # 两条都没进入核价，价格只来自列表卡片，仍要按页面价从低到高保留。
+    assert [item.product.product_id for item in purchase.pending] == ["999"]
+    assert purchase.pending_omitted == 1
+
+
 def test_purchase_search_names_the_purchasable_quantity_of_a_short_stock() -> None:
     """检索把库存不足的候选全部排除时，空结果直接给出能一次下单的采购量。"""
     from models.recommendation import PurchaseEvidence, PurchaseRequirements

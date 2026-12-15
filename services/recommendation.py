@@ -2178,7 +2178,19 @@ def classify_purchase(
         if stock_price >= cheapest:
             # 已能下单且缺货报价并不更便宜时不提示，避免把更贵的选择说成更便宜。
             stock_limit = None
-    pending.sort(key=lambda item: (len(item.missing), stable_key(item.product)))
+    def pending_price(item: PurchaseCandidate) -> float:
+        product = item.product
+        # 已核实总价比列表展示价可靠，缺失时再用页面价；两者都缺的排到同缺口数末尾。
+        price = product.actual_price if product.actual_price is not None else product.display_price
+        return price if price is not None else math.inf
+
+    pending.sort(
+        key=lambda item: (
+            len(item.missing),
+            pending_price(item),
+            stable_key(item.product),
+        )
+    )
 
     def checked_at(product: Product):
         observed = [
