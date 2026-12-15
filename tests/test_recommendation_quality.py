@@ -553,19 +553,38 @@ def test_purchase_refresh_clears_old_price_and_explains_pdd_group_quote():
     ("false", "现货，预计明日送达", False),
     ("true", "无货，预计到货时间未知", False),
 ])
-def test_jd_pudong_stock_requires_checked_address_and_delivery(checked, status, expected):
-    from adapters.jd import _pudong_address_has_stock
+@pytest.mark.parametrize(("address", "requested", "same_region"), [
+    ("上海市 浦东新区", "上海市浦东新区", True),
+    ("浙江省杭州市西湖区 文三路88号", "杭州市西湖区", True),
+    ("上海市 浦东新区", "杭州市西湖区", False),
+])
+def test_jd_stock_requires_the_requested_address_and_delivery(
+    checked, status, expected, address, requested, same_region,
+):
+    from adapters.jd import _checked_address_has_stock
 
     package = 'package="com.jingdong.app.mall"'
     xml = f"""<hierarchy>
         <node {package} text="选择地址" />
         <node {package} class="android.widget.RadioButton"
-            checked="{checked}" text="上海市 浦东新区" bounds="[44,541][1036,728]" />
+            checked="{checked}" text="{address}" bounds="[44,541][1036,728]" />
         <node {package} class="android.widget.RadioButton" checked="true"
             text="辅助控件" bounds="[44,740][313,800]" />
         <node {package} class="android.widget.TextView" text="{status}" />
     </hierarchy>"""
-    assert _pudong_address_has_stock(xml) is expected
+    assert _checked_address_has_stock(xml, requested) is (expected and same_region)
+
+
+@pytest.mark.parametrize(("row", "expected"), [
+    ("上海市 浦东新区，有货，包邮", "上海市 浦东新区"),
+    ("浙江省杭州市西湖区 文三路88号，有货，运费：￥8.50", "浙江省杭州市西湖区"),
+    ("上海市浦东新区张江镇测试路88号，有货", None),
+    ("上海市 浦东新区 测试地址，无货", "上海市 浦东新区"),
+])
+def test_jd_delivery_region_is_read_from_the_delivery_row(row, expected):
+    from adapters.jd import _delivery_region
+
+    assert _delivery_region(row) == expected
 
 
 @pytest.mark.parametrize("prefix", ["", "PLUS正式会员专享，"])
@@ -9807,3 +9826,46 @@ def test_verified_sku_option_echoes_only_the_matching_page_label(
         specifications={"observed_sku_prices": {"selected_sku": observed}},
     )
     assert _observed_sku_option(detail, SKU(sku_id=sku_id)) == expected
+
+
+def test_jd_delivery_row_names_the_page_region_when_it_differs_from_the_request():
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {"a9o": "已选中RTX3060 12G", "ae5": "¥2699", "ae9": "京东价",
+              "b5p": "上海市 浦东新区，有货，包邮", "b60": "有货"}
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    adapter = JDAdapter(DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>")))
+    adapter.set_purchase_region("杭州市西湖区")
+    detail, skus = adapter.read_purchase_offer()
+    assert detail.specifications["delivery_region"] == "上海市 浦东新区"
+    assert "delivery" not in detail.purchase_evidence
+
+    product = Product(platform="jd", title="RTX3060 12G")
+    request = PurchaseRequirements(
+        sku={"型号": "RTX 3060", "显存": "12GB"}, region="杭州市西湖区",
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    _, result = classify_purchase([product], request, [])
+    (pending,) = result.pending
+    assert "上海市 浦东新区" in pending.checks["delivery"]
+    assert "杭州市西湖区" in pending.checks["delivery"]
+
+
+@pytest.mark.parametrize(("requested", "observed", "covered"), [
+    ("杭州市西湖区", "浙江省杭州市西湖区", True),
+    ("上海市浦东新区", "上海市 浦东新区", True),
+    ("上海", "上海市浦东新区", True),
+    ("杭州市西湖区", "上海市 浦东新区", False),
+    ("杭州市", "杭州市西湖区", True),
+])
+def test_region_covers_accepts_a_province_prefix(requested, observed, covered):
+    from services.recommendation import region_covers
+
+    assert region_covers(requested, observed) is covered

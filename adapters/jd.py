@@ -16,6 +16,7 @@ from models.product import ProductDetail, now_cn
 from models.recommendation import PurchaseEvidence
 from models.sku import SKU
 from services.product_parser import PlatformProfile, product_id_from_url
+from services.recommendation import region_in_address, region_text
 
 _POPUP_CLOSE = ["关闭", "跳过", "以后再说", "我知道了"]
 _SHARE = Selector(resource_id="com.jd.lib.productdetail.feature:id/bgy", description="分享")
@@ -88,7 +89,17 @@ def _jd_alternate_price_fields(tree: UiTree) -> dict[str, str]:
     return fields
 
 
-def _pudong_address_has_stock(xml: str | None) -> bool:
+def _delivery_region(text: str) -> str | None:
+    """配送行开头的省市/区县部分；后面的地址与状态不算地区。"""
+    head = re.split(r"[，,；;｜|]", text, maxsplit=1)[0].strip()
+    head = re.sub(r"\s*(?:有货|现货|无货|缺货|不配送).*$", "", head).strip()
+    match = re.match(r"^(.{2,}(?:省|自治区|市|区|县|旗))(?=[\s，,；;｜|]|$)", head)
+    if match is None:
+        return None
+    return region_text(match[1])
+
+
+def _checked_address_has_stock(xml: str | None, requested: str) -> bool:
     if not xml:
         return False
     try:
@@ -112,7 +123,7 @@ def _pudong_address_has_stock(xml: str | None) -> bool:
     row_width = max((width for width, _, _ in radios), default=0)
     addresses = [label for width, checked, label in radios
                  if width == row_width and checked == "true"]
-    if len(addresses) != 1 or not _PUDONG.search(addresses[0]):
+    if len(addresses) != 1 or not region_in_address(requested, addresses[0]):
         return False
     banners = {
         label for node, label in zip(nodes, labels, strict=True)
@@ -260,8 +271,20 @@ class JDAdapter(BaseShoppingAdapter):
         if len(delivery) == 1:
             text = delivery.pop()
             # Only the city/district and status are evidence; never retain the address.
-            if _PUDONG.search(text):
-                detail.specifications["delivery_region"] = "上海市浦东新区"
+            requested = self.purchase_region
+            observed = _delivery_region(text)
+            head = re.split(r"[，,；;｜|]", text, maxsplit=1)[0].strip()
+            if requested:
+                matched = bool(head) and region_in_address(requested, head)
+                region = observed or (requested if matched else None)
+                if region:
+                    # 页面显示的地区即使与请求不同也保留，供调用方说明两个地区。
+                    detail.specifications["delivery_region"] = region
+            else:
+                matched = bool(observed and _PUDONG.search(observed))
+                if matched:
+                    detail.specifications["delivery_region"] = observed
+            if matched:
                 unavailable = any(word in text for word in ("无货", "缺货", "不配送"))
                 if unavailable or any(word in text for word in ("有货", "现货")):
                     detail.shipping = None
@@ -297,13 +320,13 @@ class JDAdapter(BaseShoppingAdapter):
         if (
             delivery is None and len(selected) == 1 and selected[0].available is not False
             and observed.get("selected_sku") == f"已选中{selected[0].sku_id}"
-            and self._read_pudong_delivery(observed["selected_sku"])
+            and (region := self._read_region_delivery(observed["selected_sku"]))
         ):
             selected[0].available = True
-            detail.specifications["delivery_region"] = "上海市浦东新区"
+            detail.specifications["delivery_region"] = region
             detail.purchase_evidence["delivery"] = PurchaseEvidence(
                 status="confirmed", source="accessibility", checked_at=now_cn(),
-                reason="京东地址弹层当前选中浦东地址，并显示现货和预计送达",
+                reason=f"京东地址弹层当前选中{region}地址，并显示现货和预计送达",
             )
         if skus and (delivery is None or delivery.status != "rejected"):
             if len(selected) == 1 and observed.get("selected_sku") == f"已选中{selected[0].sku_id}":
@@ -378,13 +401,16 @@ class JDAdapter(BaseShoppingAdapter):
             self._sleep(0.5)
         raise DeviceError("京东商品详情尚未加载，无法读取报价证据")
 
-    def _read_pudong_delivery(self, selected_label: str) -> bool:
+    def _read_region_delivery(self, selected_label: str) -> str | None:
+        requested = self.purchase_region
+        if not requested:
+            return None
         original = self.device.foreground_intent()
         if (
             original is None or original.package != self.profile.package_name
             or not original.activity.endswith(".ProductDetailActivity")
         ):
-            return False
+            return None
         tree = self.device.get_ui_tree()
         row = tree.find(_DELIVERY_ROW)
         scrolled = row is None
@@ -395,7 +421,7 @@ class JDAdapter(BaseShoppingAdapter):
             row = tree.find(_DELIVERY_ROW)
         if row is None:
             self.device.scroll("down", scale=0.9)
-            return False
+            return None
         self.device.click_node(row.short_id, page_version=tree.page_version)
         found = False
         try:
@@ -405,7 +431,9 @@ class JDAdapter(BaseShoppingAdapter):
                 if current is None or current.package != original.package:
                     raise DeviceError("京东配送核验离开了商品页面")
                 if current.activity == _ADDRESS_ACTIVITY:
-                    found = _pudong_address_has_stock(self.device.get_ui_tree().raw_xml)
+                    found = _checked_address_has_stock(
+                        self.device.get_ui_tree().raw_xml, requested
+                    )
                     if found:
                         break
                 elif current.record != original.record:
@@ -428,10 +456,12 @@ class JDAdapter(BaseShoppingAdapter):
                 self.device.scroll("down", scale=0.9)
                 self._sleep(0.5)
         if not found:
-            return False
+            return None
         detail = self.get_purchase_detail()
         prices = detail.specifications.get("observed_sku_prices", {})
-        return prices.get("selected_sku") == selected_label
+        if prices.get("selected_sku") != selected_label:
+            return None
+        return detail.specifications.get("delivery_region") or requested
 
     def _verify_offer_link(self, detail: ProductDetail, skus: list[SKU]) -> None:
         url = detail.product_url

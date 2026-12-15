@@ -16,7 +16,7 @@ from models.recommendation import PurchaseEvidence, sku_option_matches
 from models.sku import SKU
 from perception.ocr import OcrText
 from services.product_parser import PlatformProfile, product_id_from_url
-from services.recommendation import region_covers
+from services.recommendation import region_covers, region_text
 from services.sku_parser import gpu_board_brand
 
 _POPUP_CLOSE = ["关闭", "跳过", "以后再说", "我知道了"]
@@ -28,17 +28,6 @@ _SUBSIDY_PRICE = re.compile(r"平台(?:加补|补贴)后\s*" + _MONEY.pattern)
 _REFERENCE_PRICE = re.compile(r"[|｜一—-]?\s*优惠前\s*" + _MONEY.pattern)
 _TAOBAO_FREE_DELIVERY = re.compile(r"[\s|｜]包邮\s+预计[^\n]{1,18}(?:发货|送达)\s*$")
 _CONDITIONAL_PRICE = re.compile(r"券|会员|补贴|新人|预估|到手|定金|尾款|拼团|限购|起购|低至")
-_NON_REGION_WORDS = (
-    "园区", "小区", "社区", "校区", "景区", "厂区", "开发区", "工业区", "街区",
-)
-
-
-def _region_text(text: str) -> str | None:
-    """地址行以行政区划结尾时才当作地区，避免把园区楼栋当成配送地区。"""
-    compact = "".join(text.split())
-    if not compact or len(compact) > 24 or any(word in compact for word in _NON_REGION_WORDS):
-        return None
-    return text if re.search(r"(?:省|自治区|市|区|县|旗)$", compact) else None
 
 
 def _delivery_street(label: str) -> str | None:
@@ -73,7 +62,7 @@ def _address_region(lines: list[OcrText], street: str) -> str | None:
     if len(preceding) != 1:
         return None
     region = " ".join(preceding[0].text.split())
-    return _region_text(region)
+    return region_text(region)
 
 
 def _orange_pixel(red: int, green: int, blue: int) -> bool:

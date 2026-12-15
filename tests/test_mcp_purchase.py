@@ -2190,3 +2190,63 @@ def test_verify_price_reports_the_page_region_when_it_differs_from_the_request()
     assert "上海市 浦东新区" in pending["checks"]["delivery"]
     assert "杭州市西湖区" in pending["checks"]["delivery"]
     assert "purchase.region" in purchase["next_action"]
+
+
+def test_verify_price_gives_one_shot_jd_rtx3060_order_for_another_region():
+    """京东页面按请求地区核对配送后，一次核价也给出 RTX 3060 12G 的可下单建议。"""
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b5p": "浙江省杭州市西湖区 文三路88号，有货，包邮",
+        "b60": "有货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    nodes += (
+        '<node resource-id="com.jingdong.app.mall:id/tv_link"'
+        ' text="https://item.jd.com/100012043978.html" bounds="[0,0][10,10]" />'
+    )
+    device = DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>"))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    device.view_uri = lambda *_: True
+    service = SearchService({"jd": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "jd",
+        "productUrl": "https://item.jd.com/100012043978.html",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["product_id"] == "100012043978"
+    assert choice["sku"] == {"型号": "RTX 3060", "显存": "12GB"}
+    assert choice["sku_option"] == "RTX3060 12G"
+    assert choice["delivery_region"] == "浙江省杭州市西湖区"
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 1.0, "张")
+    assert (choice["total"], choice["shipping"], choice["unit_price"]) == (2699.0, 0.0, 2699.0)
+    action = purchase["next_action"]
+    for needle in (
+        "选择「RTX3060 12G」",
+        "购买 1 件",
+        "¥2699.00",
+        "包邮",
+        "配送至 浙江省杭州市西湖区",
+    ):
+        assert needle in action

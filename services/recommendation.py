@@ -401,15 +401,44 @@ def _low_stock_reason(
     )
 
 
+_NON_REGION_WORDS = (
+    "园区", "小区", "社区", "校区", "景区", "厂区", "开发区", "工业区", "街区",
+)
+
+
+def region_text(text: str) -> str | None:
+    """地址行以行政区划结尾时才当作地区，避免把园区楼栋当成配送地区。"""
+    compact = "".join(text.split())
+    if not compact or len(compact) > 24 or any(word in compact for word in _NON_REGION_WORDS):
+        return None
+    return text if re.search(r"(?:省|自治区|市|区|县|旗)$", compact) else None
+
+
+def _region_compact(value: str) -> str:
+    return re.sub(r"[\s\u3000]+", "", unicodedata.normalize("NFKC", value))
+
+
 def region_covers(requested: str, observed: object) -> bool:
     """详情页地址比请求更具体时，可用该页面地址的运费作为请求地区的证据。"""
     if not isinstance(observed, str):
         return False
-    asked = re.sub(r"[\s\u3000]+", "", unicodedata.normalize("NFKC", requested))
-    shown = re.sub(r"[\s\u3000]+", "", unicodedata.normalize("NFKC", observed))
-    return bool(asked) and (
-        shown == asked or (len(shown) > len(asked) and shown.startswith(asked))
-    )
+    asked = _region_compact(requested)
+    shown = _region_compact(observed)
+    if not asked:
+        return False
+    if shown == asked or (len(shown) > len(asked) and shown.startswith(asked)):
+        return True
+    # 页面地区带省份前缀时（浙江省杭州市西湖区），请求可只写「杭州市西湖区」。
+    return len(asked) >= 4 and asked in shown
+
+
+def region_in_address(requested: str, address: str) -> bool:
+    """完整地址行里包含请求地区时才算同一地区，用于核对整条收货地址。"""
+    asked = _region_compact(requested)
+    shown = _region_compact(address)
+    if not asked or not shown:
+        return False
+    return shown.startswith(asked) or (len(asked) >= 4 and asked in shown)
 
 
 _STOCK_WARNINGS = (
