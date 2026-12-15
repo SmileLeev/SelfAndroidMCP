@@ -3185,6 +3185,22 @@ _BOXED_TOTAL_WITH_RANK = re.compile(
 )
 # 以「整箱24瓶」开头的字段写的是每箱件数，后面再写总箱数不构成矛盾。
 _BOXED_STATEMENT = re.compile(rf"^(?:整箱|一箱)\s*{_NUMBER}")
+# 总箱数写在分排说明后面（「整箱24瓶 4排/箱 2箱」）或整箱写法前面时，
+# 先统一挪回整箱件数之后，分排与容量说明再按固定顺序读取。
+_BOXED_HEAD = re.compile(rf"(?:整箱|一箱)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})")
+_BOX_TOTAL_PHRASE = re.compile(
+    rf"(?:共|总|合计|总共)?\s*(?P<total>{_NUMBER})\s*箱装?"
+)
+_BOXED_RANK_INNER = re.compile(
+    rf"(?P<inner>{_NUMBER})\s*(?P<unit>{_UNIT})\s*[/／]\s*(?:排|层|组|列)"
+)
+_BOXED_RANK_PER_BOX = re.compile(
+    rf"(?P<ranks>{_NUMBER})\s*(?:排|层|组|列)\s*[/／]\s*箱"
+)
+_BOXED_PHYSICAL_AMOUNT = re.compile(
+    rf"{_NUMBER}\s*(?:平方厘米|平方米|毫升|千克|厘米|毫米|kg|mg|ml|mL|cm|mm|g|L|l|升|克|斤|两|米|㎡|m2)"
+)
+_BOXED_REST_PUNCT = re.compile(r"[，,、；;：:（）()【】\[\]]+")
 # 「整箱24瓶 共2箱」先写每箱件数、再写购买箱数，改成「24瓶/箱 共2箱」读取；
 # 末尾仍可写容量等说明，例如「整箱24瓶 共2箱 500ml」。
 _BOXED_WITH_TOTAL = re.compile(
@@ -3732,6 +3748,47 @@ def _label_text(raw: str, key_unit: str | None) -> str:
     return text
 
 
+def _reorder_boxed_total(text: str) -> str:
+    """把总箱数挪到整箱件数之后，分排与容量说明写在前后都不影响成交件数。"""
+    head = _BOXED_HEAD.search(text)
+    if head is None:
+        return text
+    totals = list(_BOX_TOTAL_PHRASE.finditer(text))
+    if len(totals) != 1:
+        return text
+    total = totals[0]
+    rest_parts: list[str] = []
+    cursor = 0
+    for start, end in sorted(((head.start(), head.end()), (total.start(), total.end()))):
+        rest_parts.append(text[cursor:start])
+        cursor = end
+    rest_parts.append(text[cursor:])
+    rest = _BOXED_REST_PUNCT.sub(" ", " ".join(rest_parts))
+    unit, count = _bare_unit(head["unit"]), Fraction(head["count"])
+    ranks: list[str] = []
+    while (match := _BOXED_RANK_INNER.search(rest)) is not None:
+        if _bare_unit(match["unit"]) != unit or count % Fraction(match["inner"]) != 0:
+            return text
+        ranks.append(match.group(0).strip())
+        rest = f"{rest[:match.start()]} {rest[match.end():]}"
+    while (match := _BOXED_RANK_PER_BOX.search(rest)) is not None:
+        if count % Fraction(match["ranks"]) != 0:
+            return text
+        ranks.append(match.group(0).strip())
+        rest = f"{rest[:match.start()]} {rest[match.end():]}"
+    amounts: list[str] = []
+    while (match := _BOXED_PHYSICAL_AMOUNT.search(rest)) is not None:
+        amounts.append(match.group(0).strip())
+        rest = f"{rest[:match.start()]} {rest[match.end():]}"
+    if len(ranks) > 1 or rest.strip():
+        return text
+    parts = [f"{head.group(0).strip()} 共{total['total']}箱"]
+    if ranks:
+        parts.append(ranks[0])
+    parts.extend(amounts)
+    return " ".join(parts)
+
+
 def _labels(sku: SKU) -> list[_ParsedLabel]:
     parsed: list[_ParsedLabel] = []
     gross: list[_ParsedLabel] = []
@@ -3741,6 +3798,8 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             continue
         base, key_unit = _split_label_key(key)
         text = _label_text(raw, key_unit)
+        if _BOXED_HEAD.search(text):
+            text = _reorder_boxed_total(text)
         if (rank := _BOX_RANK_TOTAL.fullmatch(text)) is not None:
             count, inner = Fraction(rank["count"]), Fraction(rank["inner"])
             if inner and count % inner == 0:
@@ -3955,22 +4014,27 @@ def _conflicting_boxed_rank_note(sku: SKU) -> str | None:
         if not isinstance(raw, str) or not raw.strip():
             continue
         text = unicodedata.normalize("NFKC", raw)
-        match = _BOXED_TOTAL_WITH_RANK.fullmatch(text)
-        if match is None:
+        if _BOXED_HEAD.search(text) is None or _BOX_TOTAL_PHRASE.search(text) is None:
+            # 没有总箱数的「一箱10瓶 4瓶/排」由整箱分排规则单独报缺口。
             continue
-        divisor = Fraction(match["inner"] or match["ranks"])
-        tail_ok = match["measure"] is None or _physical_unit(match["measure"])
-        if divisor and Fraction(match["count"]) % divisor == 0 and tail_ok:
-            continue
-        written = (
-            f"{match['inner']}{match['unit']}/{match['rank']}"
-            if match["inner"] is not None
-            else f"{match['ranks']}{match['rank2']}/箱"
-        )
-        return (
-            f"规格面板写了「整箱{match['count']}{match['unit']}」与分排「{written}」，"
-            "分排件数无法与每箱件数对应，读不出一份规格的件数；需在规格面板确认"
-        )
+        head = _BOXED_HEAD.search(text)
+        unit, count = _bare_unit(head["unit"]), Fraction(head["count"])
+        for match in _BOXED_RANK_INNER.finditer(text):
+            inner = Fraction(match["inner"])
+            if _bare_unit(match["unit"]) != unit or not inner or count % inner == 0:
+                continue
+            return (
+                f"规格面板写了「整箱{head['count']}{head['unit']}」与分排「{match.group(0)}」，"
+                "分排件数无法与每箱件数对应，读不出一份规格的件数；需在规格面板确认"
+            )
+        for match in _BOXED_RANK_PER_BOX.finditer(text):
+            ranks = Fraction(match["ranks"])
+            if not ranks or count % ranks == 0:
+                continue
+            return (
+                f"规格面板写了「整箱{head['count']}{head['unit']}」与分排「{match.group(0)}」，"
+                "分排件数无法与每箱件数对应，读不出一份规格的件数；需在规格面板确认"
+            )
     return None
 
 

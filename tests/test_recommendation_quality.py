@@ -2228,6 +2228,43 @@ def test_purchase_boxed_quantity_with_total_boxes_is_read_as_the_total() -> None
     uneven_reason = quantity_gap_reason(uneven, PurchaseRequirements(unit="瓶"), None)
     assert uneven_reason is not None and "分排" in uneven_reason
 
+    # 总箱数与整箱写法换序、或容量写在最前面时，仍按同一份规格读取。
+    reordered = SKU(
+        sku_id="boxed-rank-reordered",
+        attributes={"规格": "整箱24瓶 4排/箱 2箱"},
+    )
+    assert package_in_request_units(
+        reordered, PurchaseRequirements(unit="瓶"), None
+    ) == 48
+    prefixed = SKU(
+        sku_id="boxed-rank-prefixed",
+        attributes={"规格": "500ml 整箱24瓶 共2箱 4排/箱"},
+    )
+    assert package_in_request_units(
+        prefixed, PurchaseRequirements(unit="瓶"), None
+    ) == 48
+    assert package_in_request_units(
+        prefixed, PurchaseRequirements(unit="毫升"), None
+    ) == 24000
+    counted = SKU(
+        sku_id="boxed-rank-counted", attributes={"规格": "2箱装 整箱24瓶"}
+    )
+    assert package_in_request_units(
+        counted, PurchaseRequirements(unit="瓶"), None
+    ) == 48
+    # 换序后分排除不尽时同样报缺口，不能按连乘静默放大件数。
+    uneven_reordered = SKU(
+        sku_id="boxed-rank-uneven-reordered",
+        attributes={"规格": "整箱24瓶 5排/箱 2箱"},
+    )
+    assert package_in_request_units(
+        uneven_reordered, PurchaseRequirements(unit="瓶"), None
+    ) is None
+    reordered_reason = quantity_gap_reason(
+        uneven_reordered, PurchaseRequirements(unit="瓶"), None
+    )
+    assert reordered_reason is not None and "分排" in reordered_reason
+
 
 def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
     """重复分类结果一致；未核实的报价不对外保留价格。"""
