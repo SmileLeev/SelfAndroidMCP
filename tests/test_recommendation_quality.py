@@ -3048,6 +3048,24 @@ def test_order_instruction_names_the_platform_before_the_shop() -> None:
     ).startswith("按已核实报价下单（映众旗舰店）")
 
 
+def test_order_instruction_prints_the_verified_offer_link() -> None:
+    """多卖家同款时，下单动作要带已核实链接，避免只凭店铺和规格点错商品。"""
+    from models.result import PurchaseChoice
+    from services.recommendation import _order_instruction
+
+    url = "https://item.taobao.com/item.htm?id=123"
+    choice = PurchaseChoice(
+        rank=1, role="lowest_verified_price", total=2639, platform="taobao",
+        product_url=url, shop_name="映众官方旗舰店", packages=1, quantity=1.0, unit="张",
+    )
+
+    assert _order_instruction(choice).endswith(f"商品链接 {url}")
+    # 没有商品链接的报价不能凭空补一段链接。
+    assert "商品链接" not in _order_instruction(
+        choice.model_copy(update={"product_url": None})
+    )
+
+
 def test_order_instruction_states_the_requested_service_confirmed_on_the_page() -> None:
     """用户要求的三年质保已核实后，下单动作直接写明，不必再让用户核对。"""
     from models.product import ProductDetail

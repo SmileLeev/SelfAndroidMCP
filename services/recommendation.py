@@ -1396,6 +1396,9 @@ def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
         if len(choice.conditional_totals) > 1:
             total += f"（另有 {len(choice.conditional_totals) - 1} 个更低价格需确认资格）"
     parts.append(total)
+    if choice.product_url:
+        # 多卖家同款时只有店铺和规格仍可能点错商品，把已核实的商品链接一并给出。
+        parts.append(f"商品链接 {choice.product_url}")
     return "：".join([head, "；".join(parts)])
 
 

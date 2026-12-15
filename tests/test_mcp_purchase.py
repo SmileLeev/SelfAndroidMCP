@@ -939,7 +939,9 @@ def test_verified_rtx3060_advice_names_the_cheaper_price_that_needs_eligibility(
     assert (choice["total"], choice["conditional_totals"]) == (2639.0, {"新人价": 2599.0})
     action = purchase["next_action"]
     assert "总价 ¥2639.00" in action
-    assert action.endswith("若「新人价」资格可用则总价 ¥2599.00，需先确认资格")
+    assert "若「新人价」资格可用则总价 ¥2599.00，需先确认资格" in action
+    # 条件价之后仍是已核实的商品链接，用户可以直接打开同一商品。
+    assert action.endswith(f"商品链接 {choice['product_url']}")
 
 
 
