@@ -2589,6 +2589,17 @@ def test_empty_quantity_hint_keeps_the_unit_option_when_no_unit_is_required() ->
     assert "补充 purchase.unit" in action
 
 
+def test_empty_link_hint_is_executable_without_an_existing_link() -> None:
+    """候选都没有可回验链接时，「改用商品链接」无从下手，必须先重新检索定位卡片。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    for reason in ("purchase:link", "purchase:identity"):
+        action = result_next_action("empty", [], [ExcludedItem(reason=reason)])
+        assert "重新检索" in action, reason
+        assert "verifyPrice" in action, reason
+
+
 def test_empty_delivery_hint_without_a_region_asks_to_confirm_one() -> None:
     from models.result import ExcludedItem
     from services.recommendation import result_next_action

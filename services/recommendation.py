@@ -1028,8 +1028,14 @@ _EMPTY_HINTS = {
     "missing_title_terms": (
         "候选标题均未包含必要条件，可放宽 purchase.required_title_terms 或改用 verifyPrice 复核链接"
     ),
-    "identity": "候选均无法确认与列表是同一商品，可改用商品链接调用 verifyPrice 复核",
-    "link": "候选均未能核实为可打开的商品链接，可改用商品链接调用 verifyPrice 复核",
+    "identity": (
+        "候选均无法确认与列表是同一商品，"
+        "可重新检索并定位卡片后再核价，或用商品链接调用 verifyPrice 复核"
+    ),
+    "link": (
+        "候选均未能核实为可打开的商品链接，"
+        "可重新检索该商品并定位卡片后核价，或补充有效的 https 商品链接后用 verifyPrice 复核"
+    ),
     "sku": "候选所选规格均不符合条件，可调整 purchase.sku 或 purchase.sku_option_prefix 后重试",
     "stock": (
         "候选目标规格无货或库存不足，"
