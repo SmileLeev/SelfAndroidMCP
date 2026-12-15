@@ -2183,6 +2183,20 @@ def test_purchase_boxed_quantity_with_total_boxes_is_read_as_the_total() -> None
         with_capacity, PurchaseRequirements(unit="毫升"), None
     ) == 24000
 
+    # 再补箱内分排说明时，分排能整除每箱件数就仍按整箱与总箱数读取。
+    with_rank = SKU(
+        sku_id="boxed-rank", attributes={"规格": "整箱24瓶 共2箱 12瓶/排"}
+    )
+    assert package_in_request_units(
+        with_rank, PurchaseRequirements(unit="瓶"), None
+    ) == 48
+    contradicting = SKU(
+        sku_id="boxed-rank-conflict", attributes={"规格": "整箱10瓶 共2箱 4瓶/排"}
+    )
+    assert package_in_request_units(
+        contradicting, PurchaseRequirements(unit="瓶"), None
+    ) is None
+
 
 def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
     """重复分类结果一致；未核实的报价不对外保留价格。"""

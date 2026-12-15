@@ -3172,6 +3172,12 @@ _BOX_RANK_TOTAL = re.compile(
 _BOXED_QUANTITY = re.compile(
     rf"^(?:整箱|一箱)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
+# 「整箱24瓶 共2箱 12瓶/排」再补一句箱内分排；分排件数整除每箱件数时只保留整箱与总箱数。
+_BOXED_TOTAL_WITH_RANK = re.compile(
+    rf"^(?:整箱|一箱)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})"
+    rf"\s*[，,；;]?\s*共?\s*(?P<total>{_NUMBER})\s*箱\s+"
+    rf"(?P<inner>{_NUMBER})\s*(?P=unit)\s*[/／]\s*(?:排|层|组|列)$"
+)
 # 以「整箱24瓶」开头的字段写的是每箱件数，后面再写总箱数不构成矛盾。
 _BOXED_STATEMENT = re.compile(rf"^(?:整箱|一箱)\s*{_NUMBER}")
 # 「整箱24瓶 共2箱」先写每箱件数、再写购买箱数，改成「24瓶/箱 共2箱」读取；
@@ -3745,6 +3751,10 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
         ):
             # 「整箱24瓶」等同「24瓶/箱」，写成每箱件数后才能继续识别后面的总箱数。
             text = f"{boxed['count']}{boxed['unit']}/箱"
+        if (ranked := _BOXED_TOTAL_WITH_RANK.fullmatch(text)) is not None:
+            count, inner = Fraction(ranked["count"]), Fraction(ranked["inner"])
+            if inner and count % inner == 0:
+                text = f"整箱{ranked['count']}{ranked['unit']} 共{ranked['total']}箱"
         if (boxed_total := _BOXED_WITH_TOTAL.fullmatch(text)) is not None:
             # 「整箱24瓶 共2箱」是每箱 24 瓶、共买 2 箱，末尾容量说明原样保留。
             tail = boxed_total["tail"].strip()
