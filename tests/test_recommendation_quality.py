@@ -8631,6 +8631,24 @@ def test_purchase_each_layer_followed_by_the_same_container_count(
     assert amount == Fraction(expected)
 
 
+def test_purchase_layered_spec_parsing_stays_within_one_parse_budget() -> None:
+    """多层矛盾规格此前会因反复回退重解析放大到数百毫秒，拖住一次核价。"""
+    import time
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    label = "每袋2盒 每盒2箱 每箱2提 每提2包 每包2件 每件2箱"
+    sku = SKU(sku_id="layered-budget", attributes={"规格": label})
+    started = time.perf_counter()
+    for unit in ("克", "袋", "盒", "箱", "提", "包", "件"):
+        request = PurchaseRequirements(unit=unit)
+        assert package_in_request_units(sku, request, None) is None
+        assert quantity_gap_reason(sku, request, None) is not None
+    # 修复前单次规格单位解析约 0.77 秒，这里七种单位合计会超过 10 秒。
+    assert time.perf_counter() - started < 2.0
+
+
 @pytest.mark.parametrize(
     ("label", "target_unit", "expected"),
     [

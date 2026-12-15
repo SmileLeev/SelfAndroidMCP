@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from fractions import Fraction
+from functools import lru_cache
 from itertools import permutations
 from typing import NamedTuple
 
@@ -1455,6 +1456,8 @@ def _total_chain_parts(normalized: str) -> tuple[str, re.Match[str]] | None:
     return chain, total
 
 
+# 同一规格文本会被多层解析分支反复回退重试，缓存只依赖文本的结果可避免指数级重复解析。
+@lru_cache(maxsize=4096)
 def _parse_label(label: str) -> _ParsedLabel | None:
     """解析「500g」「500张/包」「500张×3包」「2×500g」这类单件标注。"""
     text = label.strip()
