@@ -2215,6 +2215,63 @@ def test_verify_price_gives_one_shot_rtx3060_order_with_the_verified_option():
         assert needle in action
 
 
+def test_stdio_verify_price_returns_the_one_shot_3060_order():
+    """经 stdio 调 verifyPrice 时，同一份 3060 面板要一次返回可下单建议与完整价格构成。"""
+    from core.adb import ActivityIntent
+    from services.search import SearchService
+
+    adapter, device = _taobao_rtx3060_page("杭州市 西湖区", "文三路测试街道88号")
+    device.foreground_intent = lambda: ActivityIntent(
+        "detail", "com.taobao.taobao", "com.taobao.taobao.TTDetailActivity",
+        "http://item.taobao.com/item.htm?id=123",
+    )
+    device.view_uri = lambda *_: True
+    service = SearchService({"taobao": adapter})
+    server = McpServer(tool_specs(lambda: service, lambda: device))
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "verifyPrice",
+            "arguments": {
+                "platform": "taobao",
+                "productUrl": "https://item.taobao.com/item.htm?id=123",
+                "purchase": {
+                    "sku": {"型号": "RTX 3060", "显存": "12GB"},
+                    "region": "杭州市西湖区",
+                    "unit": "张",
+                    "quantity": 1,
+                },
+            },
+        },
+    }
+    stdout = io.StringIO()
+    server.serve(io.StringIO(json.dumps(message) + "\n"), stdout)
+    response = json.loads(stdout.getvalue())["result"]
+    assert not response["isError"]
+    payload = json.loads(response["content"][0]["text"])
+
+    purchase = payload["purchase"]
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"] and not payload["excluded"]
+    assert purchase["coverage"]["taobao"] == {
+        "scanned": 1, "verify_attempts": 1, "stop_reason": "completed",
+        "verify_budget_exhausted": False,
+    }
+    (choice,) = purchase["choices"]
+    assert (choice["platform"], choice["product_id"]) == ("taobao", "123")
+    assert choice["product_url"] == "https://item.taobao.com/item.htm?id=123"
+    assert choice["sku"] == {"型号": "RTX 3060", "显存": "12GB"}
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 1.0, "张")
+    assert (choice["unit_price"], choice["total"], choice["shipping"]) == (
+        2639.0, 2639.0, 0.0,
+    )
+    assert choice["delivery_region"] == "杭州市 西湖区"
+    assert purchase["next_action"].startswith("按已核实报价下单")
+    assert "¥2639.00" in purchase["next_action"]
+
+
 def test_verify_price_orders_the_vendor_code_option_of_a_3060_panel():
     """规格行写成「华硕 DUAL RTX3060 O12G V2」时，仍按同一 12G 报价给出可下单建议。"""
     option = "华硕 DUAL RTX3060 O12G V2"
