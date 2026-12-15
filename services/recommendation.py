@@ -690,14 +690,53 @@ def _region_key(value: str) -> str:
     return re.sub(r"(?:自治区|省|市|区|县|旗)", "", core)
 
 
+_ADMIN_SUFFIXES = ("省", "市", "区", "县", "旗")
+
+
+def _admin_suffix(value: str) -> str:
+    """地区名结尾的行政区划后缀；没写后缀时返回空串。"""
+    match = re.search(r"(?:自治区|省|市|区|县|旗)$", _region_compact(value))
+    return match[0] if match else ""
+
+
+def _key_boundary_match(text: str, key: str, asked_suffix: str = "") -> bool:
+    """地名主干在原文里结束于空白或同级行政区划后缀时，才属于同一地区。
+
+    页面上的「杭州湾新区」虽然以「杭州」开头，但它不是杭州市的下辖区县；
+    只有「浙江 杭州 西湖区」这种有分隔的地名序列才允许按主干比较，
+    而「北京 朝阳区」的后缀是区，与请求的市名后缀冲突，是另一个地方。
+    """
+    positions = [index for index, char in enumerate(text) if not char.isspace()]
+    compact = "".join(text[index] for index in positions)
+    start = 0
+    while (found := compact.find(key, start)) != -1:
+        end = found + len(key)
+        last = positions[end - 1]
+        following = text[last + 1] if last + 1 < len(text) else ""
+        if not following or following.isspace():
+            return True
+        after = compact[end] if end < len(compact) else ""
+        if after and after in _ADMIN_SUFFIXES and (
+            not asked_suffix or after == asked_suffix
+        ):
+            return True
+        start = found + 1
+    return False
+
+
 def _covers_prefix(scope: str, asked: str) -> bool:
     """asked 是页面上更粗或更细的地名时，只有行政区划边界处才算同一地区。"""
     if not scope.startswith(asked):
         return False
-    if len(scope) == len(asked) or asked.endswith(("市", "区", "县", "旗")):
+    if (
+        len(scope) == len(asked)
+        or asked.endswith(_ADMIN_SUFFIXES)
+        # 「上海」「北京」这类省级名后面可以直接跟区县（上海浦东新区）。
+        or asked in _PROVINCE_NAMES
+    ):
         return True
     # 「杭州」不能命中「杭州湾新区」，必须落在市/区/县等行政区划名之后。
-    return scope[len(asked)] in "市辖区县旗"
+    return scope[len(asked)] in "省市辖区县旗"
 
 
 def region_covers(requested: str, observed: object) -> bool:
@@ -708,7 +747,7 @@ def region_covers(requested: str, observed: object) -> bool:
     shown = _region_compact(observed)
     if not asked:
         return False
-    if shown == asked or (len(shown) > len(asked) and shown.startswith(asked)):
+    if shown == asked or (len(shown) > len(asked) and _covers_prefix(shown, asked)):
         return True
     # 页面只写到市（浙江省杭州市），请求写到区县（杭州市西湖区）时，
     # 页面给出的运费覆盖该市所有区县，可以直接作为请求地区的证据；
@@ -735,12 +774,16 @@ def region_covers(requested: str, observed: object) -> bool:
     if len(asked) >= 3 and shown.endswith(asked):
         return True
     # 页面把省市连写而不带「市」（浙江 杭州 西湖区）时，按去掉行政区划后缀的地名主干比较：
-    # 地址行总是省→市→区排列，城市名在前，因此主干前缀一致即为同一城市下的地区。
+    # 地址行总是省→市→区排列，城市名在前，因此主干一致且落在分隔或区划边界上才算同一地区。
     key = _region_key(asked)
-    return bool(key) and _region_key(shown).startswith(key)
-
-
-_ADMIN_SUFFIXES = ("省", "市", "区", "县", "旗")
+    if not key or not _region_key(shown).startswith(key):
+        return False
+    if _region_key(shown) == key:
+        # 「朝阳市」与「朝阳区」是两地同名，后缀不同时不能复用页面运费。
+        shown_suffix = _admin_suffix(observed)
+        asked_suffix = _admin_suffix(asked)
+        return not (asked_suffix and shown_suffix and asked_suffix != shown_suffix)
+    return _key_boundary_match(observed, key, _admin_suffix(asked))
 
 
 def _region_boundary_match(shown: str, asked: str) -> bool:
@@ -779,7 +822,14 @@ def region_in_address(requested: str, address: str) -> bool:
         # 地址把市名连写而不带「市」（浙江杭州西湖区）时，区县名本身仍能定位到该地区。
         return True
     key = _region_key(asked)
-    return bool(key) and _region_key(shown).startswith(key)
+    if not key or not _region_key(shown).startswith(key):
+        return False
+    if _region_key(shown) == key:
+        # 「朝阳市」与「朝阳区」是两地同名，后缀不同时不能当作同一地区。
+        shown_suffix = _admin_suffix(address)
+        asked_suffix = _admin_suffix(asked)
+        return not (asked_suffix and shown_suffix and asked_suffix != shown_suffix)
+    return _key_boundary_match(address, key, _admin_suffix(asked))
 
 
 _STOCK_WARNINGS = (

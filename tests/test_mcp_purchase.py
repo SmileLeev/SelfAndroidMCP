@@ -4298,6 +4298,54 @@ def test_verify_price_keeps_another_district_pending_with_the_page_region(row):
     assert "余杭区" in purchase["next_action"]
 
 
+def test_verify_price_keeps_a_same_prefix_region_pending_with_the_page_region():
+    """页面写「北京 朝阳区」时，请求写同名不同级的「朝阳市」不能当成已核对配送。"""
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b5p": "北京 朝阳区 建国路1号，有货，包邮",
+        "b60": "有货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    nodes += (
+        '<node resource-id="com.jingdong.app.mall:id/tv_link"'
+        ' text="https://item.jd.com/100012043978.html" bounds="[0,0][10,10]" />'
+    )
+    device = DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>"))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    device.view_uri = lambda *_: True
+    service = SearchService({"jd": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "jd",
+        "productUrl": "https://item.jd.com/100012043978.html",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "朝阳市",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending", purchase
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert "delivery" in pending["missing"]
+    assert "北京 朝阳区" in pending["checks"]["delivery"]
+    assert "朝阳市" in purchase["next_action"]
+
+
 def test_verify_price_names_the_conditional_free_shipping_banner_of_a_jd_page():
     """京东配送行写「满99包邮」时，待确认项要写出该条件而不是泛泛要求核实运费。"""
     from adapters.jd import JDAdapter

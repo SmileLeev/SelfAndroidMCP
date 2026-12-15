@@ -3433,6 +3433,22 @@ def test_region_covers_a_district_request_against_a_city_only_page() -> None:
     assert not region_covers("南山区", "苏州市姑苏区")
 
 
+def test_region_match_rejects_a_same_prefix_zone_and_a_same_name_other_tier() -> None:
+    """「杭州湾新区」不是杭州市辖区，「朝阳市」与「朝阳区」也是两地，都不能复用运费。"""
+    from services.recommendation import region_covers, region_in_address
+
+    assert not region_covers("杭州", "杭州湾新区")
+    assert not region_covers("杭州市", "杭州湾新区")
+    assert not region_covers("朝阳市", "朝阳区")
+    assert not region_covers("朝阳区", "朝阳市")
+    assert not region_in_address("杭州", "杭州湾新区 滨海大道1号")
+    assert not region_in_address("朝阳市", "北京 朝阳区 建国路1号")
+    # 有分隔的省市地名序列仍按主干比较，同一城市下的地区不受影响。
+    assert region_covers("浙江省杭州市", "浙江 杭州 西湖区")
+    assert region_covers("杭州市", "杭州 西湖区")
+    assert region_in_address("浙江省杭州市西湖区", "浙江 杭州 西湖区 文三路88号")
+
+
 def test_bundled_card_option_reports_both_cards_in_one_package() -> None:
     """规格面板写「12GB 2张装」时，一份规格是 2 张，件数与单价都要按 2 张算。"""
     from models.product import ProductDetail
