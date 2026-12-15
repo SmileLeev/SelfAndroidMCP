@@ -167,6 +167,10 @@ def test_verify_price_returns_one_shot_verified_offer(monkeypatch):
     assert (choice["unit_price"], choice["total"]) == (0.02, 10)
     # 只请求 1 张而整包为 500 张时，建议直接写明请求量与超出量。
     assert (choice["requested_quantity"], choice["over_supply"]) == (1, 499)
+    action = result["purchase"]["next_action"]
+    assert action.startswith("按已核实报价下单")
+    for needle in ("「A4」", "购买 1 件", "共 500 张", "超出需求 499 张", "¥10.00"):
+        assert needle in action
 
 
 @pytest.mark.parametrize(

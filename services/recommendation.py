@@ -908,6 +908,29 @@ def _coverage_action(coverage: dict[str, PurchaseCoverage] | None) -> str | None
     )
 
 
+def _order_instruction(choice: PurchaseChoice) -> str:
+    """把已核实报价写成一次可直接照做的下单动作。"""
+    parts = ["按已核实报价下单"]
+    if choice.sku:
+        parts.append("选择" + "、".join(f"「{value}」" for value in choice.sku.values()))
+    quantity = f"购买 {choice.packages} 件"
+    if choice.unit is not None and choice.quantity is not None:
+        quantity += f"（共 {choice.quantity:g} {choice.unit}"
+        if choice.over_supply:
+            quantity += f"，其中超出需求 {choice.over_supply:g} {choice.unit}"
+        quantity += "）"
+    parts.append(quantity)
+    total = f"总价 ¥{choice.total:.2f}"
+    if choice.shipping:
+        total += f"（含运费 ¥{choice.shipping:.2f}）"
+    else:
+        total += "（包邮）"
+    if choice.applied_promotion:
+        total += f"，已用优惠「{choice.applied_promotion}」减 ¥{choice.applied_discount:.2f}"
+    parts.append(total)
+    return "：".join([parts[0], "；".join(parts[1:])])
+
+
 def result_next_action(
     status: str,
     pending: list[PurchaseCandidate],
@@ -1228,9 +1251,14 @@ def classify_purchase(
         for rank, product in enumerate(verified, 1)
     ]
     status = "verified" if verified else "pending" if pending else "empty"
+    next_action = result_next_action(status, pending, excluded)
+    if status == "verified":
+        # 已能一次下单时，把首条报价写成可直接照做的动作，再附上未展示项的提示。
+        instruction = _order_instruction(choices[0])
+        next_action = f"{instruction}；{next_action}" if next_action else instruction
     return verified, PurchaseResult(
         status=status,
         pending=pending,
         choices=choices,
-        next_action=result_next_action(status, pending, excluded),
+        next_action=next_action,
     )

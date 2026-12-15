@@ -2023,6 +2023,59 @@ def test_generated_conflicting_total_is_not_read_as_a_number() -> None:
                 assert reason is not None and "对不上" in reason
 
 
+def test_verified_result_states_one_actionable_order() -> None:
+    """已核实时，整体下一步要直接说明规格、购买件数、多买量与总价构成。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product = Product(
+        platform="taobao",
+        title="抽纸整箱",
+        product_id="900",
+        product_url="https://item.taobao.com/item.htm?id=900",
+    )
+    sku = SKU(
+        sku_id="case",
+        attributes={"规格": "500g/袋 2袋/盒 12盒/箱", "颜色": "白色"},
+        selected=True,
+        available=True,
+        price=40,
+        price_verified=True,
+    )
+    request = PurchaseRequirements(quantity=25, unit="袋", region="测试地区")
+
+    def build(shipping: float):
+        detail = ProductDetail(
+            platform="taobao",
+            title="抽纸整箱",
+            product_id="900",
+            product_url="https://item.taobao.com/item.htm?id=900",
+            shipping=shipping,
+            specifications={"delivery_region": "测试地区"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        target = product.model_copy(deep=True)
+        collect_purchase_evidence(target, detail, [sku], request)
+        return classify_purchase([target], request, [])
+
+    verified, paid = build(6.5)
+    assert verified
+    (choice,) = paid.choices
+    assert (choice.packages, choice.quantity, choice.over_supply) == (2, 48.0, 23.0)
+    action = paid.next_action or ""
+    assert action.startswith("按已核实报价下单")
+    for needle in ("「500g/袋 2袋/盒 12盒/箱」", "购买 2 件", "超出需求 23 袋", "¥86.50"):
+        assert needle in action
+    assert "含运费 ¥6.50" in action
+
+    _, free = build(0.0)
+    assert "（包邮）" in (free.next_action or "")
+
+
 def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
     """重复分类结果一致；未核实的报价不对外保留价格。"""
     from services.recommendation import classify_purchase
