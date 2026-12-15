@@ -1367,6 +1367,9 @@ _DIRECT_EMPTY_HINTS = {
     "identity": "该链接打开的商品与链接编号不同，请核对链接是否指向目标商品后重新核价",
     "link": "该链接未能核实为可打开的商品，请核对链接后重新核价",
     "missing_title_terms": "可放宽 purchase.required_title_terms 后重新核价",
+    "sku": "该链接所选规格与采购条件不符，可调整 purchase.sku 或放宽规格条件后重新核价",
+    "condition": "该链接标注的新旧状态与采购条件不符，可放宽 purchase.condition 后重新核价",
+    "promotion_eligibility": "该链接只有满足优惠资格才在预算内，可确认账户资格后重新核价",
 }
 
 # 采购量已是最小 1 件时，「减少 purchase.quantity」无法执行，改为可执行的替代动作。
@@ -1682,10 +1685,17 @@ def result_next_action(
         elif key.startswith("service:"):
             # 售后条件是用户要求时，直接给出是哪个条件没被确认，且字段名要写对。
             tag = key.removeprefix("service:")
-            hint = (
-                f"候选详情页均未确认提供「{tag}」，"
-                "可移除该售后条件后重试，或改选明确标注该服务的商品"
-            )
+            if direct_verify:
+                # 直链核价只有一个链接，改选商品只能换一个已写明该服务的链接。
+                hint = (
+                    f"该链接详情页未确认提供「{tag}」，可移除该售后条件后重新核价，"
+                    "或换用明确标注该服务的商品链接"
+                )
+            else:
+                hint = (
+                    f"候选详情页均未确认提供「{tag}」，"
+                    "可移除该售后条件后重试，或改选明确标注该服务的商品"
+                )
         elif key == "stock":
             if stock_limit is not None:
                 # 页面写明可购数量时，按采购单位直接给出能一次下单的数量。

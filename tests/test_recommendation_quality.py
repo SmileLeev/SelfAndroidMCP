@@ -4622,6 +4622,31 @@ def test_direct_verification_empty_hints_stay_on_the_same_link() -> None:
     assert "候选" in searched and searched != quantity
 
 
+def test_direct_verification_empty_hints_never_speak_of_other_candidates() -> None:
+    """verifyPrice 只核一个链接，空结果不能用「候选」这类多候选措辞。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    request = PurchaseRequirements(service_tags=["七天无理由"])
+    for reason in (
+        "purchase:sku",
+        "purchase:condition",
+        "purchase:promotion_eligibility",
+        "purchase:service:七天无理由",
+    ):
+        direct = result_next_action(
+            "empty", [], [ExcludedItem(reason=reason)],
+            request=request, direct_verify=True,
+        ) or ""
+        body = direct.split("没有可下单候选：", 1)[-1]
+        assert "候选" not in body, body
+        assert "重新核价" in body, body
+        searched = result_next_action(
+            "empty", [], [ExcludedItem(reason=reason)], request=request,
+        ) or ""
+        assert "候选" in searched, searched
+
+
 def test_quantity_advice_ignores_offers_that_are_also_over_budget() -> None:
     """同时超预算的缺货候选，调低采购量仍买不到，不能把它的件数当成可执行建议。"""
     from services.recommendation import classify_purchase
