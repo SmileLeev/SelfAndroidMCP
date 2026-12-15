@@ -87,6 +87,21 @@ _STAGE_ACTIONS = {
 
 # 没有可回验链接时，这些阶段不能再建议调用 verifyPrice，只能重新检索定位。
 _STAGE_ACTIONS_NO_LINK = {
+    # 核价预算类阶段：链接缺失时「对带商品链接的候选调用 verifyPrice」无从执行。
+    "not_attempted": "本轮未进入核价；可提高核价预算后重新检索该商品并核价",
+    "verify_budget": (
+        "本轮核价次数已用完，可提高 verify_limit 重新检索；"
+        "该候选需重新检索后核价，任务已暂停时可续采"
+    ),
+    "verify_page_budget": (
+        "本页核价次数已用完（purchase.verify_per_page），"
+        "可提高 purchase.verify_per_page 后重新检索，必要时一并提高 verify_limit；"
+        "该候选需重新检索后核价"
+    ),
+    "time_budget": (
+        "本次时间预算已用完，可提高 timeout_seconds 重新检索；"
+        "该候选需重新检索后核价，任务已暂停时可续采"
+    ),
     "missing_card_reference": (
         "列表卡片缺少可定位引用，且未读到可回验的商品链接；"
         "需重新检索该商品并定位卡片后再核价"

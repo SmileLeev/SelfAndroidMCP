@@ -2706,8 +2706,18 @@ def test_budget_stage_actions_do_not_assume_a_resumable_task(stage: str) -> None
 
     action = result.pending[0].next_action or ""
     assert "重新检索" in action
-    assert "verifyPrice" in action
+    # 没有商品链接时不能建议调用 verifyPrice，只有带链接的候选才有这条兜底。
+    assert "verifyPrice" not in action
     assert "任务已暂停时可续采" in action
+
+    linked = Product(
+        platform="taobao",
+        title="测试商品",
+        product_url="https://item.taobao.com/item.htm?id=1",
+        specifications={"verification_stage": stage},
+    )
+    _, result = classify_purchase([linked], PurchaseRequirements(), [])
+    assert "verifyPrice" in (result.pending[0].next_action or "")
 
 
 def test_missing_region_makes_the_delivery_check_actionable() -> None:
@@ -4645,6 +4655,35 @@ def test_direct_verification_empty_hints_never_speak_of_other_candidates() -> No
             "empty", [], [ExcludedItem(reason=reason)], request=request,
         ) or ""
         assert "候选" in searched, searched
+
+
+def test_budget_stages_without_a_link_drop_the_verify_price_clause() -> None:
+    """无链接候选的预算类阶段不再建议调用 verifyPrice，只留可执行的重新检索。"""
+    from services.recommendation import classify_purchase
+
+    cases = (
+        ("not_attempted", "提高核价预算"),
+        ("verify_budget", "verify_limit"),
+        ("verify_page_budget", "purchase.verify_per_page"),
+        ("time_budget", "timeout_seconds"),
+    )
+    for stage, needle in cases:
+        product = Product(
+            platform="taobao",
+            title="映众RTX3060 12G 黑金至尊 显卡",
+            product_id="1",
+            actual_price=2639,
+            specifications={"verification_stage": stage},
+        )
+        _, result = classify_purchase(
+            [product],
+            PurchaseRequirements(quantity=1, unit="张", region="浙江 杭州"),
+            [],
+        )
+        action = result.pending[0].next_action or ""
+        assert needle in action, (stage, action)
+        assert "verifyPrice" not in action, (stage, action)
+        assert "重新检索" in action, (stage, action)
 
 
 def test_quantity_advice_ignores_offers_that_are_also_over_budget() -> None:
