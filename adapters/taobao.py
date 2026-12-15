@@ -284,6 +284,22 @@ def _conditional_label(header: list[OcrText], amount: Decimal | None) -> str | N
     return None
 
 
+def _panel_references(header: list[OcrText]) -> dict[str, str]:
+    """面板里被标成「优惠前」「原价」的金额；标签与金额同行或拆成两段都算参考价。"""
+    found = {
+        match[1]: "优惠前" for line in header
+        if (match := _REFERENCE_PRICE.fullmatch(line.text.strip()))
+    }
+    for label in header:
+        text = label.text.strip().rstrip("：:")
+        if not _REFERENCE_LABEL.fullmatch(text):
+            continue
+        quote = _row_quote(header, label)
+        if quote is not None:
+            found.setdefault(_MONEY.search(quote)[1], text)
+    return found
+
+
 def _visual_outlined_sku(
     image, lines: list[OcrText], header: list[OcrText], top: int, amount: str | Decimal,
     *, unconditional: bool,
@@ -631,13 +647,11 @@ class TaobaoAdapter(BaseShoppingAdapter):
             if hint := _stock_hint(header):
                 # 「有货」旁的「仅剩3件」等提示同样要留给采购复核，多件采购不能按有货放行。
                 fields["stock_label"] = hint
-            references = {
-                match[1] for line in header
-                if (match := _REFERENCE_PRICE.fullmatch(line.text.strip()))
-            }
+            references = _panel_references(header)
             if len(references) == 1:
-                fields["reference_price"] = f"¥{references.pop()}"
-                fields["reference_price_label"] = "优惠前"
+                amount, reference_label = references.popitem()
+                fields["reference_price"] = f"¥{amount}"
+                fields["reference_price_label"] = reference_label
             detail.specifications["observed_sku_prices"] = fields
             return detail, [selected]
         return detail, skus

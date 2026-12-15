@@ -2064,6 +2064,7 @@ def _taobao_rtx3060_page(
     *, split_price: bool = False, price_label: str = "", label_split: bool = False,
     coupon_price: str | None = None,
     reference_price: str | None = None, reference_label: bool = False,
+    reference_label_text: str = "优惠前",
     reference_struck: bool = True, stock: str = "有货", stock_hint: str | None = None,
     row_price: str | None = None,
     shipping_text: str = "包邮",
@@ -2081,7 +2082,7 @@ def _taobao_rtx3060_page(
     if reference_price:
         # 面板右上方一行灰色参考价；真实页面用删除线或「优惠前」标签标明它不是成交价。
         if reference_label:
-            draw.text((450, 720), "优惠前", fill=(150, 150, 150))
+            draw.text((450, 720), reference_label_text, fill=(150, 150, 150))
         draw.text((590, 720), reference_price, fill=(150, 150, 150))
         if reference_struck:
             draw.line((580, 740, 780, 740), fill=(150, 150, 150), width=4)
@@ -2118,7 +2119,10 @@ def _taobao_rtx3060_page(
             else [(f"{price_label}{price}", [120, 700, 420, 780])]
         ),
         *([(f"券后{coupon_price}", [120, 740, 420, 800])] if coupon_price else []),
-        *([("优惠前", [440, 700, 560, 780])] if reference_price and reference_label else []),
+        *(
+            [(reference_label_text, [440, 700, 560, 780])]
+            if reference_price and reference_label else []
+        ),
         *([(reference_price, [580, 700, 780, 780])] if reference_price else []),
         (stock, [60, 800, 300, 860]),
         *([(stock_hint, [340, 800, 640, 860])] if stock_hint else []),
@@ -2726,6 +2730,28 @@ def test_verify_price_orders_the_3060_panel_with_a_split_reference_label():
     assert purchase["status"] == "verified"
     (choice,) = purchase["choices"]
     assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+    prices = result["products"][0]["specifications"]["observed_sku_prices"]
+    assert prices["reference_price"] == "¥4789"
+    assert prices["reference_price_label"] == "优惠前"
+
+
+def test_verify_price_records_the_page_reference_label_for_the_3060_panel():
+    """参考价标签写「原价」时按页面原文记录，并仍按 ¥2,639 普通售价给出可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        reference_price="¥4789", reference_label=True, reference_label_text="原价",
+        reference_struck=False,
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    (choice,) = purchase["choices"]
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+    prices = result["products"][0]["specifications"]["observed_sku_prices"]
+    assert prices["reference_price"] == "¥4789"
+    assert prices["reference_price_label"] == "原价"
 
 
 def test_verify_price_keeps_a_subsidy_panel_with_a_struck_reference_pending():
