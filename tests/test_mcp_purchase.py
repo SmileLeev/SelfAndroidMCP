@@ -3175,6 +3175,25 @@ def test_verify_price_orders_the_3060_panel_that_charges_shipping():
     assert "含运费 ¥8.00" in purchase["next_action"]
 
 
+def test_verify_price_charges_the_page_shipping_once_for_a_multi_gpu_order():
+    """面板写「运费¥8.00」时，采购 3 张只计一次整笔运费，建议写明总价与含运费均价。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", shipping_text="运费¥8.00",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区", quantity=3)
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert (choice["packages"], choice["quantity"], choice["shipping"]) == (3, 3.0, 8.0)
+    # 页面运费是整笔订单运费，不能按件重复计入。
+    assert choice["total"] == 2639.0 * 3 + 8.0
+    for needle in ("购买 3 件", "共 3 张", "总价 ¥7925.00", "含运费 ¥8.00", "约合 ¥2641.67/张"):
+        assert needle in purchase["next_action"]
+
+
 def test_verify_price_keeps_a_conditional_free_shipping_banner_pending():
     """「满99包邮」是有条件的包邮，不能当作零运费核价。"""
     adapter, device = _taobao_rtx3060_page(
