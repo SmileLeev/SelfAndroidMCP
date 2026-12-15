@@ -3168,6 +3168,17 @@ _BOX_RANK_TOTAL = re.compile(
     rf"^(?:整箱|一箱|1\s*箱)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
     rf"(?P<inner>{_NUMBER})\s*(?P=unit)\s*[/／]\s*(?:排|层|组|列)$"
 )
+# 「整箱24瓶」与「24瓶/箱」同义，统一按每箱件数读取，才能继续识别后面的总箱数。
+_BOXED_QUANTITY = re.compile(
+    rf"^(?:整箱|一箱)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
+)
+# 以「整箱24瓶」开头的字段写的是每箱件数，后面再写总箱数不构成矛盾。
+_BOXED_STATEMENT = re.compile(rf"^(?:整箱|一箱)\s*{_NUMBER}")
+# 「整箱24瓶 共2箱」先写每箱件数、再写购买箱数，改成「24瓶/箱 共2箱」读取。
+_BOXED_WITH_TOTAL = re.compile(
+    rf"^(?:整箱|一箱)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})"
+    rf"\s*[，,；;]?\s*共?\s*(?P<total>{_NUMBER})\s*箱$"
+)
 
 
 def _total_lead_label(text: str, match: re.Match[str]) -> _ParsedLabel | None:
@@ -3726,6 +3737,18 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             # 「包装：整箱装」只说这一份规格按整箱卖，箱内件数仍按其他字段读取。
             whole_box = True
             continue
+        if (
+            (boxed := _BOXED_QUANTITY.fullmatch(text)) is not None
+            and boxed["unit"] != "箱"
+        ):
+            # 「整箱24瓶」等同「24瓶/箱」，写成每箱件数后才能继续识别后面的总箱数。
+            text = f"{boxed['count']}{boxed['unit']}/箱"
+        if (boxed_total := _BOXED_WITH_TOTAL.fullmatch(text)) is not None:
+            # 「整箱24瓶 共2箱」是每箱 24 瓶、共买 2 箱。
+            text = (
+                f"{boxed_total['count']}{boxed_total['unit']}/箱 "
+                f"共{boxed_total['total']}箱"
+            )
         label = _parse_label(text)
         if label is None:
             continue
@@ -4065,8 +4088,11 @@ def _conflicting_total_note(sku: SKU) -> str | None:
             base_label = _parse_label(base)
             count = _positive_integer(total_count["count"], minimum=1)
             if base_label is not None and count is not None:
+                # 「整箱24瓶 共2箱」写的是每箱件数与购买箱数，两者不冲突。
+                boxed = bool(_BOXED_STATEMENT.match(base))
                 conflicting = (
-                    base_label.pack_unit is not None
+                    not boxed
+                    and base_label.pack_unit is not None
                     and base_label.outer_unit is None
                     and _same_pack_unit(base_label.pack_unit, total_count["unit"])
                     and base_label.count != count
@@ -4077,7 +4103,7 @@ def _conflicting_total_note(sku: SKU) -> str | None:
                         for unit, layer_count in _complete_layer_totals(base_label)
                         if _same_pack_unit(unit, total_count["unit"])
                     ]
-                    conflicting = len(matched) == 1 and count != matched[0]
+                    conflicting = not boxed and len(matched) == 1 and count != matched[0]
                 if conflicting:
                     return (
                         f"规格面板组合包装「{base}」与总件数"

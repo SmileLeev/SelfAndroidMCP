@@ -2153,6 +2153,26 @@ def test_purchase_box_total_with_inner_rank_is_read_as_the_box_count() -> None:
     assert reason is not None and "对不上" in reason
 
 
+def test_purchase_boxed_quantity_with_total_boxes_is_read_as_the_total() -> None:
+    """「整箱24瓶 共2箱」与「一箱24瓶 共2箱」同义，成交件数与箱数一致。"""
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    for label in ("整箱24瓶 共2箱", "一箱24瓶 共2箱"):
+        sku = SKU(sku_id="boxed-total", attributes={"规格": label})
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="瓶"), None
+        ) == 48
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="箱"), None
+        ) == 2
+
+    barrels = SKU(sku_id="boxed-barrels", attributes={"规格": "整箱6桶 共3箱"})
+    assert package_in_request_units(
+        barrels, PurchaseRequirements(unit="桶"), None
+    ) == 18
+
+
 def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
     """重复分类结果一致；未核实的报价不对外保留价格。"""
     from services.recommendation import classify_purchase
