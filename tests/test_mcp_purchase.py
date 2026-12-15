@@ -2470,6 +2470,43 @@ def test_verify_price_empty_stock_hint_drops_the_impossible_quantity_step():
     assert "减少 purchase.quantity" not in action
 
 
+def test_verify_price_hint_covering_the_order_does_not_ask_to_reduce_quantity():
+    """面板提示「仅剩3件」已够买 2 张时，下一步不再建议减少采购量。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock="仅剩3件",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区", quantity=2)
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    (item,) = purchase["pending"]
+    assert item["missing"] == ["stock", "total"]
+    assert item["checks"]["stock"] == (
+        "详情页提示「仅剩3件」，按提示数量可覆盖一次购买所需 2 件；"
+        "需在规格面板确认所选规格有货"
+    )
+    action = purchase["next_action"]
+    assert "减少 purchase.quantity" not in action
+    assert "可覆盖一次购买所需 2 件" in action
+
+
+def test_verify_price_quotes_the_panel_price_when_the_stock_state_is_unlabelled():
+    """面板只写「仅剩3件」时，总价复核直接引用页面金额，不必重新找价。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock="仅剩3件",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    (item,) = purchase["pending"]
+    assert item["checks"]["total"] == (
+        "页面显示 ¥2639（淘宝规格面板展示价），需确认该价格适用于所选规格"
+    )
+
+
 def test_verify_price_reports_the_used_state_of_the_3060_in_the_order_advice():
     """没传采购条件时，标题写明的「二手」也要出现在可下单建议里。"""
     adapter, device = _taobao_rtx3060_page(

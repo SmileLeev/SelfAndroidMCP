@@ -510,17 +510,24 @@ def _stock_hint_reason(
     hint: str, packages: int | None, limit: int | None, advice: str | None = None
 ) -> str:
     """面板只给低库存提示时引用原话；读到数量时说明一次还能买几件。"""
-    if packages is not None and limit is not None and limit < packages:
+    if packages is not None and limit is not None:
         if limit < 1:
             return (
                 f"详情页提示「{hint}」，按提示数量不足一份规格，"
                 "需在规格面板确认所选规格的实际库存"
             )
-        if advice is not None:
-            return f"详情页提示「{hint}」，{advice}"
+        if limit < packages:
+            if advice is not None:
+                return f"详情页提示「{hint}」，{advice}"
+            return (
+                f"详情页提示「{hint}」，一次最多可购 {limit} 件，"
+                f"少于购买所需 {packages} 件；可将 purchase.quantity 调整为 {limit} 件后重新核价"
+            )
+        # 提示里的数量已够本次采购时，仍要确认该库存属于所选规格，
+        # 但不能反过来建议减少采购量。
         return (
-            f"详情页提示「{hint}」，一次最多可购 {limit} 件，"
-            f"少于购买所需 {packages} 件；可将 purchase.quantity 调整为 {limit} 件后重新核价"
+            f"详情页提示「{hint}」，按提示数量可覆盖一次购买所需 {packages} 件；"
+            "需在规格面板确认所选规格有货"
         )
     return f"详情页提示「{hint}」，需在规格面板确认所选规格的实际库存"
 
@@ -1037,10 +1044,8 @@ def collect_purchase_evidence(
                 checked_at=detail.collected_at,
                 reason=_stock_hint_reason(stock_hint, packages, stock_limit, advice),
             )
-            if (
-                packages is not None and stock_limit is not None
-                and stock_limit < packages
-            ):
+            if packages is not None and stock_limit is not None:
+                # 不管提示数量够不够，记下页面可购包数，下一步直接引用同一句换算结果。
                 product.specifications["observed_stock"] = stock_limit
         else:
             evidence["stock"] = PurchaseEvidence(
@@ -1118,7 +1123,16 @@ def collect_purchase_evidence(
                 ):
                     checks.append(f"核实当前账号能否使用「{label}」，或读取普通售价")
                 else:
-                    checks.append("核实所选规格的实际单价")
+                    # 面板读到了价格但没能核实为所选规格的普通售价时，引用页面金额，
+                    # 用户可以直接对照面板确认，而不是重新找一遍价格。
+                    shown = prices.get("prominent_price") if isinstance(prices, dict) else None
+                    if isinstance(shown, str) and shown:
+                        source = f"（{label}）" if isinstance(label, str) and label else ""
+                        checks.append(
+                            f"页面显示 {shown}{source}，需确认该价格适用于所选规格"
+                        )
+                    else:
+                        checks.append("核实所选规格的实际单价")
             if delivery is None or delivery.status != "confirmed":
                 checks.append("核实目标地区配送及运费")
             elif detail.shipping is None:
