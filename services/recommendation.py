@@ -1870,6 +1870,12 @@ def classify_purchase(
                     next_action = specific or note
             else:
                 next_action = _STAGE_ACTIONS.get(stage)
+                if stage == "missing_card_reference" and not _revalidatable_link(product):
+                    # 没有可回验的链接时 verifyPrice 无从调用，只能重新检索定位卡片。
+                    next_action = (
+                        "列表卡片缺少可定位引用，且未读到可回验的商品链接；"
+                        "需重新检索该商品并定位卡片后再核价"
+                    )
             pending.append(
                 PurchaseCandidate(
                     product=product,

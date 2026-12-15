@@ -2289,6 +2289,12 @@ def test_unverified_candidates_explain_the_blocking_stage(stage: str, needle: st
     product = Product(
         platform="taobao",
         title="测试商品",
+        # 缺少卡片引用时 verifyPrice 需要一条可回验的链接。
+        product_url=(
+            "https://item.taobao.com/item.htm?id=9"
+            if stage == "missing_card_reference"
+            else None
+        ),
         specifications={"verification_stage": stage},
     )
     _, result = classify_purchase([product], PurchaseRequirements(), [])
@@ -2296,6 +2302,23 @@ def test_unverified_candidates_explain_the_blocking_stage(stage: str, needle: st
     (candidate,) = result.pending
     assert candidate.verification_stage == stage
     assert needle in (candidate.next_action or "")
+
+
+def test_missing_card_reference_without_a_link_asks_to_relocate_the_card() -> None:
+    """没有可回验链接时不能再让调用方去调用 verifyPrice，只能重新检索定位卡片。"""
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="测试商品",
+        specifications={"verification_stage": "missing_card_reference"},
+    )
+    _, result = classify_purchase([product], PurchaseRequirements(), [])
+
+    (candidate,) = result.pending
+    assert candidate.verification_stage == "missing_card_reference"
+    assert "重新检索该商品并定位卡片" in (candidate.next_action or "")
+    assert "verifyPrice" not in (candidate.next_action or "")
 
 
 def _stock_action_probe(quantity: int):
