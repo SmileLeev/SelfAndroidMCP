@@ -2611,6 +2611,142 @@ def test_search_products_gives_one_shot_taobao_3060_order_from_the_list():
     assert purchase["coverage"]["taobao"]["verify_attempts"] == 1
 
 
+def _jd_rtx3060_list_page(product_id: str) -> str:
+    """京东搜索列表页：一张 RTX 3060 12G 卡片，卡片容器带商品编号与商品链接。"""
+    return f"""<hierarchy rotation="0">
+      <node class="android.widget.FrameLayout" package="com.jingdong.app.mall"
+        bounds="[0,0][1080,2400]">
+        <node text="RTX 3060 12G" class="android.widget.TextView"
+          bounds="[0,80][1080,160]" />
+        <node class="android.widget.FrameLayout" clickable="true"
+          resource-id="com.jingdong.app.mall:id/product_card_{product_id}"
+          bounds="[0,200][1080,900]">
+          <node text="技嘉RTX3060 WINDFORCE OC 12G 风魔 台式电脑显卡"
+            resource-id="com.jingdong.app.mall:id/tv_title"
+            class="android.widget.TextView" bounds="[20,220][1060,380]" />
+          <node text="¥2699" resource-id="com.jingdong.app.mall:id/tv_price"
+            class="android.widget.TextView" bounds="[20,600][240,680]" />
+          <node text="京东自营" class="android.widget.TextView"
+            bounds="[20,700][240,760]" />
+          <node text="https://item.jd.com/{product_id}.html"
+            resource-id="com.jingdong.app.mall:id/tv_link"
+            class="android.widget.TextView" bounds="[20,800][900,860]" />
+        </node>
+      </node>
+    </hierarchy>"""
+
+
+def _jd_rtx3060_detail_page(product_id: str) -> str:
+    """京东商品详情页：已选中 RTX3060 12G、京东价、可配送地区与包邮。"""
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "cj": "技嘉RTX3060 WINDFORCE OC 12G 风魔 台式电脑显卡",
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b5p": "浙江省杭州市西湖区 文三路88号，有货，包邮",
+        "b60": "有货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    nodes += (
+        '<node resource-id="com.jingdong.app.mall:id/tv_link"'
+        f' text="https://item.jd.com/{product_id}.html" bounds="[0,0][10,10]" />'
+    )
+    return f"<hierarchy>{nodes}</hierarchy>"
+
+
+def test_search_products_gives_one_shot_jd_3060_order_from_the_list():
+    """一次 searchProducts 从京东列表卡片进入详情，就给出 RTX 3060 12G 的可下单建议。"""
+    from adapters.jd import JDAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    product_id = "100012043978"
+    list_xml = _jd_rtx3060_list_page(product_id)
+    detail_xml = _jd_rtx3060_detail_page(product_id)
+    device = DeviceController(FakeDriver(list_xml))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    screen = {"name": "list"}
+    record = {"name": "search"}
+
+    def intent():
+        detail = screen["name"] == "detail"
+        return ActivityIntent(
+            record["name"],
+            "com.jingdong.app.mall",
+            "com.jd.lib.productdetail.ProductDetailActivity" if detail
+            else "com.jd.lib.search.view.Activity.ProductListActivity",
+            f"http://item.jd.com/{product_id}.html",
+        )
+
+    def click(x, y):
+        screen["name"] = "detail"
+        record["name"] = "detail"
+        device.driver.xml = detail_xml
+
+    def press_back():
+        if record["name"] == "reopened":
+            record["name"] = "detail"
+        elif screen["name"] == "detail":
+            screen["name"] = "list"
+            device.driver.xml = list_xml
+        else:
+            record["name"] = "search"
+
+    def view_uri(package, url):
+        record["name"] = "reopened"
+        return True
+
+    device.driver.click = click
+    device.driver.press_back = press_back
+    device.foreground_intent = intent
+    device.view_uri = view_uri
+    # 分享复制链接在分享面板里完成，这里直接替换为剪贴板读到的同一条链接。
+    adapter._copy_offer_link = lambda: f"https://item.jd.com/{product_id}.html"
+    adapter.launch = lambda: True
+    adapter.search = lambda keyword: True
+    adapter.apply_filters = lambda filters: None
+    service = SearchService({"jd": adapter})
+    search = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "searchProducts")
+    result = search({
+        "platforms": ["jd"],
+        "keyword": "RTX 3060 12G",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["product_id"] == product_id
+    assert choice["sku"] == {"型号": "RTX 3060", "显存": "12GB"}
+    assert choice["sku_option"] == "RTX3060 12G"
+    assert choice["delivery_region"] == "浙江省杭州市西湖区"
+    assert (choice["total"], choice["shipping"], choice["unit_price"]) == (2699.0, 0.0, 2699.0)
+    action = purchase["next_action"] or ""
+    for needle in (
+        "按已核实报价下单（京东",
+        "选择「RTX3060 12G」",
+        "购买 1 件",
+        "¥2699.00",
+        "包邮，配送至 浙江省杭州市西湖区",
+        f"商品链接 https://item.jd.com/{product_id}.html",
+    ):
+        assert needle in action
+    assert purchase["coverage"]["jd"]["scanned"] == 1
+    assert purchase["coverage"]["jd"]["verify_attempts"] == 1
+
+
 def _taobao_rtx3060_page(
     region: str, street: str, option: str = "映众RTX3060 12G 黑金至尊随机发货",
     header: str | None = None,
@@ -4298,6 +4434,97 @@ def test_verify_price_keeps_another_district_pending_with_the_page_region(row):
     assert "余杭区" in purchase["next_action"]
 
 
+def test_verify_price_confirms_jd_delivery_from_the_address_sheet():
+    """京东配送行只有地区、没有现货字样时，按地址弹层里选中的地址与现货提示确认配送。"""
+    from adapters.jd import JDAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    product_id = "100012043978"
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "cj": "技嘉RTX3060 WINDFORCE OC 12G 风魔 台式电脑显卡",
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b60": "有货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    nodes += (
+        f'<node resource-id="{prefix}aoc" text="配送至" class="android.widget.TextView"'
+        ' bounds="[0,1000][1080,1060]" />'
+        '<node resource-id="com.jingdong.app.mall:id/tv_link"'
+        f' text="https://item.jd.com/{product_id}.html" bounds="[0,0][10,10]" />'
+    )
+    detail_xml = f"<hierarchy>{nodes}</hierarchy>"
+    address_xml = """<hierarchy>
+      <node package="com.jingdong.app.mall" text="选择地址"
+        class="android.widget.TextView" bounds="[0,400][1080,460]" />
+      <node package="com.jingdong.app.mall" text="浙江省杭州市西湖区 文三路88号"
+        class="android.widget.RadioButton" checked="true" bounds="[0,800][1080,900]" />
+      <node package="com.jingdong.app.mall" text="杭州"
+        class="android.widget.RadioButton" checked="false" bounds="[0,940][200,1000]" />
+      <node package="com.jingdong.app.mall" text="现货，预计明日送达"
+        class="android.widget.TextView" bounds="[0,1200][1080,1260]" />
+    </hierarchy>"""
+    device = DeviceController(FakeDriver(detail_xml))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    screen = {"name": "detail"}
+    record = {"name": "detail"}
+
+    def intent():
+        return ActivityIntent(
+            record["name"],
+            "com.jingdong.app.mall",
+            "com.jingdong.common.ui.activity.JDWebAddressActivity"
+            if screen["name"] == "address"
+            else "com.jd.lib.productdetail.ProductDetailActivity",
+            f"http://item.jd.com/{product_id}.html",
+        )
+
+    def click(x, y):
+        screen["name"] = "address"
+        record["name"] = "address"
+        device.driver.xml = address_xml
+
+    def press_back():
+        screen["name"] = "detail"
+        record["name"] = "detail"
+        device.driver.xml = detail_xml
+
+    device.driver.click = click
+    device.driver.press_back = press_back
+    device.foreground_intent = intent
+    device.view_uri = lambda *_: True
+    service = SearchService({"jd": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "jd",
+        "productUrl": f"https://item.jd.com/{product_id}.html",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    # 地址弹层只证明该地址现货可送，没有写运费，不能据此公布可下单总价。
+    assert purchase["status"] == "pending", purchase
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert pending["missing"] == ["total"]
+    assert pending["product"]["specifications"]["verified_delivery_region"] == "杭州市西湖区"
+    assert "运费" in pending["checks"]["total"]
+    assert "运费" in purchase["next_action"]
+
+
 def test_verify_price_keeps_a_same_prefix_region_pending_with_the_page_region():
     """页面写「北京 朝阳区」时，请求写同名不同级的「朝阳市」不能当成已核对配送。"""
     from adapters.jd import JDAdapter
@@ -4492,6 +4719,82 @@ def test_verify_price_orders_the_jd_3060_when_the_free_shipping_threshold_is_met
     assert "包邮" in purchase["next_action"]
     # 条件已按本次订单金额满足，不能再让用户去确认运费。
     assert "需确认" not in purchase["next_action"]
+
+
+def _verify_jd_3060_with_delivery_row(row: str) -> dict:
+    """用指定京东配送行核价 RTX 3060 12G，库存写在单独的库存字段里。"""
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b5p": row,
+        "b60": "有货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    nodes += (
+        '<node resource-id="com.jingdong.app.mall:id/tv_link"'
+        ' text="https://item.jd.com/100012043978.html" bounds="[0,0][10,10]" />'
+    )
+    device = DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>"))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    device.view_uri = lambda *_: True
+    service = SearchService({"jd": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    return verify({
+        "platform": "jd",
+        "productUrl": "https://item.jd.com/100012043978.html",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+
+def test_verify_price_orders_the_jd_3060_from_a_row_that_only_states_free_shipping():
+    """配送行只写「包邮」、库存写在库存字段时，仍能一次核出可下单报价。"""
+    result = _verify_jd_3060_with_delivery_row("浙江省杭州市西湖区 文三路88号，包邮")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["delivery_region"] == "浙江省杭州市西湖区"
+    assert (choice["shipping"], choice["total"]) == (0.0, 2699.0)
+    assert "包邮，配送至 浙江省杭州市西湖区" in purchase["next_action"]
+
+
+def test_verify_price_charges_the_jd_shipping_of_a_row_without_a_stock_word():
+    """配送行只写运费金额时，运费仍按该地区核进总价，不必先去找「有货」。"""
+    result = _verify_jd_3060_with_delivery_row("浙江省杭州市西湖区 文三路88号，运费：￥8.00")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    (choice,) = purchase["choices"]
+    assert (choice["shipping"], choice["total"]) == (8.0, 2707.0)
+    assert "¥8.00" in purchase["next_action"]
+
+
+def test_verify_price_names_the_conditional_shipping_of_a_row_without_a_stock_word():
+    """配送行写「满99包邮」但没有「有货」时，待确认项仍要写出该条件。"""
+    result = _verify_jd_3060_with_delivery_row("浙江省杭州市西湖区 文三路88号，满99包邮")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending", purchase
+    (pending,) = purchase["pending"]
+    assert "delivery" in pending["missing"]
+    assert "满99包邮" in pending["checks"]["delivery"]
+    assert "满99包邮" in purchase["next_action"]
 
 
 def test_verify_price_orders_the_3060_when_the_banner_waives_shipping_by_amount():

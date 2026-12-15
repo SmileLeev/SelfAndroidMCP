@@ -308,21 +308,29 @@ class JDAdapter(BaseShoppingAdapter):
                     detail.specifications["delivery_region"] = region
             if matched:
                 unavailable = any(word in text for word in ("无货", "缺货", "不配送"))
-                if unavailable or any(word in text for word in ("有货", "现货")):
+                # Standalone promo banners can be unbound. Use only this delivery row.
+                fees = set()
+                for part in re.split(r"(?<!\d)[，,](?!\d)|[；;｜|\n]", text):
+                    part = part.strip()
+                    if part in {"包邮", "免运费"}:
+                        fees.add(0.0)
+                    elif amount := re.fullmatch(
+                        r"(?:运费|配送费)[：:]?\s*[¥￥]?\s*"
+                        r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)元?",
+                        part,
+                    ):
+                        fees.add(_money_value(amount[1]))
+                conditional = None if unavailable else _CONDITIONAL_SHIPPING.search(text)
+                # 配送行写明包邮、运费或免邮条件时，运费本身就是该地区的证据；
+                # 库存由详情页的库存字段单独核实，这里不再要求同一行写「有货」。
+                stated = (
+                    unavailable
+                    or any(word in text for word in ("有货", "现货"))
+                    or bool(fees)
+                    or conditional is not None
+                )
+                if stated:
                     detail.shipping = None
-                    # Standalone promo banners can be unbound. Use only this delivery row.
-                    fees = set()
-                    for part in re.split(r"(?<!\d)[，,](?!\d)|[；;｜|\n]", text):
-                        part = part.strip()
-                        if part in {"包邮", "免运费"}:
-                            fees.add(0.0)
-                        elif amount := re.fullmatch(
-                            r"(?:运费|配送费)[：:]?\s*[¥￥]?\s*"
-                            r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)元?",
-                            part,
-                        ):
-                            fees.add(_money_value(amount[1]))
-                    conditional = None if unavailable else _CONDITIONAL_SHIPPING.search(text)
                     if not unavailable and len(fees) == 1:
                         detail.shipping = fees.pop()
                         conditional = None
