@@ -4824,6 +4824,36 @@ def test_used_condition_wording_rejects_a_new_request(wording) -> None:
     )
 
 
+def test_a_mining_card_marker_confirms_the_used_condition() -> None:
+    """标题直写「矿卡」时按二手核实，二手采购条件也能一次给出可下单建议。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "RTX3060 12G 显卡 矿卡 拆机 台式机", "used",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "used"
+
+
+def test_a_rejected_mining_card_phrase_keeps_the_new_condition() -> None:
+    """「拒绝矿卡」是卖点说明，不能因为出现「矿卡」把全新显卡判成二手。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "映众 RTX3060 12G 黑金至尊 显卡 全新 拒绝矿卡", "new",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "new"
+
+
 def test_a_negated_mining_card_marker_keeps_the_new_condition() -> None:
     """「非矿卡」是否定写法，不能把全新显卡判成二手。"""
     from services.recommendation import classify_purchase, collect_purchase_evidence

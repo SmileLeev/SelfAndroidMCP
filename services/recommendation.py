@@ -872,7 +872,7 @@ _CONDITION_MARKERS = (
     ),
     ("new", ("全新", "未拆封", "原封未拆")),
 )
-_NEGATED_MARKERS = "非不无没"
+_NEGATED_MARKERS = ("不是", "并非", "拒绝", "杜绝", "非", "不", "无", "没")
 
 
 # 只处理能按本次订单数值核对的条件：「满99元包邮」「满2件包邮」。
@@ -944,6 +944,12 @@ def _resolve_conditional_delivery(
         })
 
 
+def _negated_marker(text: str, start: int) -> bool:
+    """否定写法（非矿卡、不是全新、拒绝矿卡）不能当作该状态的标记。"""
+    window = text[max(0, start - 4):start]
+    return any(window.endswith(word) for word in _NEGATED_MARKERS)
+
+
 def _stated_condition(text: str) -> tuple[str, str] | None:
     """页面原文写明新旧时返回（状态，原文标记），两种说法同时出现或只有否定写法时读不出。"""
     text = unicodedata.normalize("NFKC", text)
@@ -951,8 +957,7 @@ def _stated_condition(text: str) -> tuple[str, str] | None:
     for value, markers in _CONDITION_MARKERS:
         for marker in markers:
             for match in re.finditer(marker, text):
-                # 「非二手」「不是全新」是否定写法，不能当作该状态的标记。
-                if match.start() and text[match.start() - 1] in _NEGATED_MARKERS:
+                if match.start() and _negated_marker(text, match.start()):
                     continue
                 stated.setdefault(value, match.group(0))
     return next(iter(stated.items())) if len(stated) == 1 else None
