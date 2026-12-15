@@ -837,6 +837,64 @@ def test_verify_price_choice_explains_the_applied_promotion(monkeypatch):
     assert choice["applied_promotion"] == "会员价"
     assert choice["applied_discount"] == 2
     assert choice["conditional_totals"] == {"新人价": 7}
+    # 下单动作要说明总价用了哪张优惠、减了多少，用户才能核对成本构成。
+    assert "已用优惠「会员价」减 ¥2.00" in result["purchase"]["next_action"]
+
+
+def test_conditional_totals_only_lists_amounts_below_the_verified_total(monkeypatch):
+    """条件价高于已核实到手价时不算「更低总额」，不能写进 conditional_totals。"""
+    from decimal import Decimal
+
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from models.recommendation import PurchasePromotion
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+    detail = ProductDetail(
+        platform="taobao",
+        title="A4打印纸 500张",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={"delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    skus = [
+        SKU(
+            sku_id="a4",
+            attributes={"规格": "A4"},
+            selected=True,
+            available=True,
+            price=10,
+            price_verified=True,
+            purchase_promotions=[
+                PurchasePromotion(
+                    label="会员价", kind="order_discount", amount=Decimal("2"),
+                    eligible=True, checked_at=now_cn(),
+                ),
+                PurchasePromotion(
+                    label="新人价", kind="order_discount", amount=Decimal("1"),
+                ),
+            ],
+        )
+    ]
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (detail, skus))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {"region": "测试地区"},
+    })
+
+    (choice,) = result["purchase"]["choices"]
+    assert (choice["total"], choice["applied_promotion"]) == (8, "会员价")
+    assert choice["conditional_totals"] == {}
 
 
 def test_verify_price_choice_reports_the_verified_condition(monkeypatch):
