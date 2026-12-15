@@ -1709,6 +1709,11 @@ def verified_next_action(
         if runner_up.condition in ("new", "used") and runner_up.condition != choices[0].condition:
             # 新旧状态不同却只报价格，会把二手和全新放在一起比，写明状态再比较。
             suffixes.append("全新" if runner_up.condition == "new" else "二手")
+        if runner_up.sku_option:
+            # 次低报价也要写清点哪一项规格，用户才能不翻 choices 直接照着下单。
+            suffixes.append(f"选择「{runner_up.sku_option}」")
+        elif runner_up.sku:
+            suffixes.append("选择" + "、".join(f"「{value}」" for value in runner_up.sku.values()))
         if runner_up.conditional_totals:
             # 次低报价还有需确认资格的更低价格时一并写出，否则只比已核实总价会看漏。
             label, amount = min(

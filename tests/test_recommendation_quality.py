@@ -12699,3 +12699,29 @@ def test_rejected_note_counts_candidates_for_each_reason():
         [ExcludedItem(reason="purchase:sku"), ExcludedItem(reason="purchase:sku")],
     )
     assert "另有 2 个候选已排除：规格不符" in single
+
+
+def test_verified_advice_names_the_runner_up_sku_to_select():
+    """次低报价也要写清点哪一项规格，用户不翻 choices 也能直接下单。"""
+    from models.result import PurchaseChoice
+    from services.recommendation import verified_next_action
+
+    first = PurchaseChoice(
+        rank=1, role="lowest_verified_price", total=2639, platform="taobao",
+        shop_name="映众官方旗舰店", packages=1, quantity=1.0, unit="张",
+        sku_option="映众RTX3060 12G 黑金至尊随机发货",
+    )
+    second = PurchaseChoice(
+        rank=2, role="verified_alternative", total=2799, platform="jd",
+        shop_name="京东自营旗舰店", packages=1, quantity=1.0, unit="张",
+        sku_option="微星RTX3060 12G 万图师",
+    )
+
+    action = verified_next_action([first, second], None)
+    assert "选择「微星RTX3060 12G 万图师」" in action
+
+    attributes = second.model_copy(update={
+        "sku_option": None, "sku": {"型号": "RTX 3060", "显存": "12GB"},
+    })
+    action = verified_next_action([first, attributes], None)
+    assert "选择「RTX 3060」、「12GB」" in action
