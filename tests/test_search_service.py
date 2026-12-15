@@ -1050,6 +1050,93 @@ def test_purchase_search_flags_an_order_found_before_the_scan_cap() -> None:
     assert "purchase.scan_limit" in action
 
 
+def test_purchase_search_names_the_page_verify_cap_not_the_total_budget() -> None:
+    """每页核价上限用尽时，下一步要指向 purchase.verify_per_page，而不是 verify_limit。"""
+    from models.recommendation import PurchaseEvidence, PurchaseRequirements
+
+    class PagedAdapter(FakeAdapter):
+        page = 1
+        current_ref: str | None = None
+
+        def get_product_list(self) -> list[Product]:
+            if self.page == 1:
+                return [
+                    Product(
+                        platform="taobao", title=f"RTX3060 12G 显卡 第{index}件",
+                        product_id=str(100 + index), source_ref=str(100 + index),
+                    )
+                    for index in (1, 2, 3)
+                ]
+            return [
+                Product(
+                    platform="taobao", title="映众RTX3060 12G 显卡 好价",
+                    product_id="200", source_ref="200",
+                )
+            ]
+
+        def scroll_next(self) -> bool:
+            if self.page == 1:
+                self.page = 2
+                return True
+            return False
+
+        def open_product(self, product_ref: str | None) -> bool:
+            self.current_ref = product_ref
+            return super().open_product(product_ref)
+
+        def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+            when = now_cn()
+            product_id = self.current_ref or ""
+            detail = ProductDetail(
+                platform="taobao", title=f"RTX3060 12G 显卡 {product_id}", shop_name="示例店",
+                product_id=product_id,
+                product_url=f"https://item.taobao.com/item.htm?id={product_id}",
+                shipping=0,
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    "delivery": PurchaseEvidence(status="confirmed", checked_at=when),
+                    "link": PurchaseEvidence(status="confirmed", checked_at=when),
+                },
+            )
+            sku = SKU(
+                sku_id=f"sku-{product_id}", attributes={"型号": "RTX 3060", "显存": "12G"},
+                price=2600 if product_id == "200" else 2700,
+                available=True, stock_count=5, selected=True, price_verified=True,
+            )
+            return detail, [sku]
+
+    service, _, _ = _service(PagedAdapter("<hierarchy />"))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="RTX 3060 12G",
+            verify_limit=10,
+            purchase=PurchaseRequirements(
+                sku={"型号": "RTX 3060"}, quantity=1, unit="张",
+                region="测试地区", verify_per_page=1, max_pages=2,
+            ),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "verified"
+    assert purchase.coverage["taobao"].verify_budget_exhausted is True
+    # 首条第 2 页才核到，第 1 页剩下的候选因「每页核价上限」未核价。
+    assert [item.verification_stage for item in purchase.pending] == [
+        "verify_page_budget", "verify_page_budget",
+    ]
+    assert all(
+        "purchase.verify_per_page" in (item.next_action or "")
+        for item in purchase.pending
+    )
+    action = purchase.next_action
+    assert action.startswith("按已核实报价下单")
+    assert (
+        "另有候选因核价次数用完未核价，提高 purchase.verify_per_page 或 verify_limit 后重试"
+        in action
+    )
+
+
 def test_purchase_brand_filter_uses_the_verified_sku_attributes() -> None:
     from models.recommendation import PurchaseRequirements
 

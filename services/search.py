@@ -253,7 +253,8 @@ class SearchService:
 
         def note_verify_budget(products: list[Product]) -> None:
             if coverage is not None and any(
-                product.specifications.get("verification_stage") == "verify_budget"
+                product.specifications.get("verification_stage")
+                in {"verify_budget", "verify_page_budget"}
                 for product in products
             ):
                 coverage.verify_budget_exhausted = True
@@ -383,8 +384,13 @@ class SearchService:
                 )
                 page_cap = params.purchase.verify_per_page
                 verify_params = params
+                page_capped = False
                 if page_cap is not None:
                     remaining_on_page = max(0, page_cap - context.purchase_page_verify_attempts)
+                    page_capped = (
+                        remaining_on_page < len(ordered)
+                        and coverage.verify_attempts + remaining_on_page < params.verify_limit
+                    )
                     verify_params = params.model_copy(update={
                         "verify_limit": min(
                             params.verify_limit, coverage.verify_attempts + remaining_on_page
@@ -394,6 +400,7 @@ class SearchService:
                     self._verify(
                         adapter, ordered, verify_params, excluded, excluded_products,
                         context.task_id, coverage, should_stop, save_purchase_attempt,
+                        page_capped,
                     )
                     kept: list[Product] = []
                     for product in candidates:
@@ -585,6 +592,7 @@ class SearchService:
         coverage: PurchaseCoverage | None = None,
         should_stop: Callable[[], bool] | None = None,
         on_attempt: Callable[[int], None] | None = None,
+        page_capped: bool = False,
     ) -> list[Product]:
         if params.purchase is not None:
             for product in products:
@@ -617,9 +625,14 @@ class SearchService:
             # 已核价、断点恢复后缺少节点引用或超出核价上限时，保留现有数据
             if product.price_verified or product.source_ref is None or attempts >= limit:
                 if params.purchase is not None:
-                    product.specifications["verification_stage"] = (
-                        "missing_card_reference" if product.source_ref is None else "verify_budget"
-                    )
+                    if product.source_ref is None:
+                        stage = "missing_card_reference"
+                    elif page_capped:
+                        # 约束来自每页核价上限时，再提高 verify_limit 不会解锁这些候选。
+                        stage = "verify_page_budget"
+                    else:
+                        stage = "verify_budget"
+                    product.specifications["verification_stage"] = stage
                 keep.append(product)
                 continue
             attempts += 1

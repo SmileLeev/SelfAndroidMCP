@@ -2275,6 +2275,7 @@ def test_purchase_choice_describes_an_orderable_offer() -> None:
 
 @pytest.mark.parametrize(("stage", "needle"), [
     ("verify_budget", "verify_limit"),
+    ("verify_page_budget", "purchase.verify_per_page"),
     ("missing_card_reference", "verifyPrice"),
     ("card_not_relocated", "商品链接"),
     ("verification_error", "重试"),

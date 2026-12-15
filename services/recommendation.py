@@ -45,6 +45,11 @@ _STAGE_ACTIONS = {
         "本轮核价次数已用完，可提高 verify_limit 重新检索；"
         "也可对带商品链接的候选调用 verifyPrice；任务已暂停时可续采"
     ),
+    "verify_page_budget": (
+        "本页核价次数已用完（purchase.verify_per_page），"
+        "可提高 purchase.verify_per_page 后重新检索，必要时一并提高 verify_limit；"
+        "也可对带商品链接的候选调用 verifyPrice"
+    ),
     "time_budget": (
         "本次时间预算已用完，可提高 timeout_seconds 重新检索；"
         "也可对带商品链接的候选调用 verifyPrice；任务已暂停时可续采"
@@ -1542,7 +1547,13 @@ def result_next_action(
                 ),
                 (
                     # 还有候选没核过价时，「最低已核实价」不等于扫到的全部候选最低。
-                    "另有候选因核价次数用完未核价，提高 verify_limit 后重试"
+                    # 设置了每页上限时，只提高 verify_limit 不一定能解锁这些候选。
+                    "另有候选因核价次数用完未核价，"
+                    + (
+                        "提高 purchase.verify_per_page 或 verify_limit 后重试"
+                        if request is not None and request.verify_per_page is not None
+                        else "提高 verify_limit 后重试"
+                    )
                     if coverage is not None
                     and any(item.verify_budget_exhausted for item in coverage.values())
                     else None
