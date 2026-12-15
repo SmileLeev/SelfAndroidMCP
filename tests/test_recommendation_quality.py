@@ -12672,3 +12672,30 @@ def test_purchase_conditional_delivery_panel_reaches_the_one_shot_order():
     (choice,) = result.choices
     assert (choice.shipping, choice.total) == (0.0, 2639.0)
     assert choice.delivery_region == "测试地区"
+
+
+def test_rejected_note_counts_candidates_for_each_reason():
+    """多种排除原因同时出现时写明各自候选数，单一原因保持原有措辞。"""
+    from models.result import ExcludedItem, PurchaseCandidate
+    from services.recommendation import result_next_action
+
+    candidate = PurchaseCandidate(product=Product(platform="taobao", title="候选"))
+    mixed = result_next_action(
+        "pending",
+        [candidate],
+        [
+            ExcludedItem(reason="purchase:stock"),
+            ExcludedItem(reason="purchase:stock"),
+            ExcludedItem(reason="purchase:budget"),
+            ExcludedItem(reason="purchase:service:七天无理由"),
+        ],
+    )
+    assert "库存不足（2 个）" in mixed
+    assert "超出预算（1 个）" in mixed
+    assert "不支持「七天无理由」（1 个）" in mixed
+
+    single = result_next_action(
+        "pending", [candidate],
+        [ExcludedItem(reason="purchase:sku"), ExcludedItem(reason="purchase:sku")],
+    )
+    assert "另有 2 个候选已排除：规格不符" in single

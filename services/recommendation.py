@@ -1477,13 +1477,18 @@ def _rejected_note(
     rejected = [item for item in excluded if item.reason.startswith("purchase:")]
     if not rejected:
         return ""
-    labels = "、".join(
-        _reason_label(key)
-        for key, _ in _purchase_reason_counts(rejected).most_common()
+    counts = [
+        (key, count)
+        for key, count in _purchase_reason_counts(rejected).most_common()
         if key not in explained
-    )
-    if not labels:
+    ]
+    if not counts:
         return ""
+    if len(counts) > 1:
+        # 多种排除原因同时存在时给出各自涉及的候选数，用户才知道先放宽哪一项。
+        labels = "、".join(f"{_reason_label(key)}（{count} 个）" for key, count in counts)
+    else:
+        labels = _reason_label(counts[0][0])
     return f"；另有 {len(rejected)} 个候选已排除：{labels}"
 
 
