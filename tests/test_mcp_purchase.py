@@ -2596,8 +2596,11 @@ def test_verify_price_selects_the_requested_brand_option_before_quoting():
 
 
 def test_verify_price_quotes_the_panel_low_stock_hint():
-    """面板只写「仅剩3件」「库存紧张」时，复核项引用页面原话而不是笼统说未读到库存。"""
-    for stock in ("仅剩3件", "库存紧张"):
+    """面板只写低库存提示时，复核项引用页面原话而不是笼统说未读到库存。"""
+    for stock in (
+        "仅剩3件", "库存紧张", "仅剩最后3件", "还剩2件", "剩余5件库存",
+        "库存紧张，余5件", "仅剩5包", "即将售完", "库存告急",
+    ):
         adapter, device = _taobao_rtx3060_page(
             "杭州市 西湖区", "文三路测试街道88号", stock=stock,
         )
@@ -2608,7 +2611,7 @@ def test_verify_price_quotes_the_panel_low_stock_hint():
         assert purchase["status"] == "pending", stock
         (pending,) = purchase["pending"]
         assert "stock" in pending["missing"]
-        assert f"「{stock}」" in pending["checks"]["stock"]
+        assert f"「{stock}」" in pending["checks"]["stock"], stock
 
 
 def test_verify_price_orders_the_3060_panel_that_charges_shipping():
