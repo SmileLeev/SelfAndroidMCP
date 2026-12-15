@@ -1285,9 +1285,15 @@ def _reason_label(key: str) -> str:
     return _REASON_LABELS.get(key, key)
 
 
-def _other_reason_note(counts: Counter[str], chosen: str) -> str:
+def _other_reason_note(
+    counts: Counter[str], chosen: str, explained: set[str] | frozenset[str] = frozenset()
+) -> str:
     """首条建议已覆盖某个原因时，把其余原因一并列出，不留到下一轮。"""
-    labels = [_reason_label(key) for key, _ in counts.most_common() if key != chosen]
+    labels = [
+        _reason_label(key)
+        for key, _ in counts.most_common()
+        if key != chosen and key not in explained
+    ]
     if not labels:
         return ""
     # 同一候选可能同时因两个原因被排除，这里不区分是否同一个候选。
@@ -1716,9 +1722,26 @@ def result_next_action(
         else:
             hint = _EMPTY_HINTS.get(key)
         if hint:
+            # 缺货与超预算分别落在不同候选时，两个数值各是一条可成交路径，都要给出。
+            extras: list[str] = []
+            explained = {key}
+            if key != "stock" and stock_limit is not None:
+                unit = request.unit if request is not None and request.unit else "件"
+                extras.append(
+                    f"另有候选页面最多可购 {stock_limit:g} {unit}，"
+                    f"可将 purchase.quantity 调整为 {stock_limit:g} {unit}后重试"
+                )
+                explained.add("stock")
+            if key != "budget" and budget_floor is not None:
+                extras.append(
+                    f"另有已核实总价 ¥{budget_floor:.2f} 的候选超出预算，"
+                    f"可将 purchase.max_total 调整为 {budget_floor:.2f} 或以上后重试"
+                )
+                explained.add("budget")
             return (
                 f"没有可下单候选：{hint}"
-                + _other_reason_note(counts, key)
+                + "".join(f"；{extra}" for extra in extras)
+                + _other_reason_note(counts, key, explained)
                 + filtered_note
                 + (f"；另有 {blocked}" if blocked else "")
             )

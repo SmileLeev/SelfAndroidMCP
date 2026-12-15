@@ -4542,6 +4542,36 @@ def test_empty_result_names_the_other_reasons_in_one_go() -> None:
     assert "同时还有候选" not in single
 
 
+def test_empty_result_keeps_each_actionable_limit_when_reasons_differ() -> None:
+    """缺货与超预算分属不同候选时，两个可成交数值都要给出，不能只留第一项。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    request = PurchaseRequirements(quantity=2, unit="张")
+    stock_first = result_next_action(
+        "empty",
+        [],
+        [ExcludedItem(reason="purchase:stock"), ExcludedItem(reason="purchase:budget")],
+        request=request,
+        budget_floor=1200.0,
+    )
+    assert "可减少 purchase.quantity" in stock_first, stock_first
+    assert "purchase.max_total" in stock_first and "1200.00" in stock_first, stock_first
+    # 已给出具体预算数值，不再用同一原因的短标签重复一次。
+    assert "同时还有候选因超出预算未通过" not in stock_first, stock_first
+
+    budget_first = result_next_action(
+        "empty",
+        [],
+        [ExcludedItem(reason="purchase:budget"), ExcludedItem(reason="purchase:stock")],
+        request=request,
+        stock_limit=1.0,
+    )
+    assert "最多可购 1 张" in budget_first, budget_first
+    assert "purchase.quantity" in budget_first, budget_first
+    assert "同时还有候选因库存不足未通过" not in budget_first, budget_first
+
+
 def test_direct_verification_hint_never_points_back_at_itself() -> None:
     """verifyPrice 只核一个链接，提示不能再让调用方重新检索卡片或再调 verifyPrice。"""
     from models.result import ExcludedItem
