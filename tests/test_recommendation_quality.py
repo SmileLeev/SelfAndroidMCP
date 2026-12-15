@@ -304,6 +304,38 @@ def test_taobao_delivery_confirms_the_requested_region(requested, observed):
     assert product.specifications["verified_delivery_region"] == observed
 
 
+def test_taobao_delivery_confirms_a_street_with_a_building_letter():
+    """门牌带楼座字母时，配送摘要与地址弹层仍唯一对应，可直接下单。"""
+    from models.product import ProductDetail
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    adapter, _ = _taobao_visual_page("杭州市 西湖区", "张江路88号A座")
+    adapter.set_purchase_region("杭州市西湖区")
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        purchase_evidence={"link": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+
+    detail, skus = adapter.read_purchase_offer()
+    assert detail.specifications["delivery_region"] == "杭州市 西湖区"
+    assert detail.shipping == 0.0
+    assert detail.purchase_evidence["delivery"].status == "confirmed"
+
+    product = Product(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    request = PurchaseRequirements(
+        sku={"型号": "RTX 3060", "显存": "12GB"}, region="杭州市西湖区", unit="张",
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+    assert verified == [product]
+    (choice,) = result.choices
+    assert (choice.total, choice.delivery_region) == (2639, "杭州市 西湖区")
+
+
 def test_taobao_delivery_confirms_a_region_written_on_the_street_line():
     """地址弹层只有一行「省市 区县 + 街道」时，配送仍要一次核到地区。"""
     from models.product import ProductDetail
@@ -416,6 +448,19 @@ def test_taobao_delivery_rejects_conditional_shipping_claims(label):
     from adapters.taobao import _delivery_terms
 
     assert _delivery_terms(f"样例小区模拟测试路段⋯1 {label}") is None
+
+
+@pytest.mark.parametrize("street", [
+    "张江路88号A座",
+    "张江路88-3号",
+    "张江路88号#2单元",
+])
+def test_taobao_delivery_reads_a_street_with_a_building_letter_or_number(street):
+    """门牌里的楼座字母、连字符与「#」不能把配送摘要截断成未读到街道。"""
+    from adapters.taobao import _delivery_street, _delivery_terms
+
+    assert _delivery_street(f"{street}⋯1 包邮 预计明日送达") == street
+    assert _delivery_terms(f"{street}⋯1 运费¥8.00 预计明日送达") == (street, 8.0)
 
 
 @pytest.mark.parametrize(

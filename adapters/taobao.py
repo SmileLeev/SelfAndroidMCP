@@ -60,7 +60,10 @@ def _delivery_terms(label: str) -> tuple[str, float | None] | None:
         return None
     summary = label[:terms.start()].strip().lstrip("◎")
     # Vision may render the same ellipsis and separator as "⋯1" or ".|".
-    prefix = re.match(r"^([\u4e00-\u9fff0-9\s]{8,})\s*[⋯….|｜]", summary)
+    # 门牌常带楼座字母、连字符与「#」，这些字符不能截断街道摘要。
+    prefix = re.match(
+        r"^([\u4e00-\u9fff0-9A-Za-z\s·#\-－–—]{8,})\s*[⋯….|｜]", summary
+    )
     if prefix is None:
         return None
     street = "".join(prefix[1].split())
