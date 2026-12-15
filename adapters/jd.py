@@ -93,14 +93,31 @@ def _jd_alternate_price_fields(tree: UiTree) -> dict[str, str]:
     return fields
 
 
+_REGION_STEP = re.compile(r"[^\s\d，,。、:：;；()（）]{1,8}?(?:省|自治区|市|区|县|旗)")
+# 地区里不会出现街道写法；出现时说明把门牌一并读进了地区。
+_STREET_MARKERS = re.compile(r"(?:路|街|巷|弄|号|幢|栋|镇|乡|村|楼|室)")
+
+
+def _region_chain(head: str) -> str | None:
+    """地址行开头连续的行政区划；没有分隔符时（浙江省杭州市西湖区文三路88号）逐级读出。"""
+    compact = "".join(head.split())
+    end = 0
+    for match in _REGION_STEP.finditer(compact):
+        if match.start() != end:
+            break
+        end = match.end()
+    return region_text(compact[:end]) if end else None
+
+
 def _delivery_region(text: str) -> str | None:
     """配送行开头的省市/区县部分；后面的地址与状态不算地区。"""
     head = re.split(r"[，,；;｜|]", text, maxsplit=1)[0].strip()
     head = re.sub(r"\s*(?:有货|现货|无货|缺货|不配送).*$", "", head).strip()
     match = re.match(r"^(.{2,}(?:省|自治区|市|区|县|旗))(?=[\s，,；;｜|]|$)", head)
-    if match is None:
-        return None
-    return region_text(match[1])
+    if match is not None and _STREET_MARKERS.search(match[1]) is None:
+        return region_text(match[1])
+    # 地区与街道之间没有分隔符（或地址本身以「3区」这类写法结尾）时，按区划名逐级读出地区。
+    return _region_chain(head)
 
 
 def _checked_address_has_stock(xml: str | None, requested: str) -> bool:

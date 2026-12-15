@@ -4242,7 +4242,12 @@ def test_verify_price_gives_one_shot_jd_order_for_a_district_level_region(row):
     assert "配送至" in purchase["next_action"] and "包邮" in purchase["next_action"]
 
 
-def test_verify_price_keeps_another_district_pending_with_the_page_region():
+@pytest.mark.parametrize("row", [
+    "浙江省杭州市西湖区 文三路88号，有货，包邮",
+    "浙江省杭州市西湖区文三路88号，有货，包邮",
+    "浙江省杭州市西湖区文一西路88号3区，有货，包邮",
+])
+def test_verify_price_keeps_another_district_pending_with_the_page_region(row):
     """区县与页面不一致时，待确认项要写出页面地区，而不是只说未核对到配送。"""
     from adapters.jd import JDAdapter
     from core.device import DeviceController
@@ -4254,7 +4259,7 @@ def test_verify_price_keeps_another_district_pending_with_the_page_region():
         "a9o": "已选中RTX3060 12G",
         "ae5": "¥2699",
         "ae9": "京东价",
-        "b5p": "浙江省杭州市西湖区 文三路88号，有货，包邮",
+        "b5p": row,
         "b60": "有货",
     }
     nodes = "".join(
@@ -4287,6 +4292,9 @@ def test_verify_price_keeps_another_district_pending_with_the_page_region():
     (pending,) = purchase["pending"]
     assert "delivery" in pending["missing"]
     assert "浙江省杭州市西湖区" in pending["checks"]["delivery"]
+    # 门牌与「3区」这类写法不能跟着进页面地区。
+    assert "文三路88号" not in pending["checks"]["delivery"]
+    assert "文一西路88号" not in pending["checks"]["delivery"]
     assert "余杭区" in purchase["next_action"]
 
 
