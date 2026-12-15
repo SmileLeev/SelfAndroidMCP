@@ -85,6 +85,21 @@ _STAGE_ACTIONS = {
     "evidence_stale": "证据已过期，请重新检索该商品，或用商品链接调用 verifyPrice 复核",
 }
 
+# 没有可回验链接时，这些阶段不能再建议调用 verifyPrice，只能重新检索定位。
+_STAGE_ACTIONS_NO_LINK = {
+    "missing_card_reference": (
+        "列表卡片缺少可定位引用，且未读到可回验的商品链接；"
+        "需重新检索该商品并定位卡片后再核价"
+    ),
+    "card_not_relocated": (
+        "未能重新定位列表卡片，且未读到可回验的商品链接；"
+        "需重新检索该商品并定位卡片后再核价"
+    ),
+    "verification_error": (
+        "核价读取失败，且未读到可回验的商品链接；需重新检索该商品后重试核价"
+    ),
+}
+
 
 def _valid_link(url: str | None) -> bool:
     """只有有效的 https 商品链接才能直接交给 verifyPrice 回验。"""
@@ -1870,12 +1885,9 @@ def classify_purchase(
                     next_action = specific or note
             else:
                 next_action = _STAGE_ACTIONS.get(stage)
-                if stage == "missing_card_reference" and not _revalidatable_link(product):
-                    # 没有可回验的链接时 verifyPrice 无从调用，只能重新检索定位卡片。
-                    next_action = (
-                        "列表卡片缺少可定位引用，且未读到可回验的商品链接；"
-                        "需重新检索该商品并定位卡片后再核价"
-                    )
+                if not _revalidatable_link(product) and stage in _STAGE_ACTIONS_NO_LINK:
+                    # 没有链接时 verifyPrice 无从调用，改为重新检索定位卡片。
+                    next_action = _STAGE_ACTIONS_NO_LINK[stage]
             pending.append(
                 PurchaseCandidate(
                     product=product,

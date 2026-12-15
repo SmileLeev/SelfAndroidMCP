@@ -2321,6 +2321,26 @@ def test_missing_card_reference_without_a_link_asks_to_relocate_the_card() -> No
     assert "verifyPrice" not in (candidate.next_action or "")
 
 
+@pytest.mark.parametrize(
+    "stage", ["missing_card_reference", "card_not_relocated", "verification_error"]
+)
+def test_stage_without_a_link_never_asks_to_call_verify_price(stage: str) -> None:
+    """没有可回验链接时，任何阶段的下一步都不能让调用方去调用 verifyPrice。"""
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="测试商品",
+        specifications={"verification_stage": stage},
+    )
+    _, result = classify_purchase([product], PurchaseRequirements(), [])
+
+    (candidate,) = result.pending
+    action = candidate.next_action or ""
+    assert "重新检索" in action
+    assert "verifyPrice" not in action
+
+
 def _stock_action_probe(quantity: int):
     """已核实规格、配送与总价，只缺库存状态时的 3060 报价。"""
     from models.product import ProductDetail
