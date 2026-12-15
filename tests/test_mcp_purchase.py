@@ -2388,6 +2388,84 @@ def test_taobao_does_not_close_unrelated_pages_when_the_panel_is_missing():
     assert driver.clicks == []
 
 
+def test_verify_price_orders_the_3060_after_a_slow_route_and_a_popup():
+    """冷启动打开链接：先停在搜索页、详情页又弹窗时，一次调用仍给出可下单建议。"""
+    from core.adb import ActivityIntent
+    from services.search import SearchService
+
+    adapter, device = _taobao_rtx3060_page("杭州市 西湖区", "文三路测试街道88号")
+    # 用适配器真实的规格面板打开逻辑，覆盖详情页弹窗挡入口的情形。
+    del adapter._open_sku_panel
+    device._sleep = lambda _: None
+    package = "com.taobao.taobao"
+    popup = (
+        '<hierarchy><node text="关闭" clickable="true" bounds="[500,280][580,320]" />'
+        "</hierarchy>"
+    )
+    entry = (
+        '<hierarchy><node content-desc="共29款" clickable="true" '
+        'bounds="[700,1000][1000,1080]" /></hierarchy>'
+    )
+    state = {"polls": 0, "detail": False, "panel": False}
+    driver = device.driver
+    driver.xml = popup
+
+    def click(x: int, y: int) -> None:
+        driver.clicks.append((x, y))
+        if (x, y) == (540, 300):
+            driver.xml = entry
+        elif (x, y) == (850, 1040):
+            driver.xml = "<hierarchy />"
+            state["panel"] = True
+
+    driver.click = click
+    device.view_uri = lambda *_: True
+
+    def foreground_intent():
+        state["polls"] += 1
+        state["detail"] = state["polls"] >= 3
+        activity = (
+            "com.taobao.taobao.TTDetailActivity" if state["detail"]
+            else "com.taobao.search.sf.MainSearchResultActivity"
+        )
+        return ActivityIntent(
+            "record", package, activity, "http://item.taobao.com/item.htm?id=123"
+        )
+
+    device.foreground_intent = foreground_intent
+    detail_page = adapter.get_purchase_detail
+    adapter.get_purchase_detail = lambda: (
+        detail_page() if state["detail"] else ProductDetail(platform="taobao", title="淘宝")
+    )
+    panel_ocr = adapter.perception.ocr
+    read_panel = panel_ocr.extract
+    panel_ocr.extract = lambda image: read_panel(image) if state["panel"] else ([], None)
+
+    service = SearchService({"taobao": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase["next_action"]
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["sku_option"] == "映众RTX3060 12G 黑金至尊随机发货"
+    assert (choice["total"], choice["shipping"]) == (2639.0, 0.0)
+    assert choice["delivery_region"] == "杭州市 西湖区"
+    # 先等进入详情（第 3 次前台），关弹窗后再点规格入口，最后才读面板与配送。
+    assert state["polls"] >= 3
+    assert driver.clicks[:2] == [(540, 300), (850, 1040)]
+
+
 def test_verify_price_waits_for_the_taobao_detail_before_reading_the_panel():
     """直链打开后前台还在搜索页时，进入详情再读，一次调用仍给出 3060 的可下单建议。"""
     from core.adb import ActivityIntent
