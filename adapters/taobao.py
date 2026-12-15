@@ -535,6 +535,9 @@ class TaobaoAdapter(BaseShoppingAdapter):
                 + (f" {models[0][2].upper()}" if models[0][2] else ""),
                 "显存": f"{models[0][3]}GB",
             }
+            if brand := gpu_board_brand(line.text):
+                # 同一 12G 有多个品牌行时，purchase.sku.品牌 要能定位到对应那一行。
+                attributes["品牌"] = brand
             if sku_attributes_match(target, attributes):
                 matches.append(bounds)
         if len(matches) != 1:
