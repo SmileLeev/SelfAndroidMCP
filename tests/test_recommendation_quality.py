@@ -370,6 +370,29 @@ def test_taobao_delivery_confirms_a_region_written_on_the_street_line():
     )
 
 
+def test_taobao_reads_a_panel_left_open_by_a_previous_step():
+    """上一次操作把规格面板留在打开状态时，仍按面板读价、库存与配送，并在读完关闭。"""
+    from models.product import ProductDetail
+
+    adapter, _ = _taobao_visual_page("杭州市 西湖区", "文三路测试街道88号")
+    adapter._open_sku_panel = lambda: False
+    closed = []
+    adapter.back_to_list = lambda: closed.append(True)
+    adapter.set_purchase_region("杭州市西湖区")
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡",
+    )
+
+    detail, skus = adapter.read_purchase_offer()
+
+    (sku,) = skus
+    assert (sku.price, sku.price_verified) == (2639.0, True)
+    assert detail.shipping == 0.0
+    assert detail.purchase_evidence["delivery"].status == "confirmed"
+    # 面板已在打开状态，读完仍按已打开处理，交给回列表步骤关闭。
+    assert closed == [True]
+
+
 def test_taobao_delivery_restores_the_page_when_the_address_sheet_loses_its_title():
     """地址弹层已弹出但没读到标题时，仍要返回详情页，不能让后续候选停在错误页面。"""
     from models.product import ProductDetail

@@ -504,10 +504,13 @@ class TaobaoAdapter(BaseShoppingAdapter):
         self._assert_no_manual(tree)
         try:
             skus = self._parse_skus(tree, strict=True)
-            if (skus and prefix is None) or self.perception is None or not opened:
+            if (skus and prefix is None) or self.perception is None:
                 return detail, skus
             image = self.device.screenshot()
             lines, error = self.perception.ocr.extract(image)
+            if not opened and not error and _sku_panel_header(lines) is not None:
+                # 上一次操作可能把规格面板留在打开状态；读到面板标题就按已打开处理，读完统一关闭。
+                opened = True
             selected = None if error else _visual_gpu_sku(image, lines)
             if prefix and (selected is None or not sku_option_matches(selected.sku_id, prefix)):
                 if not error and self._select_visible_option(lines, prefix, detail.product_id):
