@@ -467,6 +467,14 @@ _COUNT_STRUCTURE = re.compile(
     rf")(?!套)"
 )
 
+# 变体字段里只有写成「2件装」「5双装」这类包装后缀时，才说明一份规格的件数；
+# 「风扇数量：2个」「CUDA核心：3584个」写的是商品参数，不是包装件数。
+_PACK_SUFFIX_COUNT = re.compile(
+    rf"(?:{_NUMBER}|[{_CN_NUMBER_CHARS}]+)\s*(?:"
+    rf"{'|'.join(sorted(_MULTIPLIER_UNITS | {'双', '对'}, key=len, reverse=True))}"
+    rf")装"
+)
+
 # 组合包装里明显处于外层的计量单位，用于判断「2盒×12瓶」的阅读顺序。
 _OUTER_UNITS = {"箱", "盒", "提", "桶", "件"}
 
@@ -3080,6 +3088,18 @@ def _approximate_unit(value: str) -> bool:
     return any(word in unit for word in _APPROX_WORDS)
 
 
+# 「约1.2kg」「500g左右」「约242mm」整格只写了一个带约数的计量值。
+_APPROXIMATE_MEASURE = re.compile(rf"^\s*{_NUMBER}\s*(?P<unit>{_UNIT})\s*$")
+_APPROX_STRIP = re.compile(r"大约|大概|左右|上下|以内|以上|约")
+
+
+def _approximate_measure_only(text: str) -> bool:
+    """约数只修饰重量或尺寸时是商品规格说明，读不出的是件数而非这份规格的件数。"""
+    stripped = _APPROX_STRIP.sub("", unicodedata.normalize("NFKC", text)).strip()
+    match = _APPROXIMATE_MEASURE.fullmatch(stripped)
+    return match is not None and match["unit"].strip().casefold() in _UNITS
+
+
 def _added_quantity_structure(text: str) -> bool:
     """相加的多段都写了数量时，读不出求和规则也不能回退成一份一件。"""
     normalized = _AMOUNT_DESCRIPTOR.sub(
@@ -4010,7 +4030,7 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             # 「整箱数量：24瓶」「装箱数：24瓶」同时说明箱内件数与整箱出售。
             parsed.append(label)
             whole_box = True
-        elif _COUNT_STRUCTURE.search(unicodedata.normalize("NFKC", text)):
+        elif _PACK_SUFFIX_COUNT.search(unicodedata.normalize("NFKC", text)):
             # 「尺码：XL 2件装」「颜色分类：白色3双装」在变体字段里写明了包装件数，
             # 一份规格就是该件数，不能按一份一件猜测。件套仍按套装说明处理。
             parsed.append(label)
@@ -4086,6 +4106,10 @@ def _unreadable_labels(sku: SKU) -> list[str]:
         ):
             # 「约500张」「500张左右」会被解析成带修饰语的非计量单位，同样不可换算；
             # 多项相加读不出求和规则时也不能按一件猜测。
+            if _approximate_measure_only(text):
+                # 「重量：约1.2kg」「尺寸：242mm左右」只是商品重量或尺寸的约数，
+                # 不决定一份规格的件数。
+                continue
             if parsed is None or not _physical_unit(parsed.unit):
                 labels.append(text)
         elif parsed is None and _COUNT_STRUCTURE.search(
@@ -4824,10 +4848,10 @@ def _descriptor_only(sku: SKU) -> bool:
         if (
             base not in _LABEL_KEYS
             and base not in _EXTRA_AMOUNT_KEYS
-            and not _COUNT_STRUCTURE.search(normalized)
+            and not _PACK_SUFFIX_COUNT.search(normalized)
             and not _added_quantity_structure(text)
         ):
-            # 「显存：12GB」这类字段不参与包装量，也不影响重量说明的判断。
+            # 「显存：12GB」「风扇数量：2个」这类字段不参与包装量，也不影响重量说明的判断。
             continue
         label = _parse_label(text)
         if label is None:

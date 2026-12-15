@@ -2367,6 +2367,69 @@ def test_verify_price_switches_to_the_requested_12g_when_the_page_defaults_to_8g
     assert len(driver.clicks) == 2
 
 
+def test_verify_price_reads_a_full_rtx3060_spec_panel_as_one_card(monkeypatch):
+    """显卡参数面板混着尺寸、重量与风扇数时，一次核价仍给出按张下单的建议。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+    detail = ProductDetail(
+        platform="taobao",
+        title="七彩虹RTX3060 12G 战斧 台式机独立显卡",
+        shop_name="七彩虹官方旗舰店",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        specifications={"delivery_region": "杭州市 西湖区"},
+        purchase_evidence={"delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    skus = [
+        SKU(
+            sku_id="3060-12g",
+            attributes={
+                "型号": "RTX 3060",
+                "显存": "12GB",
+                "显存位宽": "192bit",
+                "核心频率": "1320-1777MHz",
+                "风扇数量": "2个",
+                "CUDA核心": "3584个",
+                "产品尺寸": "242×112×40mm",
+                "重量": "约1.2kg",
+                "包装清单": "显卡×1 说明书×1 保修卡×1",
+            },
+            selected=True,
+            available=True,
+            price=2639,
+            price_verified=True,
+        )
+    ]
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (detail, skus))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    assert not purchase["pending"]
+    (choice,) = purchase["choices"]
+    assert (choice["packages"], choice["quantity"], choice["unit"]) == (1, 1.0, "张")
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+    assert "共 1 张" in purchase["next_action"]
+
+
 def test_verify_price_reports_the_selected_sku_of_a_pdd_group_offer():
     """拼多多直链核价读到唯一已选规格后，仍按拼团价与配送缺口给出可执行的下一步。"""
     from adapters.pdd import PDDAdapter
