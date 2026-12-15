@@ -537,6 +537,24 @@ def verification_priority(
     return (-exact, -hints, price is None, price if price is not None else math.inf)
 
 
+_CONDITION_MARKERS = (("used", ("二手",)), ("new", ("全新",)))
+_NEGATED_MARKERS = "非不无没"
+
+
+def _stated_condition(text: str) -> tuple[str, str] | None:
+    """页面原文写明新旧时返回（状态，原文标记），两种说法同时出现或只有否定写法时读不出。"""
+    text = unicodedata.normalize("NFKC", text)
+    stated: dict[str, str] = {}
+    for value, markers in _CONDITION_MARKERS:
+        for marker in markers:
+            for match in re.finditer(marker, text):
+                # 「非二手」「不是全新」是否定写法，不能当作该状态的标记。
+                if match.start() and text[match.start() - 1] in _NEGATED_MARKERS:
+                    continue
+                stated.setdefault(value, marker)
+    return next(iter(stated.items())) if len(stated) == 1 else None
+
+
 def collect_purchase_evidence(
     product: Product, detail: ProductDetail, skus: list[SKU], request: PurchaseRequirements,
     *, card_relocated: bool = False,
@@ -598,6 +616,22 @@ def collect_purchase_evidence(
             product.specifications["verified_delivery_region"] = matched_region.strip()
             product.shipping = detail.shipping
     if request.condition:
+        stated = _stated_condition(" ".join(
+            [detail.title]
+            + [sku.sku_id for sku in skus if sku.selected is True and sku.sku_id]
+        ))
+        if "condition" not in evidence and stated is not None:
+            # 淘宝等页面没有新旧字段时，标题或已选规格写明「二手」「全新」也是页面原文证据。
+            observed, marker = stated
+            detail.specifications["condition"] = observed
+            evidence["condition"] = PurchaseEvidence(
+                status="confirmed", source=detail.data_source,
+                checked_at=detail.collected_at, observed=observed,
+                reason=(
+                    f"详情页原文写明「{marker}」，据此确认商品为"
+                    + ("二手" if observed == "used" else "全新")
+                ),
+            )
         condition_evidence = evidence.get("condition")
         observed = detail.specifications.get("condition")
         if condition_evidence and condition_evidence.status == "confirmed":

@@ -2172,7 +2172,7 @@ def _taobao_rtx3060_page(
 
 def _verify_rtx3060(
     adapter, device, region: str, quantity: int = 1,
-    sku: dict[str, str] | None = None,
+    sku: dict[str, str] | None = None, condition: str | None = None,
 ) -> dict:
     from core.adb import ActivityIntent
     from services.search import SearchService
@@ -2185,15 +2185,18 @@ def _verify_rtx3060(
     service = SearchService({"taobao": adapter})
     verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
                   if spec["name"] == "verifyPrice")
+    purchase = {
+        "sku": sku or {"型号": "RTX 3060", "显存": "12GB"},
+        "region": region,
+        "unit": "张",
+        "quantity": quantity,
+    }
+    if condition is not None:
+        purchase["condition"] = condition
     return verify({
         "platform": "taobao",
         "productUrl": "https://item.taobao.com/item.htm?id=123",
-        "purchase": {
-            "sku": sku or {"型号": "RTX 3060", "显存": "12GB"},
-            "region": region,
-            "unit": "张",
-            "quantity": quantity,
-        },
+        "purchase": purchase,
     })
 
 
@@ -2225,6 +2228,40 @@ def test_verify_price_gives_one_shot_rtx3060_order_with_the_verified_option():
         "约合 ¥2639.00/张",
     ):
         assert needle in action
+
+
+def test_verify_price_orders_the_used_3060_stated_in_the_detail_title():
+    """标准商品是二手时，详情标题写着「二手」也能一次给出可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        title="二手 多品牌 RTX3060 12G 随机发货 显卡",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区", condition="used")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase["next_action"]
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["condition"] == "used"
+    assert (choice["total"], choice["shipping"]) == (2639.0, 0.0)
+    assert purchase["next_action"].startswith("按已核实报价下单")
+
+
+def test_verify_price_excludes_a_used_3060_when_new_was_requested():
+    """标题写着「二手」的报价按采购条件「全新」直接排除，而不是留在待确认。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        title="二手 多品牌 RTX3060 12G 随机发货 显卡",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区", condition="new")
+
+    assert result["purchase"]["status"] == "empty"
+    assert not result["purchase"]["pending"]
+    (item,) = result["excluded"]
+    assert item["reason"] == "purchase:condition"
+    assert item["evidence_reasons"]["condition"] == "详情页标注商品为二手，与采购条件「全新」不符"
 
 
 def test_stdio_verify_price_returns_the_one_shot_3060_order():

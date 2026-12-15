@@ -3352,6 +3352,151 @@ def test_condition_mismatch_names_the_observed_state() -> None:
     assert item.evidence_reasons["condition"] == "详情页标注商品为二手，与采购条件「全新」不符"
 
 
+def _condition_probe(title: str, requested: str | None, *, field: str | None = None):
+    """同一份已核实的 3060 报价，只改详情标题与页面新旧字段。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+
+    detail = ProductDetail(
+        platform="taobao", title=title, product_id="123", shipping=0,
+        product_url="https://item.taobao.com/item.htm?id=123",
+        specifications={"delivery_region": "上海市 浦东新区"},
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("delivery", "link")
+        },
+    )
+    if field is not None:
+        detail.specifications["condition"] = field
+        detail.purchase_evidence["condition"] = PurchaseEvidence(
+            status="confirmed", checked_at=now_cn(),
+        )
+    sku = SKU(
+        sku_id="多品牌 RTX3060 12G 随机发货",
+        attributes={"型号": "RTX 3060", "显存": "12GB"},
+        selected=True, available=True, price=2148, price_verified=True,
+    )
+    request = PurchaseRequirements(
+        sku={"型号": "RTX 3060", "显存": "12GB"}, region="上海市 浦东新区",
+        unit="张", condition=requested,
+    )
+    product = Product(platform="taobao", title=title, product_id="123")
+    return product, detail, sku, request
+
+
+def test_used_marker_in_the_detail_title_confirms_the_used_condition() -> None:
+    """淘宝详情标题写着「二手」时，二手采购条件也能一次给出可下单建议。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "耕升 GeForce RTX 3060 12GB 追风 电竞显卡 二手", "used",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert not result.pending
+    (choice,) = result.choices
+    assert choice.condition == "used"
+    assert choice.total == 2148
+    assert result.next_action.startswith("按已核实报价下单")
+
+
+def test_used_marker_in_the_detail_title_rejects_a_new_request() -> None:
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "耕升 GeForce RTX 3060 12GB 追风 电竞显卡 二手", "new",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+
+    assert not verified and not result.pending
+    (item,) = excluded
+    assert item.reason == "purchase:condition"
+    assert item.evidence_reasons["condition"] == "详情页标注商品为二手，与采购条件「全新」不符"
+
+
+def test_a_title_naming_both_states_stays_pending() -> None:
+    """标题同时出现「二手」与「全新」时读不出确定的新旧状态，仍留在待确认。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "二手 全新未拆封 RTX3060 12G 显卡", "used",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (pending,) = result.pending
+    assert pending.missing == ["condition"]
+    assert pending.checks["condition"] == "在详情页确认商品新旧状态"
+
+
+def test_negated_used_marker_keeps_the_new_condition() -> None:
+    """「非二手」不算二手标记，标题写明全新时按全新核实。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "非二手 全新 RTX3060 12G 显卡 台式机", "new",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "new"
+
+
+def test_page_condition_field_wins_over_the_title() -> None:
+    """页面控件已给出新旧字段时，以该字段为准，不用标题改写结论。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "二手 RTX3060 12G 显卡 台式机", "new", field="new",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "new"
+
+
+def test_used_marker_in_the_selected_option_confirms_the_used_condition() -> None:
+    """标题没写新旧、只有已选规格行写着「二手」时同样按页面原文核实。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe("RTX3060 12G 显卡 台式机", "used")
+    sku.sku_id = "二手 多品牌 RTX3060 12G 随机发货"
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "used"
+
+
+def test_title_and_option_naming_different_states_stays_pending() -> None:
+    """标题写全新、已选规格写二手时两种说法冲突，仍留在待确认。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe("全新 RTX3060 12G 显卡 台式机", "new")
+    sku.sku_id = "二手 多品牌 RTX3060 12G 随机发货"
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified
+    (pending,) = result.pending
+    assert pending.missing == ["condition"]
+    assert pending.checks["condition"] == "在详情页确认商品新旧状态"
+
+
 def test_purchase_promotions_respect_eligibility_threshold_and_no_implicit_stacking() -> None:
     from datetime import timedelta
 
