@@ -135,6 +135,12 @@ def _missing_action(
         if "identity" in link_keys:
             return "用商品链接调用 verifyPrice 复核是否为同一商品"
         return "用商品链接调用 verifyPrice 复核该商品"
+    if missing == {"total"}:
+        # 总价缺的是页面上某一类具体证据（条件价资格、运费或单件数量）时，
+        # 直接引用该证据的复核说明，不再让用户重新核对已经核实的件数与运费。
+        recorded = product.purchase_evidence.get("total")
+        if recorded is not None and recorded.reason:
+            return recorded.reason
     if missing == {"delivery", "total"}:
         if request.region is None:
             return "在 purchase.region 指定收货地区后重试"
@@ -880,7 +886,7 @@ def collect_purchase_evidence(
                 ):
                     checks.append(f"页面展示「{label}」价，需确认该价格是否适用及能否单独下单")
                 elif isinstance(label, str) and any(
-                    term in label for term in ("PLUS", "会员", "新人", "券", "加补")
+                    term in label for term in ("PLUS", "会员", "新人", "券", "加补", "补贴")
                 ):
                     checks.append(f"核实当前账号能否使用「{label}」，或读取普通售价")
                 else:

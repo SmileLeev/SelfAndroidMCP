@@ -2652,6 +2652,33 @@ def test_verify_price_labels_a_subsidy_panel_written_as_two_lines():
     assert prices["price_label"] == "平台加补后"
 
 
+def test_verify_price_names_the_platform_subsidy_eligibility_as_the_next_step():
+    """面板只写「平台补贴后」价时，唯一下一步点名补贴资格，不再要求重核已核实的件数与运费。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号",
+        split_price=True, price_label="平台补贴后",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert pending["missing"] == ["total"]
+    prices = pending["product"]["specifications"]["observed_sku_prices"]
+    assert prices["price_label"] == "平台补贴后"
+    assert prices["prominent_price"] == "¥2639"
+    action = "核实当前账号能否使用「平台补贴后」，或读取普通售价"
+    assert pending["checks"]["total"] == action
+    assert pending["next_action"] == (
+        f"详情已打开但证据不完整，请按 checks 补齐后重新核价：{action}"
+    )
+    # 汇总的下一步同样点名补贴资格；件数与配送已经核实，不再要求重新核对。
+    assert action in purchase["next_action"]
+    assert "核对所需件数" not in purchase["next_action"]
+
+
 def test_verify_price_orders_the_thousands_separator_price_of_a_3060_panel():
     """面板把价格写成「¥2,639」时，仍按同一个 2639 元核出可下单建议。"""
     adapter, device = _taobao_rtx3060_page(

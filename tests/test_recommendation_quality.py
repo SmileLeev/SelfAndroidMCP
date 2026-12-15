@@ -3083,6 +3083,31 @@ def test_missing_identity_action_without_a_link_asks_for_a_new_scan() -> None:
     assert "用商品链接调用 verifyPrice" not in action
 
 
+def test_total_only_pending_uses_the_recorded_review_reason_as_the_next_step() -> None:
+    """只缺总价时，下一步引用页面给出的具体缺口，而不是笼统重核件数与运费。"""
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="映众RTX3060 12G 黑金至尊",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        purchase_evidence={
+            **_confirmed_purchase_evidence("identity", "link", "sku", "stock", "delivery"),
+            "total": PurchaseEvidence(
+                status="unknown", checked_at=now_cn(),
+                reason="核实当前账号能否使用「平台补贴后」，或读取普通售价",
+            ),
+        },
+    )
+
+    _, result = classify_purchase([product], PurchaseRequirements(), [])
+
+    (candidate,) = result.pending
+    assert candidate.missing == ["total"]
+    assert candidate.next_action == "核实当前账号能否使用「平台补贴后」，或读取普通售价"
+
+
 def test_purchase_offer_adopts_the_detail_title_and_shop() -> None:
     from models.product import ProductDetail
     from models.sku import SKU
