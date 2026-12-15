@@ -127,9 +127,14 @@ def _delivery_action(request: PurchaseRequirements) -> str:
     return "确认目标地区可配送并读取运费，或更换 purchase.region"
 
 
-def _quantity_action(request: PurchaseRequirements, product: Product) -> str:
+def _quantity_action(
+    request: PurchaseRequirements, product: Product, direct_verify: bool = False
+) -> str:
     """单件数量缺口的下一步；已按件计数的不再建议换单位，没有链接的不用 verifyPrice。"""
-    if _revalidatable_link(product):
+    if direct_verify:
+        # verifyPrice 已打开过该链接，这里只说要看什么，随后重新核价即可。
+        action = "在规格面板确认单件数量"
+    elif _revalidatable_link(product):
         action = "在规格面板确认单件数量后用 verifyPrice 复核"
     else:
         action = "在规格面板确认单件数量后重新检索该商品并核价"
@@ -138,15 +143,22 @@ def _quantity_action(request: PurchaseRequirements, product: Product) -> str:
     return action + "；也可改用按件计数的单位或省略 purchase.unit 按整份规格购买"
 
 
-def _link_action(product: Product) -> str:
+def _link_action(product: Product, direct_verify: bool = False) -> str:
     """链接或身份缺口的下一步；没有可回验的链接时先要求重新定位卡片。"""
+    if direct_verify:
+        if product.product_url:
+            return "换用能显示商品编号的标准商品链接后重新核价"
+        return "补充带商品编号的标准商品链接后重新核价"
     if _revalidatable_link(product):
         return "用商品链接调用 verifyPrice 复核该商品"
     return "重新检索该商品并定位卡片后再核价，或补充有效的 https 商品链接后用 verifyPrice 复核"
 
 
 def _composed_action(
-    missing: set[str], request: PurchaseRequirements, product: Product
+    missing: set[str],
+    request: PurchaseRequirements,
+    product: Product,
+    direct_verify: bool = False,
 ) -> str:
     """多类证据同时缺失时，按缺口逐项给出可执行动作，而不是不给下一步。"""
     keys = sorted(key for key in missing if key != "total")
@@ -161,9 +173,9 @@ def _composed_action(
         elif key == "delivery":
             action = _delivery_action(request)
         elif key in {"link", "identity"}:
-            action = _link_action(product)
+            action = _link_action(product, direct_verify)
         elif key == "quantity":
-            action = _quantity_action(request, product)
+            action = _quantity_action(request, product, direct_verify)
         else:
             action = _MISSING_KEY_ACTIONS.get(key)
         if action is not None and action not in actions:
@@ -172,11 +184,17 @@ def _composed_action(
 
 
 def _missing_action(
-    missing: set[str], request: PurchaseRequirements, product: Product
+    missing: set[str],
+    request: PurchaseRequirements,
+    product: Product,
+    direct_verify: bool = False,
 ) -> str | None:
     """只缺某一类证据时给出可直接执行的下一步，而不是笼统要求补齐。"""
     link_keys = missing - {"total"}
     if link_keys and link_keys <= {"link", "identity"}:
+        if direct_verify:
+            # 已经用链接打开过详情，缺的是页面上的编号，先换一个能显示编号的链接。
+            return _link_action(product, direct_verify)
         if "link" in link_keys and not _revalidatable_link(product):
             if product.product_url:
                 problem = f"商品链接「{product.product_url}」不是有效的 https 商品链接"
@@ -210,7 +228,7 @@ def _missing_action(
     if missing == {"promotion_eligibility"}:
         return "确认账户满足优惠条件后重试核价"
     if missing:
-        return _composed_action(missing, request, product)
+        return _composed_action(missing, request, product, direct_verify)
     return None
 
 
@@ -1525,7 +1543,9 @@ def classify_purchase(
                 )
             if stage in (None, "evidence_collected"):
                 # 详情已读完但证据不全时，在阶段说明后补充按缺口定制的动作。
-                specific = _missing_action(set(missing), request, product)
+                specific = _missing_action(
+                    set(missing), request, product, direct_verify
+                )
                 note = _STAGE_ACTIONS.get(stage)
                 if specific and note:
                     next_action = f"{note}：{specific}"

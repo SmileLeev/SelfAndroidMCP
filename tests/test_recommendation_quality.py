@@ -2794,6 +2794,50 @@ def test_missing_link_action_only_offers_verify_price_when_the_link_is_usable() 
     assert "用商品链接调用 verifyPrice" not in action
 
 
+def test_direct_verification_pending_actions_do_not_reference_verify_price_again() -> None:
+    """verifyPrice 的待确认动作只说先改看什么，不再让调用方再调一次自己。"""
+    from services.recommendation import classify_purchase
+
+    identity_gap = Product(
+        platform="taobao",
+        title="编号缺失",
+        product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+        actual_price=10,
+        purchase_evidence=_confirmed_purchase_evidence("sku", "stock", "delivery", "total"),
+    )
+    _, direct = classify_purchase(
+        [identity_gap], PurchaseRequirements(), [], direct_verify=True
+    )
+    action = direct.pending[0].next_action or ""
+    assert "换用能显示商品编号的标准商品链接" in action
+    assert "verifyPrice" not in action
+    assert "重新检索" not in action
+    _, searched = classify_purchase([identity_gap], PurchaseRequirements(), [])
+    assert "verifyPrice" in (searched.pending[0].next_action or "")
+
+    quantity_gap = Product(
+        platform="taobao",
+        title="数量缺失",
+        product_id="1",
+        product_url="https://item.taobao.com/item.htm?id=1",
+        actual_price=10,
+        purchase_evidence=_confirmed_purchase_evidence(
+            "identity", "sku", "stock", "delivery", "link", "total"
+        ),
+    )
+    _, direct = classify_purchase(
+        [quantity_gap], PurchaseRequirements(unit="张"), [], direct_verify=True
+    )
+    action = direct.pending[0].next_action or ""
+    assert "在规格面板确认单件数量" in action
+    assert "verifyPrice" not in action
+    _, searched = classify_purchase(
+        [quantity_gap], PurchaseRequirements(unit="张"), []
+    )
+    assert "verifyPrice" in (searched.pending[0].next_action or "")
+
+
 def test_multiple_missing_evidence_still_names_each_next_step() -> None:
     """同时缺数量、总价与售后时，也要逐项给出动作，而不是没有下一步。"""
     from services.recommendation import classify_purchase

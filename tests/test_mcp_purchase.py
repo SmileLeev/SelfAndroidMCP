@@ -1037,6 +1037,10 @@ def test_verify_price_url_without_detail_id_reports_the_missing_identity(monkeyp
     assert "详情页未读到商品编号" in pending["checks"]["identity"]
     assert "换用能显示商品编号的商品链接" in pending["checks"]["identity"]
     assert "已从输入链接打开详情" in pending["checks"]["link"]
+    # 已经用链接核过价，下一步只能是换链接后重新核价，不能再调一次 verifyPrice。
+    action = pending["next_action"]
+    assert "换用能显示商品编号的标准商品链接" in action
+    assert "verifyPrice" not in action
 
 
 def test_verify_price_url_keeps_the_input_link_when_the_detail_omits_it(monkeypatch):
