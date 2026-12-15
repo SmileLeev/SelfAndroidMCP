@@ -98,6 +98,9 @@ _STAGE_ACTIONS_NO_LINK = {
     "verification_error": (
         "核价读取失败，且未读到可回验的商品链接；需重新检索该商品后重试核价"
     ),
+    "evidence_stale": (
+        "证据已过期，且未读到可回验的商品链接；需重新检索该商品后再核价"
+    ),
 }
 
 
