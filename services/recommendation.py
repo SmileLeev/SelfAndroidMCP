@@ -1506,6 +1506,13 @@ def result_next_action(
                     if stock_limit is not None and request is not None
                     else None
                 ),
+                (
+                    # 还有候选没核过价时，「最低已核实价」不等于扫到的全部候选最低。
+                    "另有候选因核价次数用完未核价，提高 verify_limit 后重试"
+                    if coverage is not None
+                    and any(item.verify_budget_exhausted for item in coverage.values())
+                    else None
+                ),
                 # 已能下单时仍要说明哪个平台没检索完，避免把部分覆盖当成全平台比价。
                 blocked,
             )

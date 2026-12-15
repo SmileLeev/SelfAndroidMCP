@@ -4633,6 +4633,22 @@ def test_verified_advice_reports_a_platform_that_failed() -> None:
     assert "verifyPrice" in action
 
 
+def test_verified_advice_reports_candidates_left_unverified_by_the_verify_budget() -> None:
+    """核价次数用完时，「最低已核实价」不代表扫到的全部候选，必须说明。"""
+    from models.result import PurchaseCoverage
+    from services.recommendation import result_next_action
+
+    coverage = {
+        "taobao": PurchaseCoverage(
+            scanned=6, verify_attempts=2, stop_reason="no_more", verify_budget_exhausted=True
+        )
+    }
+    action = result_next_action("verified", [], [], coverage=coverage) or ""
+
+    assert "另有候选因核价次数用完未核价" in action
+    assert "verify_limit" in action
+
+
 def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> None:
     from models.result import ExcludedItem, PurchaseCandidate
     from services.recommendation import result_next_action

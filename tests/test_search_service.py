@@ -804,6 +804,85 @@ def test_purchase_search_converts_the_purchasable_packages_to_request_units() ->
     assert purchase.model_dump(mode="json")["stock_limit"] == 500
 
 
+def test_purchase_search_returns_a_complete_one_shot_order_for_the_rtx3060() -> None:
+    """一次 searchProducts 就要给出可直接照做的 3060 下单动作，而不是只给价格。"""
+    from models.recommendation import PurchaseEvidence, PurchaseRequirements
+
+    class Rtx3060Adapter(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao",
+                    title="映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
+                    product_id="123",
+                    source_ref="123",
+                    display_price=2639,
+                )
+            ]
+
+        def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+            when = now_cn()
+            detail = ProductDetail(
+                platform="taobao",
+                title="映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
+                shop_name="映众官方旗舰店",
+                product_id="123",
+                product_url="https://item.taobao.com/item.htm?id=123",
+                shipping=0,
+                specifications={"delivery_region": "浙江 杭州"},
+                purchase_evidence={
+                    "delivery": PurchaseEvidence(status="confirmed", checked_at=when),
+                    "link": PurchaseEvidence(status="confirmed", checked_at=when),
+                },
+            )
+            sku = SKU(
+                sku_id="rtx3060-12g",
+                attributes={"型号": "RTX 3060", "显存": "12G"},
+                price=2639,
+                available=True,
+                stock_count=5,
+                selected=True,
+                price_verified=True,
+            )
+            return detail, [sku]
+
+    service, _, _ = _service(Rtx3060Adapter("<hierarchy />"))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="RTX 3060 12G",
+            verify_limit=10,
+            purchase=PurchaseRequirements(
+                sku={"型号": "RTX 3060"}, quantity=1, unit="张",
+                region="浙江 杭州", max_total=3000,
+            ),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "verified"
+    # 覆盖情况随同一次调用返回，调用方不必再跑一轮才知道扫到哪、核价了几次。
+    assert purchase.coverage["taobao"].model_dump() == {
+        "scanned": 1, "verify_attempts": 1, "stop_reason": "no_more",
+        "verify_budget_exhausted": False,
+    }
+    assert [(stat.collected, stat.verified, stat.pages) for stat in result.stats] == [(1, 1, 1)]
+    action = purchase.next_action
+    for needle in (
+        "按已核实报价下单（淘宝·映众官方旗舰店）",
+        "页面未写明新旧状态，下单前请在详情页确认",
+        # 未读到面板文案时按已确认规格回显，仍能照着选项文字下单。
+        "选择「RTX 3060」、「12G」",
+        "购买 1 件（共 1 张）",
+        "页面显示可购 5 件",
+        "总价 ¥2639.00（包邮，配送至 浙江 杭州）",
+        "约合 ¥2639.00/张",
+        "商品链接 https://item.taobao.com/item.htm?id=123",
+    ):
+        assert needle in action
+    assert "重新核价" not in action
+
+
 def test_purchase_brand_filter_uses_the_verified_sku_attributes() -> None:
     from models.recommendation import PurchaseRequirements
 
