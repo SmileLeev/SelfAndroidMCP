@@ -2323,7 +2323,10 @@ def test_missing_card_reference_without_a_link_asks_to_relocate_the_card() -> No
 
 @pytest.mark.parametrize(
     "stage",
-    ["missing_card_reference", "card_not_relocated", "verification_error", "evidence_stale"],
+    [
+        "missing_card_reference", "card_not_relocated", "verification_error", "evidence_stale",
+        "manual_required", "interrupted", "opening_detail", "reading_detail",
+    ],
 )
 def test_stage_without_a_link_never_asks_to_call_verify_price(stage: str) -> None:
     """没有可回验链接时，任何阶段的下一步都不能让调用方去调用 verifyPrice。"""

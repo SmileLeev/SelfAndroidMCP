@@ -227,7 +227,9 @@ def test_purchase_manual_takeover_labels_remaining_candidates() -> None:
         if item.verification_stage == "manual_required"
     ]
     assert "resumeSearch" in (remaining.next_action or "")
-    assert "verifyPrice" in (remaining.next_action or "")
+    # 列表卡片没有可回验链接时，候选级兜底只能是重新检索，不能指向 verifyPrice。
+    assert "重新检索" in (remaining.next_action or "")
+    assert "verifyPrice" not in (remaining.next_action or "")
     assert "本轮未进入核价" not in (remaining.next_action or "")
     assert "人工完成平台验证" in (result.purchase.next_action or "")
 
@@ -256,7 +258,8 @@ def test_purchase_manual_takeover_points_at_resume_instead_of_retry() -> None:
     assert pending.verification_stage == "reading_detail"
     assert "resumeSearch" in (pending.next_action or "")
     assert "验证码" in (pending.next_action or "")
-    assert "verifyPrice" in (pending.next_action or "")
+    assert "重新检索" in (pending.next_action or "")
+    assert "verifyPrice" not in (pending.next_action or "")
     assert "resumeSearch" in (result.purchase.next_action or "")
 
 

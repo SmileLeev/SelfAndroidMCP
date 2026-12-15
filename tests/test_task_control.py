@@ -156,7 +156,8 @@ def test_paused_purchase_candidates_point_to_resume() -> None:
     ]
     assert len(interrupted) == 1
     assert "resumeSearch" in interrupted[0].next_action
-    assert "verifyPrice" in interrupted[0].next_action
+    assert "重新检索" in interrupted[0].next_action
+    assert "verifyPrice" not in interrupted[0].next_action
     assert "继续采集其余商品" in interrupted[0].next_action
 
 
