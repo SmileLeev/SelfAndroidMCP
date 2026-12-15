@@ -2049,6 +2049,7 @@ def test_verified_result_states_one_actionable_order() -> None:
         detail = ProductDetail(
             platform="taobao",
             title="抽纸整箱",
+            shop_name="示例旗舰店",
             product_id="900",
             product_url="https://item.taobao.com/item.htm?id=900",
             shipping=shipping,
@@ -2068,7 +2069,14 @@ def test_verified_result_states_one_actionable_order() -> None:
     assert (choice.packages, choice.quantity, choice.over_supply) == (2, 48.0, 23.0)
     action = paid.next_action or ""
     assert action.startswith("按已核实报价下单")
-    for needle in ("「500g/袋 2袋/盒 12盒/箱」", "购买 2 件", "超出需求 23 袋", "¥86.50"):
+    for needle in (
+        "（示例旗舰店）",
+        "「500g/袋 2袋/盒 12盒/箱」",
+        "购买 2 件",
+        "超出需求 23 袋",
+        "¥86.50",
+        "约合 ¥1.80/袋",
+    ):
         assert needle in action
     assert "含运费 ¥6.50" in action
 

@@ -910,7 +910,10 @@ def _coverage_action(coverage: dict[str, PurchaseCoverage] | None) -> str | None
 
 def _order_instruction(choice: PurchaseChoice) -> str:
     """把已核实报价写成一次可直接照做的下单动作。"""
-    parts = ["按已核实报价下单"]
+    head = "按已核实报价下单"
+    if choice.shop_name:
+        head += f"（{choice.shop_name}）"
+    parts = []
     if choice.sku:
         parts.append("选择" + "、".join(f"「{value}」" for value in choice.sku.values()))
     quantity = f"购买 {choice.packages} 件"
@@ -927,8 +930,11 @@ def _order_instruction(choice: PurchaseChoice) -> str:
         total += "（包邮）"
     if choice.applied_promotion:
         total += f"，已用优惠「{choice.applied_promotion}」减 ¥{choice.applied_discount:.2f}"
+    if choice.unit is not None and choice.unit_price:
+        digits = 2 if choice.unit_price >= 0.01 else 4
+        total += f"，约合 ¥{choice.unit_price:.{digits}f}/{choice.unit}"
     parts.append(total)
-    return "：".join([parts[0], "；".join(parts[1:])])
+    return "：".join([head, "；".join(parts)])
 
 
 def result_next_action(
