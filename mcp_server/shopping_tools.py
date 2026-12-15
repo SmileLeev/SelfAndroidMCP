@@ -4,6 +4,8 @@ from collections.abc import Callable
 from threading import Lock
 from urllib.parse import urlsplit
 
+from pydantic import ValidationError
+
 from adapters import build_adapter
 from adapters.base import BaseShoppingAdapter
 from adapters.douyin import resolve_douyin_product_url
@@ -69,6 +71,50 @@ def _lazy_service(factory: Callable[[], SearchService]) -> Callable[[], SearchSe
             return holder["service"]
 
     return get
+
+
+_PURCHASE_FIELD_HINTS = {
+    "sku": 'purchase.sku 需为规格键值对象，例如 {"显存": "12GB"}',
+    "sku_option_prefix": "purchase.sku_option_prefix 需为至少 8 个字符的字符串",
+    "required_title_terms": (
+        'purchase.required_title_terms 需为字符串列表，例如 ["RTX 3060"]'
+    ),
+    "quantity": "purchase.quantity 需为大于 0 的整数",
+    "unit": "purchase.unit 需为非空字符串，例如 张、袋、盒、克",
+    "max_total": "purchase.max_total 需为不小于 0 的数字（元）",
+    "region": "purchase.region 需为非空字符串，例如 上海市 浦东新区",
+    "condition": 'purchase.condition 只能是 "new" 或 "used"',
+    "service_tags": 'purchase.service_tags 需为字符串列表，例如 ["七天无理由"]',
+    "preferred_service_tags": "purchase.preferred_service_tags 需为字符串列表",
+    "scan_limit": "purchase.scan_limit 需为大于 0 的整数",
+    "max_pages": "purchase.max_pages 需为大于 0 的整数",
+    "verify_per_page": "purchase.verify_per_page 需为大于 0 的整数",
+    "timeout_seconds": "purchase.timeout_seconds 需为大于 0 的秒数",
+    "evidence_max_age_seconds": "purchase.evidence_max_age_seconds 需为大于 0 的秒数",
+}
+
+
+def _purchase_requirements(payload: object) -> PurchaseRequirements:
+    """把校验错误翻成可直接修改的字段说明，避免把原始报错抛给调用方。"""
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        raise ValueError('purchase 需为对象，例如 {"quantity": 25, "unit": "袋"}')
+    try:
+        return PurchaseRequirements.model_validate(payload)
+    except ValidationError as exc:
+        hints: list[str] = []
+        for error in exc.errors():
+            field = str(error["loc"][0]) if error["loc"] else ""
+            if error["type"] == "extra_forbidden":
+                hint = f"purchase.{field} 不是支持的采购条件字段"
+            else:
+                hint = _PURCHASE_FIELD_HINTS.get(
+                    field, f"purchase.{field} 取值不合法" if field else "purchase 取值不合法"
+                )
+            if hint not in hints:
+                hints.append(hint)
+        raise ValueError("；".join(hints) + "；请修正后重试") from None
 
 
 def tool_specs(
@@ -234,7 +280,7 @@ def tool_specs(
             url = arguments["productUrl"]
             if not isinstance(url, str) or "productRef" in arguments:
                 raise ValueError("标准商品链接和列表商品引用只能选其一")
-            request = PurchaseRequirements.model_validate(arguments.get("purchase"))
+            request = _purchase_requirements(arguments.get("purchase"))
             if platform == "douyin":
                 resolved = resolve_douyin_product_url(url)
                 if resolved is None:

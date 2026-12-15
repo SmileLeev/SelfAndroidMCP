@@ -29,6 +29,38 @@ def test_verify_price_url_rejects_unsupported_links_before_device_navigation(url
         verify({"platform": "taobao", "productUrl": url, "purchase": {}})
 
 
+@pytest.mark.parametrize(("purchase", "needles"), [
+    ({"quantity": 0}, ("purchase.quantity", "大于 0 的整数")),
+    ({"quantity": "abc"}, ("purchase.quantity", "大于 0 的整数")),
+    ({"max_total": -1}, ("purchase.max_total", "不小于 0")),
+    ({"region": ""}, ("purchase.region", "非空字符串")),
+    ({"unit": ""}, ("purchase.unit", "非空字符串")),
+    ({"service_tags": "七天无理由"}, ("purchase.service_tags", "字符串列表")),
+    ({"condition": "refurbished"}, ("purchase.condition", '"new"')),
+    ({"unknown_field": 1}, ("purchase.unknown_field", "不是支持的采购条件字段")),
+    ({"sku": ["a"], "quantity": -2}, ("purchase.sku", "purchase.quantity")),
+    ("not-a-dict", ("purchase 需为对象",)),
+])
+def test_verify_price_translates_invalid_purchase_terms(purchase, needles):
+    """非法采购条件要直接指出改哪个字段，且不初始化服务或访问手机。"""
+
+    def unexpected():
+        pytest.fail("非法采购条件不能初始化服务或访问手机")
+
+    verify = next(spec["handler"] for spec in tool_specs(unexpected, unexpected)
+                  if spec["name"] == "verifyPrice")
+    with pytest.raises(ValueError) as error:
+        verify({
+            "platform": "taobao",
+            "productUrl": "https://item.taobao.com/item.htm?id=123",
+            "purchase": purchase,
+        })
+    message = str(error.value)
+    for needle in needles:
+        assert needle in message
+    assert "validation error" not in message
+
+
 def test_verify_price_douyin_rejects_non_short_link_before_network_or_device(monkeypatch):
     from adapters import douyin
 
