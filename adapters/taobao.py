@@ -74,8 +74,25 @@ def _delivery_street(label: str) -> str | None:
     return terms[0] if terms else None
 
 
+_REGION_TOKEN = re.compile(r"[^\s\d，,。.、:：;；()（）]{2,8}?(?:省|自治区|市|区|县|旗)")
+
+
+def _region_prefix(text: str) -> str | None:
+    """街道前的省市/区县，如「张三 138… 上海市 浦东新区」里的行政区划。"""
+    matches = list(_REGION_TOKEN.finditer(text))
+    if not matches:
+        return None
+    end = matches[0].end()
+    for match in matches[1:]:
+        # 相邻行政区划之间只允许空白与分隔符，遇到「（近城市广场）」这类说明就停。
+        if text[end:match.start()].strip(" \u3000·-—|") != "":
+            break
+        end = match.end()
+    return region_text(text[matches[0].start():end])
+
+
 def _address_region(lines: list[OcrText], street: str) -> str | None:
-    """地址弹层里与配送摘要同一街道的唯一地址行，返回其上方的省市/区县行。"""
+    """地址弹层里与配送摘要同一街道的唯一地址行，返回该地址的省市/区县。"""
     headings = [line for line in lines if line.bounds and line.text.strip()
                 in {"收货地址", "选择收货地址", "选择地址"}]
     if len(headings) != 1:
@@ -84,7 +101,13 @@ def _address_region(lines: list[OcrText], street: str) -> str | None:
     matches = [line for line in rows if street in "".join(line.text.split())]
     if len(matches) != 1:
         return None
-    street_box = matches[0].bounds
+    matched = matches[0]
+    compact = "".join(matched.text.split())
+    street_at = compact.find(street)
+    # 地址行没有换行时，省市/区县与街道写在同一行、就在街道前面。
+    if street_at > 0 and (region := _region_prefix(compact[:street_at])) is not None:
+        return region
+    street_box = matched.bounds
     row_height = street_box[3] - street_box[1]
     preceding = [
         line for line in rows if 0 <= street_box[1] - line.bounds[3] <= row_height

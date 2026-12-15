@@ -174,7 +174,45 @@ def test_taobao_delivery_ignores_a_non_region_line_above_the_street():
     assert _address_region(lines, street) is None
 
 
-def _taobao_visual_page(region: str, street: str):
+@pytest.mark.parametrize(("address", "expected"), [
+    ("上海市 浦东新区 文三路测试街道88号", "上海市浦东新区"),
+    ("张三 13800000000 上海市 浦东新区 文三路测试街道88号", "上海市浦东新区"),
+    ("浙江省杭州市西湖区文三路测试街道88号", "浙江省杭州市西湖区"),
+    ("上海市 浦东新区 （近城市广场）文三路测试街道88号", "上海市浦东新区"),
+])
+def test_taobao_delivery_reads_the_region_from_a_one_line_address(address, expected):
+    """地址弹层把省市/区县与街道写在同一行时，仍要读出配送地区。"""
+    from adapters.taobao import _address_region
+    from perception.ocr import OcrText
+
+    street = "文三路测试街道88号"
+    lines = [
+        OcrText(text=text, confidence=0.99, bounds=bounds)
+        for text, bounds in [
+            ("收货地址", [430, 570, 650, 631]),
+            (address, [44, 830, 980, 873]),
+            ("上海市 浦东新区", [44, 1060, 451, 1098]),
+        ]
+    ]
+    assert _address_region(lines, street) == expected
+
+
+def test_taobao_delivery_ignores_a_one_line_address_without_a_region():
+    from adapters.taobao import _address_region
+    from perception.ocr import OcrText
+
+    street = "文三路测试街道88号"
+    lines = [
+        OcrText(text=text, confidence=0.99, bounds=bounds)
+        for text, bounds in [
+            ("收货地址", [430, 570, 650, 631]),
+            ("张江测试园区 3 号楼 " + street, [44, 830, 980, 873]),
+        ]
+    ]
+    assert _address_region(lines, street) is None
+
+
+def _taobao_visual_page(region: str, street: str, *, one_line: bool = False):
     """搭一组真实形态的淘宝 3060 规格面板与地址弹层 OCR 行。"""
     import io
 
@@ -204,11 +242,13 @@ def _taobao_visual_page(region: str, street: str):
         (f"{street} ⋯1 包邮 预计5小时内发货", [760, 400, 1070, 470]),
         ("立即购买", [400, 2250, 700, 2320]),
     ])
-    address = lines([
+    address_rows = [
         ("收货地址", [430, 570, 650, 631]),
-        (region, [44, 830, 450, 873]),
-        (street, [44, 893, 730, 942]),
-    ])
+        ((f"{region} {street}" if one_line else region), [44, 830, 750, 873]),
+    ]
+    if not one_line:
+        address_rows.append((street, [44, 893, 730, 942]))
+    address = lines(address_rows)
 
     class Driver(FakeDriver):
         def screenshot(self, path: str | None = None) -> bytes:
@@ -262,6 +302,40 @@ def test_taobao_delivery_confirms_the_requested_region(requested, observed):
     collect_purchase_evidence(product, detail, skus, request)
     assert product.purchase_evidence["delivery"].status == "confirmed"
     assert product.specifications["verified_delivery_region"] == observed
+
+
+def test_taobao_delivery_confirms_a_region_written_on_the_street_line():
+    """地址弹层只有一行「省市 区县 + 街道」时，配送仍要一次核到地区。"""
+    from models.product import ProductDetail
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    adapter, _ = _taobao_visual_page("上海市 浦东新区", "文三路测试街道88号", one_line=True)
+    adapter.set_purchase_region("上海市浦东新区")
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        purchase_evidence={"link": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+
+    detail, skus = adapter.read_purchase_offer()
+    assert detail.specifications["delivery_region"] == "上海市浦东新区"
+    assert detail.shipping == 0.0
+    assert detail.purchase_evidence["delivery"].status == "confirmed"
+
+    product = Product(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    request = PurchaseRequirements(
+        sku={"型号": "RTX 3060", "显存": "12GB"}, region="上海市浦东新区", unit="张",
+    )
+    collect_purchase_evidence(product, detail, skus, request)
+    verified, result = classify_purchase([product], request, [])
+    assert verified == [product]
+    (choice,) = result.choices
+    assert (choice.sku, choice.total, choice.delivery_region) == (
+        {"型号": "RTX 3060", "显存": "12GB"}, 2639, "上海市浦东新区",
+    )
 
 
 def test_taobao_delivery_keeps_a_mismatched_region_for_the_caller():
