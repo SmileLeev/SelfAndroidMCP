@@ -381,7 +381,8 @@ def tool_specs(
                         ),
                         coverage={
                             platform: PurchaseCoverage(
-                                scanned=1, verify_attempts=1, stop_reason="manual_required"
+                                scanned=1, pages=1, verify_attempts=1,
+                                stop_reason="manual_required",
                             )
                         },
                     ).model_dump(mode="json"),
@@ -455,7 +456,7 @@ def tool_specs(
                 )
             report.coverage = {
                 platform: PurchaseCoverage(
-                    scanned=1, verify_attempts=1, stop_reason="completed"
+                    scanned=1, pages=1, verify_attempts=1, stop_reason="completed"
                 )
             }
             return {

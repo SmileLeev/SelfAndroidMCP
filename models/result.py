@@ -108,6 +108,7 @@ class PurchaseCandidate(BaseModel):
 
 class PurchaseCoverage(BaseModel):
     scanned: int = 0
+    pages: int = 0
     verify_attempts: int = 0
     stop_reason: str | None = None
     verify_budget_exhausted: bool = False

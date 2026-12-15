@@ -1005,7 +1005,7 @@ def test_purchase_search_returns_a_complete_one_shot_order_for_the_rtx3060() -> 
     assert purchase.status == "verified"
     # 覆盖情况随同一次调用返回，调用方不必再跑一轮才知道扫到哪、核价了几次。
     assert purchase.coverage["taobao"].model_dump() == {
-        "scanned": 1, "verify_attempts": 1, "stop_reason": "no_more",
+        "scanned": 1, "pages": 1, "verify_attempts": 1, "stop_reason": "no_more",
         "verify_budget_exhausted": False,
     }
     assert [(stat.collected, stat.verified, stat.pages) for stat in result.stats] == [(1, 1, 1)]

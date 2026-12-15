@@ -247,6 +247,17 @@ def test_search_products_purchase_returns_the_one_shot_order_payload() -> None:
     assert result["stats"][0]["status"] == "completed"
 
 
+def test_verify_price_reports_the_scanned_page_in_coverage():
+    """一次直链核价也要在覆盖信息里说明读了几页，别让结果看起来像全量比价。"""
+    adapter, device = _taobao_rtx3060_page("杭州市 西湖区", "文三路测试街道88号")
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    coverage = result["purchase"]["coverage"]["taobao"]
+    assert (coverage["pages"], coverage["scanned"]) == (1, 1)
+    assert coverage["stop_reason"] == "completed"
+
+
 @pytest.mark.parametrize(("url", "platform"), [
     ("https://item.jd.com/123.html", "jd"),
     ("https://item.m.jd.com/product/123.html", "jd"),
@@ -345,7 +356,7 @@ def test_verify_price_returns_one_shot_verified_offer(monkeypatch):
     assert [product["product_id"] for product in result["products"]] == ["123"]
     assert not result["purchase"]["pending"]
     assert result["purchase"]["coverage"]["taobao"] == {
-        "scanned": 1, "verify_attempts": 1, "stop_reason": "completed",
+        "scanned": 1, "pages": 1, "verify_attempts": 1, "stop_reason": "completed",
         "verify_budget_exhausted": False,
     }
     (choice,) = result["purchase"]["choices"]
@@ -1380,7 +1391,7 @@ def test_verify_price_url_pending_offer_reports_the_next_step(monkeypatch):
     assert pending["verification_stage"] == "evidence_collected"
     assert "checks" in pending["next_action"]
     assert result["purchase"]["coverage"]["taobao"] == {
-        "scanned": 1, "verify_attempts": 1, "stop_reason": "completed",
+        "scanned": 1, "pages": 1, "verify_attempts": 1, "stop_reason": "completed",
         "verify_budget_exhausted": False,
     }
 
@@ -2814,7 +2825,7 @@ def test_stdio_verify_price_returns_the_one_shot_3060_order():
     assert purchase["status"] == "verified"
     assert not purchase["pending"] and not payload["excluded"]
     assert purchase["coverage"]["taobao"] == {
-        "scanned": 1, "verify_attempts": 1, "stop_reason": "completed",
+        "scanned": 1, "pages": 1, "verify_attempts": 1, "stop_reason": "completed",
         "verify_budget_exhausted": False,
     }
     (choice,) = purchase["choices"]

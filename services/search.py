@@ -114,6 +114,10 @@ class SearchService:
             products, platform_excluded, stat = self._search_platform(
                 adapter, params, active_resume, coverage.get(platform), timed_out
             )
+            if platform in coverage:
+                # 覆盖信息要说明实际读了几页，否则「已核实最低价」像全量比价结果；
+                # 续采时这里是本轮页数，与已计入的前序页数累加。
+                coverage[platform].pages += stat.pages
             all_products.extend(products)
             excluded.extend(platform_excluded)
             stats.append(stat)
@@ -312,6 +316,9 @@ class SearchService:
         if coverage is not None:
             coverage.verify_attempts = context.purchase_verify_attempts
             coverage.scanned = len(prior_products)
+            if resume_context is not None and context.page > 1:
+                # 续采时把暂停前已经读完的页数一并计入，覆盖信息才是整个任务的进度。
+                coverage.pages = context.page - 1
             for product in prior_products:
                 if record_id(product) not in persisted_ids or not product.purchase_evidence:
                     self._clear_purchase_evidence(product)

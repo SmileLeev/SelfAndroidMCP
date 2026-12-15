@@ -1826,6 +1826,7 @@ def test_purchase_search_scans_later_pages_independent_of_result_limit() -> None
     assert result.purchase is not None
     assert result.purchase.coverage["taobao"].model_dump() == {
         "scanned": 3,
+        "pages": 2,
         "verify_attempts": 2,
         "stop_reason": "max_pages",
         "verify_budget_exhausted": True,
@@ -8730,6 +8731,8 @@ def test_purchase_resume_keeps_verification_budget_after_later_page_failure() ->
     assert [product.product_id for product in resumed.products] == ["1"]
     assert resumed.purchase is not None
     assert resumed.purchase.coverage["taobao"].verify_attempts == 1
+    # 续采的覆盖信息要累计暂停前读过的页，不能只报本轮页数。
+    assert resumed.purchase.coverage["taobao"].pages == 2
     assert [offer.product.product_id for offer in resumed.purchase.pending] == ["2"]
     assert adapter.opened == 1
 
