@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from urllib.parse import urlsplit
 
@@ -26,11 +27,23 @@ _GPU = re.compile(
 )
 _CAPACITY = re.compile(r"(?<!\d)(\d{1,2})\s*GB?(?![A-Za-z0-9])", re.I)
 _GPU_MODEL = re.compile(r"RTX\s*(\d{4})(?:\s*(Ti|SUPER))?", re.I)
-_MONEY = re.compile(r"[¥￥]\s*(\d{1,7}(?:\.\d{1,2})?)")
+_MONEY = re.compile(
+    r"[¥￥]\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,7}(?:\.\d{1,2})?)"
+)
 _SUBSIDY_PRICE = re.compile(r"平台(?:加补|补贴)后\s*" + _MONEY.pattern)
 _REFERENCE_PRICE = re.compile(r"[|｜一—-]?\s*优惠前\s*" + _MONEY.pattern)
 _TAOBAO_FREE_DELIVERY = re.compile(r"[\s|｜]包邮\s+预计[^\n]{1,18}(?:发货|送达)\s*$")
 _CONDITIONAL_PRICE = re.compile(r"券|会员|补贴|新人|预估|到手|定金|尾款|拼团|限购|起购|低至")
+
+
+def _money_key(value: str | Decimal) -> Decimal | None:
+    """带千位分隔符的金额按同一数字比较，「¥2,639」与「2639」是同一报价。"""
+    if isinstance(value, Decimal):
+        return value
+    try:
+        return Decimal(value.replace(",", "").strip())
+    except (AttributeError, InvalidOperation):
+        return None
 
 
 def _delivery_street(label: str) -> str | None:
@@ -89,7 +102,8 @@ def _visual_outlined_sku(image, lines: list[OcrText], top: int, amount: str) -> 
             line for line in lines if line.bounds
             and -height * 0.25 <= line.bounds[0] - right <= height
             and min(line.bounds[3], y2) - max(line.bounds[1], y1) >= height * 0.65
-            and (match := _MONEY.fullmatch(line.text.strip())) and match[1] == amount
+            and (match := _MONEY.fullmatch(line.text.strip()))
+            and _money_key(match[1]) == _money_key(amount)
         ]
         if len(prices) != 1:
             continue
@@ -149,7 +163,10 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
     if panel is None:
         return None
     top, header = panel
-    prices = {match[1] for line in header if (match := _MONEY.fullmatch(line.text.strip()))}
+    prices = {
+        _money_key(match[1]) for line in header
+        if (match := _MONEY.fullmatch(line.text.strip()))
+    }
     if len(prices) != 1:
         subsidies = {
             match[1] for line in header if (match := _SUBSIDY_PRICE.fullmatch(line.text.strip()))
@@ -168,7 +185,9 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
                 continue
             models = list(_GPU.finditer(line.text))
             if (
-                len(models) != 1 or _MONEY.findall(line.text) != [option_price]
+                len(models) != 1
+                or [_money_key(value) for value in _MONEY.findall(line.text)]
+                != [option_price]
                 or _CAPACITY.findall(line.text) != [models[0][3]]
                 or re.search(r"[/／]\s*\d{4}", line.text)
             ):
@@ -361,7 +380,8 @@ class TaobaoAdapter(BaseShoppingAdapter):
             header = panel[1] if panel else []
             price_label = "淘宝规格面板单价" if selected.price_verified else "淘宝规格面板展示价"
             if not selected.price_verified and price and any(
-                (match := _SUBSIDY_PRICE.fullmatch(line.text.strip())) and match[1] == price[1]
+                (match := _SUBSIDY_PRICE.fullmatch(line.text.strip()))
+                and _money_key(match[1]) == _money_key(price[1])
                 for line in header
             ):
                 price_label = "平台加补后"

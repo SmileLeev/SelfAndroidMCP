@@ -2060,6 +2060,7 @@ def _taobao_rtx3060_page(
     region: str, street: str, option: str = "映众RTX3060 12G 黑金至尊随机发货",
     header: str | None = None,
     title: str = "映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
+    price: str = "¥2639",
 ):
     """真实形态的淘宝 RTX 3060 12G 规格面板、配送摘要与地址弹层。"""
     from PIL import Image
@@ -2081,11 +2082,11 @@ def _taobao_rtx3060_page(
 
     panel = lines([
         (header or option, [40, 560, 700, 640]),
-        ("¥2639", [120, 700, 420, 780]),
+        (price, [120, 700, 420, 780]),
         ("有货", [60, 800, 200, 860]),
         ("商品规格（29）", [20, 900, 400, 960]),
-        (f"{option} ¥2639", [30, 1000, 780, 1080]),
-        ("微星RTX3060Ti 8G ¥2639", [30, 1120, 780, 1200]),
+        (f"{option} {price}", [30, 1000, 780, 1080]),
+        (f"微星RTX3060Ti 8G {price}", [30, 1120, 780, 1200]),
         (f"{street} ⋯1 包邮 预计5小时内发货", [760, 400, 1070, 470]),
         ("立即购买", [400, 2250, 700, 2320]),
     ])
@@ -2219,6 +2220,21 @@ def test_verify_price_orders_the_3060_option_of_a_multi_model_page():
     assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
     assert "多型号可选" in (choice["title"] or "")
     assert f"选择「{option}」" in purchase["next_action"]
+
+
+def test_verify_price_orders_the_thousands_separator_price_of_a_3060_panel():
+    """面板把价格写成「¥2,639」时，仍按同一个 2639 元核出可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", price="¥2,639",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    (choice,) = purchase["choices"]
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+    assert "¥2639.00" in purchase["next_action"]
 
 
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():
