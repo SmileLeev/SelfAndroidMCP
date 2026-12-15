@@ -1243,6 +1243,7 @@ def result_next_action(
     coverage: dict[str, PurchaseCoverage] | None = None,
     request: PurchaseRequirements | None = None,
     stock_limit: int | None = None,
+    budget_floor: float | None = None,
 ) -> str | None:
     """按整体结果给出唯一下一步，避免只留下逐项原因。"""
     hidden_choices = (
@@ -1319,6 +1320,12 @@ def result_next_action(
             )
         elif key == "quantity":
             hint = _quantity_empty_hint(request)
+        elif key == "budget" and budget_floor is not None:
+            # 已核实的最低总价就是能一次下单的预算，直接给出要调整到的数值。
+            hint = (
+                f"所有已核实候选都超出预算；已核实最低总价 ¥{budget_floor:.2f}，"
+                f"可将 purchase.max_total 调整为 {budget_floor:.2f} 或以上后重试"
+            )
         elif key == "sku":
             hint = _sku_empty_hint(request)
         else:
@@ -1344,6 +1351,7 @@ def classify_purchase(
 
     verified: list[Product] = []
     pending: list[PurchaseCandidate] = []
+    budget_floor: float | None = None
     now = datetime.now(UTC)
 
     def preferred(product: Product) -> list[str]:
@@ -1426,9 +1434,12 @@ def classify_purchase(
                 key: _rejection_text(key, evidence) for key in rejected if key != "budget"
             }
             if "budget" in rejected:
+                price = product.actual_price
                 evidence_reasons["budget"] = (
                     f"已核实总价 ¥{product.actual_price:.2f} 超过预算 ¥{request.max_total:.2f}"
                 )
+                if price is not None and (budget_floor is None or price < budget_floor):
+                    budget_floor = price
             excluded.append(
                 ExcludedItem(
                     product_ref=product.source_ref,
@@ -1581,6 +1592,7 @@ def classify_purchase(
     next_action = result_next_action(
         status, pending, excluded, request=request,
         stock_limit=observed_stock_limit(products, request),
+        budget_floor=budget_floor,
     )
     if status == "verified":
         # 已能一次下单时，把首条报价写成可直接照做的动作，再附上未展示项的提示。
@@ -1592,4 +1604,5 @@ def classify_purchase(
         pending=pending,
         choices=choices,
         next_action=next_action,
+        budget_floor=budget_floor,
     )

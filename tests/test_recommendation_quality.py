@@ -4047,6 +4047,79 @@ def test_over_budget_offer_explains_observed_and_allowed_totals() -> None:
     assert "purchase.max_total" in result.next_action
 
 
+def test_empty_budget_hint_names_the_lowest_verified_total() -> None:
+    """全部超预算时，空结果直接给出已核实的最低总价，按它调预算即可下单。"""
+    from services.recommendation import classify_purchase
+
+    def offer(title: str, price: float) -> Product:
+        return Product(
+            platform="taobao",
+            title=title,
+            actual_price=price,
+            product_url="https://example.com/item",
+            purchase_evidence={
+                key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+                for key in ("identity", "sku", "stock", "delivery", "link", "total")
+            },
+        )
+
+    excluded = []
+    verified, result = classify_purchase(
+        [offer("超预算一", 15), offer("超预算二", 12)],
+        PurchaseRequirements(max_total=10),
+        excluded,
+    )
+
+    assert not verified and result.status == "empty"
+    assert result.budget_floor == 12
+    assert "已核实最低总价 ¥12.00" in result.next_action
+    assert "12.00 或以上" in result.next_action
+    assert "可提高 purchase.max_total 后重试" not in result.next_action
+
+
+def test_budget_floor_ignores_offers_waiting_for_a_discount() -> None:
+    """待确认优惠价的候选没有被排除，不能把它当成需要提高预算的下限。"""
+    from models.recommendation import PurchasePriceBreakdown
+    from services.recommendation import classify_purchase
+
+    evidence = {
+        key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+        for key in ("identity", "sku", "stock", "delivery", "link", "total")
+    }
+    discounted = Product(
+        platform="taobao",
+        title="优惠待确认",
+        actual_price=20,
+        product_url="https://example.com/item",
+        purchase_evidence=evidence,
+        purchase_price=PurchasePriceBreakdown(
+            packages=1,
+            quantity=1,
+            unit=None,
+            subtotal=20,
+            shipping=0,
+            base_total=20,
+            conditional_totals={"会员价": 10},
+        ),
+    )
+    too_expensive = Product(
+        platform="taobao",
+        title="只超预算",
+        actual_price=30,
+        product_url="https://example.com/item",
+        purchase_evidence=evidence,
+    )
+
+    excluded = []
+    verified, result = classify_purchase(
+        [discounted, too_expensive], PurchaseRequirements(max_total=12), excluded
+    )
+
+    assert not verified
+    assert [item.reason for item in excluded] == ["purchase:budget"]
+    assert result.budget_floor == 30
+
+
 def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> None:
     from models.result import ExcludedItem, PurchaseCandidate
     from services.recommendation import result_next_action

@@ -523,6 +523,33 @@ def test_purchase_price_filter_uses_the_verified_offer_total() -> None:
     assert [item.reason for item in result.excluded] == ["price_above_max"]
 
 
+def test_empty_purchase_result_names_the_budget_that_would_buy() -> None:
+    """全部超预算时直接给出已核实最低总价，省掉一轮猜预算的试算。"""
+    from models.recommendation import PurchaseRequirements
+
+    service, _, _ = _service(_verified_offer_adapter([
+        ("1199", "A4打印纸 80g 甲店", 120, 120, None),
+        ("1201", "A4打印纸 80g 乙店", 150, 150, None),
+    ]))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            verify_limit=10,
+            purchase=PurchaseRequirements(
+                sku={"规格": "A4"}, region="测试地区", max_total=100,
+            ),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "empty"
+    assert purchase.budget_floor == 120
+    assert "已核实最低总价 ¥120.00" in purchase.next_action
+    assert "purchase.max_total" in purchase.next_action
+    assert purchase.model_dump(mode="json")["budget_floor"] == 120
+
+
 def test_verified_purchase_keeps_the_one_shot_order_instruction() -> None:
     """采购检索已核实后同样要给一次执行就够用的下单动作，而不是只留下报价。"""
     from models.recommendation import PurchaseRequirements

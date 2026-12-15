@@ -150,6 +150,7 @@ class SearchService:
                 coverage,
                 request=params.purchase,
                 stock_limit=observed_stock_limit(all_products, params.purchase),
+                budget_floor=purchase.budget_floor,
             )
             if purchase.status == "verified" and purchase.choices:
                 # 截断后重算提示会丢掉下单动作，这里按保留的首条报价重新写回。

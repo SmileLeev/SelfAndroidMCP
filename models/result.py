@@ -149,12 +149,15 @@ class PurchaseResult(BaseModel):
     coverage: dict[str, PurchaseCoverage] = Field(default_factory=dict)
     choices: list[PurchaseChoice] = Field(default_factory=list)
     next_action: str | None = None
+    # 因超预算被排除的候选里已核实的最低总价，用于给出可直接调整到的预算。
+    budget_floor: float | None = None
 
     @model_serializer(mode="wrap")
     def _omit_missing_action(self, handler):
         data = handler(self)
-        if data.get("next_action") is None:
-            data.pop("next_action", None)
+        for key in ("next_action", "budget_floor"):
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
 
 
