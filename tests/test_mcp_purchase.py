@@ -2689,6 +2689,34 @@ def test_verify_price_gives_one_shot_rtx3060_order_with_the_verified_option():
         assert needle in action
 
 
+@pytest.mark.parametrize("region", ["杭州", "浙江省杭州市", "浙江 杭州"])
+def test_verify_price_accepts_a_region_with_or_without_the_province(region):
+    """请求写省名或只写城市名时，页面同城的收货地区仍能一次核出可下单报价。"""
+    adapter, device = _taobao_rtx3060_page("杭州市 西湖区", "文三路测试街道88号")
+
+    result = _verify_rtx3060(adapter, device, region)
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    (choice,) = purchase["choices"]
+    assert choice["delivery_region"] == "杭州市 西湖区"
+    assert "包邮，配送至 杭州市 西湖区" in purchase["next_action"]
+
+
+def test_verify_price_keeps_a_region_in_another_city_pending():
+    """同省不同市不能因为省名相同就当作可配送，仍要给出改地区的复核说明。"""
+    adapter, device = _taobao_rtx3060_page("杭州市 西湖区", "文三路测试街道88号")
+
+    result = _verify_rtx3060(adapter, device, "浙江省宁波市")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert purchase["next_action"].endswith(
+        "详情页配送地区为「杭州市 西湖区」，与请求的「浙江省宁波市」不一致；"
+        "可将 purchase.region 设为「杭州市 西湖区」重新核价"
+    )
+
+
 @pytest.mark.parametrize(("price_label", "stock"), [
     ("", "有货"),
     ("", "仅剩3件"),

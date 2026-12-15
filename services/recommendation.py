@@ -663,13 +663,35 @@ def _region_compact(value: str) -> str:
     return re.sub(r"[\s\u3000]+", "", unicodedata.normalize("NFKC", value))
 
 
+_PROVINCE_NAMES = (
+    "内蒙古", "黑龙江", "北京", "天津", "上海", "重庆", "河北", "山西", "辽宁",
+    "吉林", "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南", "湖北",
+    "湖南", "广东", "海南", "四川", "贵州", "云南", "陕西", "甘肃", "青海",
+    "台湾", "广西", "西藏", "宁夏", "新疆", "香港", "澳门",
+)
+
+
 def _without_province(value: str) -> str:
     """去掉省级前缀，只留市及以下部分；整条只是省级名时返回空串。"""
     for marker in ("自治区", "省"):
         if marker in value:
             _, _, rest = value.partition(marker)
             return rest
+    for name in _PROVINCE_NAMES:
+        # 页面与请求常把省名和市名连写（浙江杭州），先按省名去掉再比较。
+        if value.startswith(name) and len(value) > len(name):
+            return value[len(name):].lstrip("省市")
     return ""
+
+
+def _covers_prefix(scope: str, asked: str) -> bool:
+    """asked 是页面上更粗或更细的地名时，只有行政区划边界处才算同一地区。"""
+    if not scope.startswith(asked):
+        return False
+    if len(scope) == len(asked) or asked.endswith(("市", "区", "县", "旗")):
+        return True
+    # 「杭州」不能命中「杭州湾新区」，必须落在市/区/县等行政区划名之后。
+    return scope[len(asked)] in "市辖区县旗"
 
 
 def region_covers(requested: str, observed: object) -> bool:
@@ -690,6 +712,11 @@ def region_covers(requested: str, observed: object) -> bool:
         return True
     core = _without_province(shown)
     if core.endswith(("市", "区", "县", "旗")) and asked.startswith(core):
+        return True
+    # 请求自己带省份时（浙江省杭州市 / 浙江 杭州）要先去掉省份再比，
+    # 否则同一城市只因多写了省名就被判成不一致。
+    bare = _without_province(asked)
+    if bare and _covers_prefix(core or shown, bare):
         return True
     # 页面地区带省份前缀时（浙江省杭州市西湖区），请求可只写「杭州市西湖区」。
     if len(asked) >= 4 and asked in shown:
