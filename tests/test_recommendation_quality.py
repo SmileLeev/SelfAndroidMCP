@@ -3086,6 +3086,16 @@ def test_verified_advice_quotes_the_cheapest_alternative() -> None:
     action = verified_next_action([first, second, third], None)
     assert "另有 2 个已核实报价，次低为「京东·京东自营旗舰店 ¥2799.00」" in action
 
+    # 首选是二手、次低是全新时，价格旁边要写明状态，避免只比价格。
+    used = first.model_copy(update={"total": 2199, "condition": "used"})
+    new_offer = second.model_copy(update={"condition": "new"})
+    action = verified_next_action([used, new_offer], None)
+    assert "另有 1 个已核实报价「京东·京东自营旗舰店 ¥2799.00（全新）」" in action
+    # 次低与首选同为二手时不重复标注状态。
+    same = new_offer.model_copy(update={"condition": "used"})
+    action = verified_next_action([used, same], None)
+    assert "（全新）" not in action and "（二手）" not in action
+
 
 def test_order_instruction_states_the_requested_service_confirmed_on_the_page() -> None:
     """用户要求的三年质保已核实后，下单动作直接写明，不必再让用户核对。"""

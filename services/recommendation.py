@@ -1419,6 +1419,9 @@ def verified_next_action(
             if label
         )
         quoted = f"{where} ¥{runner_up.total:.2f}" if where else f"¥{runner_up.total:.2f}"
+        if runner_up.condition in ("new", "used") and runner_up.condition != choices[0].condition:
+            # 新旧状态不同却只报价格，会把二手和全新放在一起比，写明状态再比较。
+            quoted += "（全新）" if runner_up.condition == "new" else "（二手）"
         if len(choices) == 2:
             instruction += f"；另有 1 个已核实报价「{quoted}」，可按总价比较后再下单"
         else:
