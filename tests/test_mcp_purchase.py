@@ -3820,6 +3820,28 @@ def test_verify_price_keeps_a_conditional_free_shipping_banner_pending():
     assert not purchase["choices"]
     (pending,) = purchase["pending"]
     assert "delivery" in pending["missing"]
+    # 待确认项要写清页面上的免邮条件，而不是只让用户重找运费。
+    assert "满99包邮" in pending["checks"]["delivery"]
+    assert "满99包邮" in pending["checks"]["total"]
+    assert "满99包邮" in purchase["next_action"]
+    # 地区已经核对过，不应再建议更换 purchase.region。
+    assert "更换 purchase.region" not in purchase["next_action"]
+
+
+def test_verify_price_names_a_minimum_quantity_free_shipping_banner():
+    """「满2件包邮」的条件是件数，待确认项要写出该条件供用户对照采购量。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", shipping_text="满2件包邮",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    (pending,) = purchase["pending"]
+    assert "满2件包邮" in pending["checks"]["delivery"]
+    assert "杭州市 西湖区" in pending["checks"]["delivery"]
+    assert "满2件包邮" in purchase["next_action"]
 
 
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():

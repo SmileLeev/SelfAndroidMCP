@@ -42,6 +42,11 @@ _TAOBAO_DELIVERY = re.compile(
     r"|(?:运费|快递费)\s*[：:]?\s*[¥￥]?\s*(?P<amount>\d{1,4}(?:\.\d{1,2})?))"
     r"\s*[，,、;；]?\s*预计[^\n]{1,18}(?:发货|送达)\s*$"
 )
+_TAOBAO_CONDITIONAL_DELIVERY = re.compile(
+    # 「满99包邮」「满2件包邮」是有条件免邮，不能按零运费核价，但页面地区仍可核对。
+    r"[\s|｜](?P<conditional>(?:满|限时|新客|首单)[^，,、;；|｜\s]{0,10}包邮)"
+    r"\s*[，,、;；]?\s*预计[^\n]{1,18}(?:发货|送达)\s*$"
+)
 _CONDITIONAL_PRICE = re.compile(r"券|会员|补贴|新人|预估|到手|定金|尾款|拼团|限购|起购|低至")
 
 
@@ -55,12 +60,14 @@ def _money_key(value: str | Decimal) -> Decimal | None:
         return None
 
 
-def _delivery_terms(label: str) -> tuple[str, float | None] | None:
-    """配送摘要里的街道，以及包邮（0）或页面写明的运费金额。"""
+def _delivery_banner(label: str) -> tuple[str, float | None, str | None] | None:
+    """配送摘要里的街道、包邮/运费，以及「满99包邮」这类有条件免邮的页面原文。"""
     terms = _TAOBAO_DELIVERY.search(label)
-    if terms is None:
+    conditional = None if terms is not None else _TAOBAO_CONDITIONAL_DELIVERY.search(label)
+    match = terms if terms is not None else conditional
+    if match is None:
         return None
-    summary = label[:terms.start()].strip().lstrip("◎")
+    summary = label[:match.start()].strip().lstrip("◎")
     # Vision may render the same ellipsis and separator as "⋯1" or ".|".
     # 门牌常带楼座字母、连字符与「#」，这些字符不能截断街道摘要。
     prefix = re.match(
@@ -71,8 +78,19 @@ def _delivery_terms(label: str) -> tuple[str, float | None] | None:
     street = "".join(prefix[1].split())
     if len(street) < 8:
         return None
+    if conditional is not None:
+        # 有条件免邮不是零运费，把页面原文留给核价时说明该条件。
+        return street, None, conditional["conditional"]
     amount = terms["amount"]
-    return street, 0.0 if amount is None else float(amount)
+    return street, 0.0 if amount is None else float(amount), None
+
+
+def _delivery_terms(label: str) -> tuple[str, float | None] | None:
+    """配送摘要里的街道，以及包邮（0）或页面写明的运费金额。"""
+    banner = _delivery_banner(label)
+    if banner is None or banner[2] is not None:
+        return None
+    return banner[0], banner[1]
 
 
 def _delivery_street(label: str) -> str | None:
@@ -612,9 +630,18 @@ class TaobaoAdapter(BaseShoppingAdapter):
             if selected is not None and selected.available is not False:
                 delivery = self._read_delivery_region(lines, selected)
                 if delivery is not None:
-                    observed, matched, shipping = delivery
+                    observed, matched, shipping, conditional = delivery
                     detail.specifications["delivery_region"] = observed
-                    if matched:
+                    if matched and conditional is not None:
+                        # 有条件免邮不是零运费：地区已核对，运费仍取决于是否满足该条件。
+                        detail.purchase_evidence["delivery"] = PurchaseEvidence(
+                            status="unknown", source="ocr", checked_at=now_cn(),
+                            reason=(
+                                f"页面配送摘要写「{conditional}」，属有条件免邮；"
+                                f"地址摘要唯一匹配{observed}，需确认所选规格与件数是否满足该条件"
+                            ),
+                        )
+                    elif matched:
                         detail.shipping = shipping
                         detail.purchase_evidence["delivery"] = PurchaseEvidence(
                             status="confirmed", source="ocr", checked_at=now_cn(),
@@ -721,8 +748,12 @@ class TaobaoAdapter(BaseShoppingAdapter):
 
     def _read_delivery_region(
         self, lines: list[OcrText], sku: SKU,
-    ) -> tuple[str, bool, float] | None:
-        """点击配送摘要核对目标地区的地址；返回页面地区、是否覆盖请求地区与运费。"""
+    ) -> tuple[str, bool, float | None, str | None] | None:
+        """点击配送摘要核对目标地区的地址；返回页面地区、是否覆盖请求地区与运费。
+
+        页面写的是「满99包邮」这类有条件免邮时，运费按 None 返回并带出页面原文，
+        避免把有条件免邮当成零运费核价。
+        """
         requested = self.purchase_region
         if not requested or self.perception is None or self.device.screen_size is None:
             return None
@@ -731,15 +762,15 @@ class TaobaoAdapter(BaseShoppingAdapter):
             line for line in lines if line.bounds
             and height * 0.12 <= line.bounds[1] <= height * 0.27
             and line.bounds[2] > width * 0.65
-            and _TAOBAO_DELIVERY.search(line.text)
+            and _delivery_banner(line.text) is not None
         ]
         if len(banners) != 1:
             return None
         banner = banners[0]
-        terms = _delivery_terms(banner.text)
+        terms = _delivery_banner(banner.text)
         if terms is None:
             return None
-        street, shipping = terms
+        street, shipping, conditional = terms
         self._assert_foreground()
         x = int(width * 0.94)
         y = (banner.bounds[1] + banner.bounds[3]) // 2
@@ -771,7 +802,7 @@ class TaobaoAdapter(BaseShoppingAdapter):
             and reread.price == sku.price and reread.price_verified == sku.price_verified
         ):
             return None
-        return observed, region_covers(requested, observed), shipping
+        return observed, region_covers(requested, observed), shipping, conditional
 
     @staticmethod
     def _has_query_header(tree: UiTree, keyword: str) -> bool:

@@ -1279,7 +1279,12 @@ def collect_purchase_evidence(
                     else:
                         checks.append("核实所选规格的实际单价")
             if delivery is None or delivery.status != "confirmed":
-                checks.append("核实目标地区配送及运费")
+                # 页面已写明具体原因（如「满99包邮」）时直接引用，不再让用户重找运费。
+                checks.append(
+                    delivery.reason
+                    if delivery is not None and delivery.reason
+                    else "核实目标地区配送及运费"
+                )
             elif detail.shipping is None:
                 checks.append("核实目标地区实际运费")
             if package_quantity is None:
