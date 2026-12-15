@@ -2364,6 +2364,22 @@ def test_verify_price_keeps_a_panel_with_two_untagged_prices_pending():
     assert "sku" in pending["missing"] and "total" in pending["missing"]
 
 
+def test_struck_price_needs_a_line_through_the_digits():
+    """只有横线贯穿数字才算划线价；浅灰底与正常售价数字都不会被误判。"""
+    from PIL import Image, ImageDraw
+
+    from adapters.taobao import _struck_through
+
+    gray = Image.new("RGB", (300, 80), (225, 225, 225))
+    assert not _struck_through(gray, (0, 0, 300, 80))
+    ImageDraw.Draw(gray).line((10, 40, 290, 40), fill=(150, 150, 150), width=3)
+    assert _struck_through(gray, (0, 0, 300, 80))
+
+    plain = Image.new("RGB", (300, 80), "white")
+    ImageDraw.Draw(plain).text((20, 20), "¥2639", fill=(255, 80, 0))
+    assert not _struck_through(plain, (0, 0, 300, 80))
+
+
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():
     """地址弹层显示另一个地区时，待确认项直接列出两个地区并给出改法。"""
     adapter, device = _taobao_rtx3060_page("上海市 浦东新区", "文三路测试街道88号")

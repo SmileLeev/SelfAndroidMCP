@@ -98,10 +98,15 @@ def _struck_through(image, bounds: tuple[int, int, int, int]) -> bool:
     crop = image.crop((left, top, right, bottom))
     pixels = crop.load()
     width, height = crop.size
+    colors = crop.getcolors(maxcolors=width * height) or []
+    if not colors:
+        return False
+    # 笔画相对面板底色判断，浅灰底不会让整行都被当成删除线。
+    paper = min(max(colors, key=lambda item: item[0])[1])
     for y in range(height // 4, height * 3 // 4):
         run = longest = 0
         for x in range(width):
-            if min(pixels[x, y]) < 235:
+            if min(pixels[x, y]) <= paper - 40:
                 run += 1
                 longest = max(longest, run)
             else:
