@@ -124,10 +124,17 @@ def _stock_action(request: PurchaseRequirements, product: Product | None = None)
     return "在规格面板确认目标规格有货；若确实无货，可改选同款其他规格或卖家"
 
 
-def _delivery_action(request: PurchaseRequirements) -> str:
+def _delivery_action(
+    request: PurchaseRequirements, product: Product | None = None
+) -> str:
     """配送缺口的下一步；未提供收货地区时先要求补充，而不是更换一个不存在的地区。"""
     if request.region is None:
         return "在 purchase.region 指定收货地区后重新核价，以核对配送与运费"
+    if product is not None:
+        evidence = product.purchase_evidence.get("delivery")
+        if evidence is not None and evidence.status == "unknown" and evidence.reason:
+            # 页面地区与请求不一致时，证据里已经写明可改用的地区，不必再让调用方猜。
+            return evidence.reason
     return "确认目标地区可配送并读取运费，或更换 purchase.region"
 
 
@@ -175,7 +182,7 @@ def _composed_action(
         elif key == "stock":
             action = _stock_action(request, product)
         elif key == "delivery":
-            action = _delivery_action(request)
+            action = _delivery_action(request, product)
         elif key in {"link", "identity"}:
             action = _link_action(product, direct_verify)
         elif key == "quantity":
@@ -222,9 +229,7 @@ def _missing_action(
         if recorded is not None and recorded.reason:
             return recorded.reason
     if missing == {"delivery", "total"}:
-        if request.region is None:
-            return "在 purchase.region 指定收货地区后重试"
-        return "确认目标地区可配送并读取运费后重试，或更换 purchase.region"
+        return _delivery_action(request, product)
     if missing == {"sku", "total"}:
         return "在详情页选择要求的规格后重新核价，或调整 purchase.sku 后重试"
     if missing == {"stock"}:

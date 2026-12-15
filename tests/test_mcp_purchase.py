@@ -3562,7 +3562,7 @@ def test_verify_price_keeps_a_conditional_free_shipping_banner_pending():
 
 
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():
-    """地址弹层显示另一个地区时，待确认项直接列出两个地区并给出改法。"""
+    """地址弹层显示另一个地区时，待确认项与下一步都直接给出可改用的地区。"""
     adapter, device = _taobao_rtx3060_page("上海市 浦东新区", "文三路测试街道88号")
     result = _verify_rtx3060(adapter, device, "杭州市西湖区")
 
@@ -3574,6 +3574,8 @@ def test_verify_price_reports_the_page_region_when_it_differs_from_the_request()
     assert "上海市 浦东新区" in pending["checks"]["delivery"]
     assert "杭州市西湖区" in pending["checks"]["delivery"]
     assert "purchase.region" in purchase["next_action"]
+    # 页面上可改用的地区直接写进下一步，省掉按 checks 再找一遍。
+    assert "上海市 浦东新区" in purchase["next_action"]
 
 
 def test_verify_price_gives_one_shot_jd_rtx3060_order_for_another_region():
