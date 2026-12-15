@@ -2207,6 +2207,49 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 )
             ]
 
+    class Rtx3060Adapter(PurchaseAdapter):
+        """RTX 3060 12G 标准商品：一次检索直接给出可下单报价。"""
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao",
+                    title="映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
+                    product_id="rtx3060",
+                    source_ref="rtx3060",
+                    display_price=2639,
+                )
+            ]
+
+        def get_product_detail(self) -> ProductDetail:
+            when = now_cn()
+            return ProductDetail(
+                platform="taobao",
+                title="映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
+                shop_name="映众官方旗舰店",
+                product_id="rtx3060",
+                product_url="https://item.taobao.com/item.htm?id=rtx3060",
+                shipping=0,
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    "delivery": PurchaseEvidence(status="confirmed", checked_at=when),
+                    "link": PurchaseEvidence(status="confirmed", checked_at=when),
+                },
+            )
+
+        def get_skus(self) -> list[SKU]:
+            return [
+                SKU(
+                    sku_id="rtx3060-12g",
+                    attributes={"型号": "RTX 3060", "显存": "12G"},
+                    selected=True,
+                    available=True,
+                    stock_count=5,
+                    price=2639,
+                    price_verified=True,
+                )
+            ]
+
     def run(request: dict, adapter_type: type[FakeAdapter] = PurchaseAdapter) -> Run:
         adapter = adapter_type(load_fixture("taobao_list.xml"))
         service, _, _ = _service(adapter)
@@ -2346,6 +2389,19 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
         },
         ContentPackAdapter,
     )
+    rtx_request = {"platforms": ["taobao"], "keyword": "RTX 3060 12G"}
+    rtx_baseline = run(rtx_request, Rtx3060Adapter)
+    rtx_candidate = run(
+        {
+            **rtx_request,
+            "purchase": {
+                "sku": {"型号": "RTX 3060", "显存": "12G"},
+                "region": "测试地区",
+                "unit": "张",
+            },
+        },
+        Rtx3060Adapter,
+    )
     comparison = Comparison(
         budget=Budget(
             platforms={"taobao"},
@@ -2434,20 +2490,29 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
                 baseline=content_pack_baseline,
                 candidate=content_pack_candidate,
             ),
+            # 对齐标准商品的 RTX 3060 12G：一次检索的首条建议就是可下单报价。
+            "RTX 3060 12G 显卡": Sample(
+                offers={"rtx3060": OfferLabel(status="purchasable", total=Decimal("2639"))},
+                baseline=rtx_baseline,
+                candidate=rtx_candidate,
+            ),
         },
     )
     old, new = score(comparison, "baseline"), score(comparison, "candidate")
     assert old["unverified_recommendations"]["numerator"] == 1
     assert new["unverified_recommendations"]["numerator"] == 0
     assert old["top3_purchasable_hits"] == new["top3_purchasable_hits"]
-    # 首条建议在十三条任务上都是可购买报价。
-    assert new["top1_purchasable_hits"] == {"numerator": 13, "denominator": 13, "rate": 1.0}
+    # 首条建议在十四条任务上都是可购买报价，含对齐标准商品 RTX 3060 12G。
+    assert new["top1_purchasable_hits"] == {"numerator": 14, "denominator": 14, "rate": 1.0}
     # 各面板换算后的成交总价与人工标注一致，简化检索的原价不算命中最低价。
-    assert new["confirmed_price_accuracy"]["numerator"] == 13
-    # 简化检索只在整份规格恰好够用的一盒咖啡、一提手套与样例报价上命中，其余都按未核实原价计算。
-    assert old["confirmed_price_accuracy"]["numerator"] == 3
-    assert new["lowest_verified_price_hits"]["numerator"] == 13
-    assert old["lowest_verified_price_hits"]["numerator"] == 3
+    assert new["confirmed_price_accuracy"]["numerator"] == 14
+    # 简化检索只在整份规格恰好够用的一盒咖啡、一提手套、样例报价与 RTX 3060 上命中。
+    assert old["confirmed_price_accuracy"]["numerator"] == 4
+    assert new["lowest_verified_price_hits"]["numerator"] == 14
+    assert old["lowest_verified_price_hits"]["numerator"] == 4
+    assert [(item.offer_id, item.total) for item in rtx_candidate.recommendations] == [
+        ("rtx3060", Decimal("2639")),
+    ]
 
 
 def _taobao_rtx3060_page(
