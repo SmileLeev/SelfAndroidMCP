@@ -3279,6 +3279,8 @@ def test_verified_advice_names_a_cheaper_offer_that_only_lacks_stock() -> None:
     action = result.next_action or ""
     assert "另有更便宜报价仅因库存不足未通过" in action
     assert "页面最多可购 2 张" in action
+    # 只报数量仍要调用方自己推一遍参数名，这里直接给出可执行的重试动作。
+    assert "可将 purchase.quantity 调整为 2 张后重试" in action
 
 
 def test_purchase_box_total_with_inner_rank_is_read_as_the_box_count() -> None:
