@@ -1464,6 +1464,13 @@ def result_next_action(
                     if omitted
                     else None
                 ),
+                (
+                    # 更便宜的报价只差数量时给出可成交数量，避免用户以为已没有更低选择。
+                    f"另有更便宜报价仅因库存不足未通过，页面最多可购 "
+                    f"{stock_limit:g} {request.unit or '件'}，可按该数量复核"
+                    if stock_limit is not None and request is not None
+                    else None
+                ),
                 # 已能下单时仍要说明哪个平台没检索完，避免把部分覆盖当成全平台比价。
                 blocked,
             )
