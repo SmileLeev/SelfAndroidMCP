@@ -4532,6 +4532,24 @@ def test_quantity_and_budget_limits_only_count_single_gap_offers() -> None:
     assert "purchase.max_total 调整为 15.00" in result.next_action
 
 
+def test_empty_purchase_advice_names_the_unconfirmed_service_tag() -> None:
+    """售后条件是用户要求时，空结果要直接说明哪个条件没被确认。"""
+    from models.recommendation import PurchaseRequirements
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "empty",
+        [],
+        [ExcludedItem(reason="purchase:service:三年质保")],
+        request=PurchaseRequirements(service_tags=["三年质保"]),
+    ) or ""
+
+    assert "「三年质保」" in action
+    assert "移除该售后条件" in action
+    assert "可调整采购条件后重试" not in action
+
+
 def test_pending_summary_also_names_the_rejected_candidates() -> None:
     """有候选待确认时，被排除的报价也要说明原因，避免只看待确认项漏掉其余报价。"""
     from models.result import ExcludedItem, PurchaseCandidate
@@ -4628,7 +4646,7 @@ def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> N
     )
     assert result_next_action("verified", [], []) is None
     assert "scan_limit" in result_next_action("empty", [], [])
-    assert "purchase.services" in result_next_action(
+    assert "「七天无理由」" in result_next_action(
         "empty", [], [ExcludedItem(reason="purchase:service:七天无理由")]
     )
     assert "优惠资格" in result_next_action(

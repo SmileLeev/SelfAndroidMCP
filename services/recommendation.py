@@ -1557,7 +1557,12 @@ def result_next_action(
         if direct_verify and key in _DIRECT_EMPTY_HINTS:
             hint = _DIRECT_EMPTY_HINTS[key]
         elif key.startswith("service:"):
-            hint = "候选均不满足售后条件，可放宽 purchase.services 后重试"
+            # 售后条件是用户要求时，直接给出是哪个条件没被确认，且字段名要写对。
+            tag = key.removeprefix("service:")
+            hint = (
+                f"候选详情页均未确认提供「{tag}」，"
+                "可移除该售后条件后重试，或改选明确标注该服务的商品"
+            )
         elif key == "stock":
             if stock_limit is not None:
                 # 页面写明可购数量时，按采购单位直接给出能一次下单的数量。
