@@ -548,6 +548,35 @@ def test_purchase_refresh_clears_old_price_and_explains_pdd_group_quote():
     assert "拼团价" in result.pending[0].checks["total"]
 
 
+def test_pdd_group_price_stays_explicit_after_the_selected_sku_is_known():
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import collect_purchase_evidence
+
+    title = "技嘉RTX3060 WINDFORCE OC 12G风魔 台式电脑显卡"
+    product = Product(platform="pdd", title=title)
+    detail = ProductDetail(platform="pdd", title=title, specifications={
+        "observed_sku_prices": {
+            "price_label": "发起拼单", "prominent_price": "¥2782",
+            "stock_label": "最后19件", "selected_sku": "RTX3060 12G 风魔",
+        },
+    })
+    sku = SKU(
+        sku_id="RTX3060 12G 风魔",
+        attributes={"型号": "RTX 3060", "显存": "12GB"}, selected=True,
+    )
+    request = PurchaseRequirements(
+        sku={"型号": "RTX 3060", "显存": "12GB"}, region="上海市浦东新区",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+
+    assert product.purchase_evidence["sku"].status == "confirmed"
+    reason = product.purchase_evidence["total"].reason
+    assert "发起拼单" in reason
+    assert "配送" in reason
+
+
 def test_pdd_reads_the_unique_selected_option_as_the_target_sku():
     from adapters.pdd import PDDAdapter
     from core.device import DeviceController

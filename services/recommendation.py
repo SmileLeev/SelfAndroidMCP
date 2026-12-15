@@ -876,6 +876,10 @@ def collect_purchase_evidence(
             if not sku.price_verified or sku.price is None:
                 label = prices.get("price_label") if isinstance(prices, dict) else None
                 if isinstance(label, str) and any(
+                    term in label for term in ("拼团", "拼单")
+                ):
+                    checks.append(f"页面展示「{label}」价，需确认该价格是否适用及能否单独下单")
+                elif isinstance(label, str) and any(
                     term in label for term in ("PLUS", "会员", "新人", "券", "加补")
                 ):
                     checks.append(f"核实当前账号能否使用「{label}」，或读取普通售价")
