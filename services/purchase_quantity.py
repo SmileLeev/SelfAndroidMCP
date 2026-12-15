@@ -2796,6 +2796,9 @@ def _folded_chain_label(text: str, segments: list[str]) -> _ParsedLabel | None:
         )
     physical = [index for index, label in enumerate(labels) if not _is_multiplier(label.unit)]
     if len(physical) == 1 and _physical_unit(labels[physical[0]].unit):
+        if (ordered := _ordered_by_slash_chain(labels)) is not None:
+            # 斜杠已写明相邻层关系时，购买箱数写在前面或中间也不改变包装组成。
+            return _layered_label(text, ordered)
         base = labels[physical[0]]
         layers = [label for index, label in enumerate(labels) if index != physical[0]]
     elif len(physical) == 2:

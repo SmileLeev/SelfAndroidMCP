@@ -3222,6 +3222,10 @@ def test_purchase_size_combines_pack_multiplier_attributes(
             ("每片0.25g", "每板12片", "每盒5板", "每箱4盒"),
             {"克": "60", "片": "240", "板": "20", "盒": "4", "箱": "1"},
         ),
+        (
+            ("500g/袋", "2袋/盒", "12盒/箱", "3箱"),
+            {"克": "36000", "袋": "72", "盒": "36", "箱": "3"},
+        ),
     ],
 )
 def test_purchase_explicit_layer_segment_order_does_not_change_quantity(
