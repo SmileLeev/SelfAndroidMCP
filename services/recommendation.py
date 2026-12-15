@@ -1366,6 +1366,13 @@ def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
     if choice.unit is not None and choice.unit_price:
         digits = 2 if choice.unit_price >= 0.01 else 4
         total += f"，约合 ¥{choice.unit_price:.{digits}f}/{choice.unit}"
+    if choice.conditional_totals:
+        # 已核实总价之外还有需确认资格的更低价格时，直接写出价格和条件，
+        # 免得用户按较高的总价付完才发现还能再省。
+        label, amount = min(choice.conditional_totals.items(), key=lambda item: item[1])
+        total += f"；若「{label}」资格可用则总价 ¥{amount:.2f}，需先确认资格"
+        if len(choice.conditional_totals) > 1:
+            total += f"（另有 {len(choice.conditional_totals) - 1} 个更低价格需确认资格）"
     parts.append(total)
     return "：".join([head, "；".join(parts)])
 

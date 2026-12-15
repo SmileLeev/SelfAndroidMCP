@@ -846,6 +846,70 @@ def test_verify_price_choice_explains_the_applied_promotion(monkeypatch):
     assert "已用优惠「会员价」减 ¥2.00" in result["purchase"]["next_action"]
 
 
+def test_verified_rtx3060_advice_names_the_cheaper_price_that_needs_eligibility(monkeypatch):
+    """已核实显卡报价还带需确认资格的新人价时，下单建议直接写出该价格与条件。"""
+    from decimal import Decimal
+
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from models.recommendation import PurchasePromotion
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    monkeypatch.setattr(device, "view_uri", lambda *_: True)
+    detail = ProductDetail(
+        platform="taobao",
+        title="映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        shipping=0,
+        specifications={"delivery_region": "杭州市 西湖区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    skus = [
+        SKU(
+            sku_id="映众RTX3060 12G 黑金至尊随机发货",
+            attributes={"型号": "RTX 3060", "显存": "12GB"},
+            selected=True,
+            available=True,
+            price=2639.0,
+            price_verified=True,
+            purchase_promotions=[
+                PurchasePromotion(
+                    label="新人价", kind="order_discount", amount=Decimal("40"),
+                ),
+            ],
+        )
+    ]
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (detail, skus))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "taobao",
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase["next_action"]
+    (choice,) = purchase["choices"]
+    assert (choice["total"], choice["conditional_totals"]) == (2639.0, {"新人价": 2599.0})
+    action = purchase["next_action"]
+    assert "总价 ¥2639.00" in action
+    assert action.endswith("若「新人价」资格可用则总价 ¥2599.00，需先确认资格")
+
+
+
 def test_conditional_totals_only_lists_amounts_below_the_verified_total(monkeypatch):
     """条件价高于已核实到手价时不算「更低总额」，不能写进 conditional_totals。"""
     from decimal import Decimal
