@@ -410,16 +410,6 @@ def tool_specs(
                     checked_at=detail.collected_at,
                     reason="从输入的标准商品链接打开，核验到同一商品编号",
                 )
-            elif "link" not in product.purchase_evidence and not detail.product_id:
-                product.purchase_evidence["link"] = PurchaseEvidence(
-                    status="unknown",
-                    source=detail.data_source,
-                    checked_at=detail.collected_at,
-                    reason=(
-                        "已从输入链接打开详情，但页面未读取到商品编号，"
-                        "无法确认该链接与详情为同一商品"
-                    ),
-                )
             excluded: list[ExcludedItem] = []
             selected_sku = product.purchase_evidence.get("sku")
             sku_proves_terms = (

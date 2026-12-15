@@ -3777,6 +3777,51 @@ def test_unverifiable_identity_points_to_link_verification(detail_id, needle) ->
     assert "verifyPrice" in candidate.checks["identity"]
 
 
+def test_card_detail_without_product_id_explains_the_link_gap() -> None:
+    """检索路径的链接缺口也要说明页面没读到商品编号，而不是笼统让人再核一次链接。"""
+    from models.product import ProductDetail
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product = Product(platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡")
+    detail = ProductDetail(
+        platform="taobao",
+        title=product.title,
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    request = PurchaseRequirements(region="杭州市西湖区")
+
+    collect_purchase_evidence(product, detail, [], request, card_relocated=True)
+    _, result = classify_purchase([product], request, [])
+
+    (candidate,) = result.pending
+    assert "link" in candidate.missing
+    assert "已从列表卡片打开详情" in candidate.checks["link"]
+    assert "页面未读取到商品编号" in candidate.checks["link"]
+
+
+def test_verify_price_style_detail_without_product_id_keeps_its_origin() -> None:
+    """直链核价的同一缺口仍写明是从输入链接打开，便于调用方知道还能换哪一步。"""
+    from models.product import ProductDetail
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product = Product(
+        platform="taobao",
+        title="映众RTX3060 12G 黑金至尊 显卡",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+    )
+    detail = ProductDetail(platform="taobao", title=product.title)
+    request = PurchaseRequirements(region="杭州市西湖区")
+
+    collect_purchase_evidence(product, detail, [], request)
+    _, result = classify_purchase([product], request, [], direct_verify=True)
+
+    (candidate,) = result.pending
+    assert "link" in candidate.missing
+    assert "已从输入链接打开详情" in candidate.checks["link"]
+    assert "换用能显示商品编号的标准商品链接" in candidate.next_action
+
+
 def test_explicitly_rejected_service_tag_says_unsupported() -> None:
     from models.product import ProductDetail
     from services.recommendation import classify_purchase, collect_purchase_evidence

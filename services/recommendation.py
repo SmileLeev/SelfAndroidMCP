@@ -81,15 +81,19 @@ _STAGE_ACTIONS = {
 }
 
 
-def _revalidatable_link(product: Product) -> bool:
+def _valid_link(url: str | None) -> bool:
     """只有有效的 https 商品链接才能直接交给 verifyPrice 回验。"""
-    if not product.product_url:
+    if not url:
         return False
     try:
-        url = urlsplit(product.product_url)
+        parsed = urlsplit(url)
     except ValueError:
         return False
-    return url.scheme == "https" and bool(url.hostname)
+    return parsed.scheme == "https" and bool(parsed.hostname)
+
+
+def _revalidatable_link(product: Product) -> bool:
+    return _valid_link(product.product_url)
 
 
 _MISSING_KEY_ACTIONS = {
@@ -848,6 +852,20 @@ def collect_purchase_evidence(
         if _informative_title(detail.title):
             product.title = detail.title
         product.shop_name = detail.shop_name or product.shop_name
+    if (
+        "link" not in evidence
+        and not detail.product_id
+        and _valid_link(product.product_url or detail.product_url)
+    ):
+        # 页面没有商品编号时链接无法与详情对上，直接说明缺口，别再让调用方试一次同样的入口。
+        origin = "列表卡片" if card_relocated else "输入链接"
+        evidence["link"] = PurchaseEvidence(
+            status="unknown", source=detail.data_source, checked_at=detail.collected_at,
+            reason=(
+                f"已从{origin}打开详情，但页面未读取到商品编号，"
+                "无法确认该链接与详情为同一商品"
+            ),
+        )
     if any(evidence.get(key, PurchaseEvidence()).status == "rejected"
            for key in ("identity", "sku")):
         product.purchase_evidence = evidence
