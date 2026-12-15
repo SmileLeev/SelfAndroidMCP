@@ -30,7 +30,6 @@ from services.recommendation import (
     collect_purchase_evidence,
     missing_title_terms,
     note_option_selection,
-    observed_stock_limit,
     offer_is_fresh,
     result_next_action,
     verification_priority,
@@ -149,7 +148,7 @@ class SearchService:
                 purchase.choices_omitted,
                 coverage,
                 request=params.purchase,
-                stock_limit=observed_stock_limit(all_products, params.purchase),
+                stock_limit=purchase.stock_limit,
                 budget_floor=purchase.budget_floor,
             )
             if purchase.status == "verified" and purchase.choices:

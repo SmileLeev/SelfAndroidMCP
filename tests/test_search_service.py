@@ -712,6 +712,7 @@ def test_purchase_search_names_the_purchasable_quantity_of_a_short_stock() -> No
     assert [item.reason for item in result.excluded] == ["purchase:stock"]
     assert "最多可购 2 件" in purchase.next_action
     assert "可将 purchase.quantity 调整为 2 件" in purchase.next_action
+    assert purchase.model_dump(mode="json")["stock_limit"] == 2
 
 
 def test_purchase_brand_filter_uses_the_verified_sku_attributes() -> None:

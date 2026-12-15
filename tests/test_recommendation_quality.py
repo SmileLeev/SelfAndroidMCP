@@ -4183,8 +4183,9 @@ def test_empty_result_names_the_other_reasons_in_one_go() -> None:
     assert "purchase.max_total" in action and "120.00" in action
     assert "库存不足" in action
     assert "不支持「七天无理由」" in action
+    assert "同时还有候选" in action
     single = result_next_action("empty", [], [ExcludedItem(reason="purchase:stock")])
-    assert "另外还有候选" not in single
+    assert "同时还有候选" not in single
 
 
 def test_direct_verification_hint_never_points_back_at_itself() -> None:
@@ -4203,6 +4204,81 @@ def test_direct_verification_hint_never_points_back_at_itself() -> None:
     assert "核对链接" in result_next_action(
         "empty", [], [ExcludedItem(reason="purchase:identity")], direct_verify=True
     )
+
+
+def test_quantity_advice_ignores_offers_that_are_also_over_budget() -> None:
+    """同时超预算的缺货候选，调低采购量仍买不到，不能把它的件数当成可执行建议。"""
+    from services.recommendation import classify_purchase
+
+    evidence = _confirmed_purchase_evidence(
+        "identity", "sku", "delivery", "link", "total"
+    )
+    evidence["stock"] = PurchaseEvidence(
+        status="rejected", checked_at=now_cn(),
+        reason="详情页显示目标规格库存 3 件，少于一次购买所需 4 件",
+    )
+    product = Product(
+        platform="taobao",
+        title="缺货又超预算",
+        actual_price=120,
+        product_url="https://item.taobao.com/item.htm?id=1",
+        purchase_evidence=evidence,
+        specifications={"observed_stock": 3},
+    )
+
+    excluded = []
+    verified, result = classify_purchase(
+        [product], PurchaseRequirements(quantity=4, max_total=100), excluded
+    )
+
+    assert not verified
+    assert excluded[0].reason == "purchase:stock,budget"
+    assert result.stock_limit is None and result.budget_floor is None
+    action = result.next_action
+    assert "最多可购 3 件" not in action
+    assert "超出预算" in action
+
+
+def test_quantity_and_budget_limits_only_count_single_gap_offers() -> None:
+    """可执行的采购量与预算只取「只差这一项」的候选，混合缺口给不出可下单数值。"""
+    from services.recommendation import classify_purchase
+
+    mixed_evidence = _confirmed_purchase_evidence(
+        "identity", "sku", "delivery", "link", "total"
+    )
+    mixed_evidence["stock"] = PurchaseEvidence(
+        status="rejected", checked_at=now_cn(),
+        reason="详情页显示目标规格库存 3 件，少于一次购买所需 4 件",
+    )
+    mixed = Product(
+        platform="taobao",
+        title="缺货又超预算",
+        actual_price=11,
+        product_url="https://item.taobao.com/item.htm?id=1",
+        purchase_evidence=mixed_evidence,
+        specifications={"observed_stock": 3},
+    )
+    over_budget = Product(
+        platform="taobao",
+        title="只超预算",
+        actual_price=15,
+        product_url="https://item.taobao.com/item.htm?id=2",
+        purchase_evidence=_confirmed_purchase_evidence(
+            "identity", "sku", "stock", "delivery", "link", "total"
+        ),
+    )
+
+    excluded = []
+    verified, result = classify_purchase(
+        [mixed, over_budget], PurchaseRequirements(quantity=4, max_total=10), excluded
+    )
+
+    assert not verified
+    assert sorted(item.reason for item in excluded) == [
+        "purchase:budget", "purchase:stock,budget",
+    ]
+    assert result.budget_floor == 15
+    assert result.stock_limit is None
 
 
 def test_pending_summary_also_names_the_rejected_candidates() -> None:

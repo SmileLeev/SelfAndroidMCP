@@ -500,21 +500,6 @@ def _stock_hint_reason(hint: str, packages: int | None, limit: int | None) -> st
     return f"详情页提示「{hint}」，需在规格面板确认所选规格的实际库存"
 
 
-def observed_stock_limit(
-    products: list[Product], request: PurchaseRequirements
-) -> int | None:
-    """因库存不足被排除的候选里，页面写明的最多可购件数；用于给出可执行的采购量。"""
-    limits = []
-    for product in products:
-        evidence = product.purchase_evidence.get("stock")
-        if evidence is None or evidence.status != "rejected":
-            continue
-        value = product.specifications.get("observed_stock")
-        if type(value) is int and 0 < value < request.quantity:
-            limits.append(value)
-    return max(limits) if limits else None
-
-
 def _low_stock_reason(
     hint: tuple[str, int, str],
     packages: int,
@@ -1165,7 +1150,8 @@ def _other_reason_note(counts: Counter[str], chosen: str) -> str:
     labels = [_reason_label(key) for key, _ in counts.most_common() if key != chosen]
     if not labels:
         return ""
-    return f"；另外还有候选因{'、'.join(labels)}未通过"
+    # 同一候选可能同时因两个原因被排除，这里不区分是否同一个候选。
+    return f"；同时还有候选因{'、'.join(labels)}未通过"
 
 
 def _purchase_reason_counts(excluded: list[ExcludedItem]) -> Counter[str]:
@@ -1433,6 +1419,7 @@ def classify_purchase(
     verified: list[Product] = []
     pending: list[PurchaseCandidate] = []
     budget_floor: float | None = None
+    stock_limit: int | None = None
     now = datetime.now(UTC)
 
     def preferred(product: Product) -> list[str]:
@@ -1514,13 +1501,21 @@ def classify_purchase(
             evidence_reasons = {
                 key: _rejection_text(key, evidence) for key in rejected if key != "budget"
             }
+            price = product.actual_price
             if "budget" in rejected:
-                price = product.actual_price
                 evidence_reasons["budget"] = (
                     f"已核实总价 ¥{product.actual_price:.2f} 超过预算 ¥{request.max_total:.2f}"
                 )
+            if rejected == ["budget"]:
+                # 只差预算时，这个已核实总价就是调高预算后可直接成交的数值。
                 if price is not None and (budget_floor is None or price < budget_floor):
                     budget_floor = price
+            elif rejected == ["stock"]:
+                # 只差库存时，页面写明的可购件数才是调低采购量就能成交的数值。
+                value = product.specifications.get("observed_stock")
+                if type(value) is int and 0 < value < request.quantity:
+                    if stock_limit is None or value > stock_limit:
+                        stock_limit = value
             excluded.append(
                 ExcludedItem(
                     product_ref=product.source_ref,
@@ -1674,7 +1669,7 @@ def classify_purchase(
     status = "verified" if verified else "pending" if pending else "empty"
     next_action = result_next_action(
         status, pending, excluded, request=request,
-        stock_limit=observed_stock_limit(products, request),
+        stock_limit=stock_limit,
         budget_floor=budget_floor,
         direct_verify=direct_verify,
     )
@@ -1689,4 +1684,5 @@ def classify_purchase(
         choices=choices,
         next_action=next_action,
         budget_floor=budget_floor,
+        stock_limit=stock_limit,
     )
