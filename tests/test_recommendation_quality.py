@@ -2383,6 +2383,49 @@ def test_unread_specification_leads_the_multi_gap_action() -> None:
     assert "减少 purchase.quantity" not in action
 
 
+def _link_gap_action_probe(product_url: str | None) -> str:
+    """规格行未读到、链接也不可用时，多缺口动作里链接复核该怎么说。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    detail = ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        shipping=0,
+        specifications={"delivery_region": "上海市 浦东新区"},
+        purchase_evidence={"delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    sku = SKU(
+        sku_id="RTX3060 12G", attributes={"型号": "RTX 3060", "显存": "12GB"},
+        selected=None, available=None, price=2639, price_verified=False,
+    )
+    request = PurchaseRequirements(
+        sku={"显存": "12GB"}, region="上海市 浦东新区", unit="张",
+    )
+    product = Product(
+        platform="taobao", title=detail.title, product_url=product_url,
+        source_ref="ocr:10,20", data_source="ocr",
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    _, result = classify_purchase([product], request, [])
+    return result.pending[0].next_action
+
+
+def test_link_gap_without_a_usable_link_asks_to_relocate_the_card() -> None:
+    """没有可回验的商品链接时，下一步不能要求用该链接调用 verifyPrice。"""
+    action = _link_gap_action_probe(None)
+
+    assert "link" in action or "重新检索" in action
+    assert "用商品链接调用 verifyPrice" not in action
+    assert "重新检索该商品并定位卡片" in action
+
+
+def test_link_gap_with_a_usable_link_still_offers_verify_price() -> None:
+    action = _link_gap_action_probe("https://item.taobao.com/item.htm?id=123")
+
+    assert "用商品链接调用 verifyPrice" in action
+
+
 def test_delivery_gap_without_a_region_asks_to_confirm_one() -> None:
     """未提供收货地区时，下一步应是补充 purchase.region，而不是更换一个不存在的地区。"""
     from models.product import ProductDetail

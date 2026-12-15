@@ -114,7 +114,16 @@ def _delivery_action(request: PurchaseRequirements) -> str:
     return "确认目标地区可配送并读取运费，或更换 purchase.region"
 
 
-def _composed_action(missing: set[str], request: PurchaseRequirements) -> str:
+def _link_action(product: Product) -> str:
+    """链接或身份缺口的下一步；没有可回验的链接时先要求重新定位卡片。"""
+    if _revalidatable_link(product):
+        return "用商品链接调用 verifyPrice 复核该商品"
+    return "重新检索该商品并定位卡片后再核价，或补充有效的 https 商品链接后用 verifyPrice 复核"
+
+
+def _composed_action(
+    missing: set[str], request: PurchaseRequirements, product: Product
+) -> str:
     """多类证据同时缺失时，按缺口逐项给出可执行动作，而不是不给下一步。"""
     keys = sorted(key for key in missing if key != "total")
     # 规格未确定时库存、配送与单件数量都要随所选项重读，先给选定规格的动作。
@@ -127,6 +136,8 @@ def _composed_action(missing: set[str], request: PurchaseRequirements) -> str:
             action = _stock_action(request)
         elif key == "delivery":
             action = _delivery_action(request)
+        elif key in {"link", "identity"}:
+            action = _link_action(product)
         else:
             action = _MISSING_KEY_ACTIONS.get(key)
         if action is not None and action not in actions:
@@ -173,7 +184,7 @@ def _missing_action(
     if missing == {"promotion_eligibility"}:
         return "确认账户满足优惠条件后重试核价"
     if missing:
-        return _composed_action(missing, request)
+        return _composed_action(missing, request, product)
     return None
 
 
