@@ -34,7 +34,11 @@ _SUBSIDY_PRICE = re.compile(r"平台(?:加补|补贴)后\s*" + _MONEY.pattern)
 _REFERENCE_PRICE = re.compile(r"[|｜一—-]?\s*优惠前\s*" + _MONEY.pattern)
 # 「¥2639起」是多规格面板的起价，只有所选行自己写着同一金额时才算该规格成交价。
 _STARTING_PRICE = re.compile(_MONEY.pattern + r"\s*起(?:价|售)?")
-_TAOBAO_FREE_DELIVERY = re.compile(r"[\s|｜]包邮\s+预计[^\n]{1,18}(?:发货|送达)\s*$")
+_TAOBAO_DELIVERY = re.compile(
+    r"[\s|｜](?:(?P<free>包邮)"
+    r"|(?:运费|快递费)\s*[：:]?\s*[¥￥]?\s*(?P<amount>\d{1,4}(?:\.\d{1,2})?))"
+    r"\s+预计[^\n]{1,18}(?:发货|送达)\s*$"
+)
 _CONDITIONAL_PRICE = re.compile(r"券|会员|补贴|新人|预估|到手|定金|尾款|拼团|限购|起购|低至")
 
 
@@ -48,8 +52,9 @@ def _money_key(value: str | Decimal) -> Decimal | None:
         return None
 
 
-def _delivery_street(label: str) -> str | None:
-    terms = _TAOBAO_FREE_DELIVERY.search(label)
+def _delivery_terms(label: str) -> tuple[str, float | None] | None:
+    """配送摘要里的街道，以及包邮（0）或页面写明的运费金额。"""
+    terms = _TAOBAO_DELIVERY.search(label)
     if terms is None:
         return None
     summary = label[:terms.start()].strip().lstrip("◎")
@@ -58,7 +63,15 @@ def _delivery_street(label: str) -> str | None:
     if prefix is None:
         return None
     street = "".join(prefix[1].split())
-    return street if len(street) >= 8 else None
+    if len(street) < 8:
+        return None
+    amount = terms["amount"]
+    return street, 0.0 if amount is None else float(amount)
+
+
+def _delivery_street(label: str) -> str | None:
+    terms = _delivery_terms(label)
+    return terms[0] if terms else None
 
 
 def _address_region(lines: list[OcrText], street: str) -> str | None:
@@ -479,14 +492,16 @@ class TaobaoAdapter(BaseShoppingAdapter):
             if selected is not None and selected.available is not False:
                 delivery = self._read_delivery_region(lines, selected)
                 if delivery is not None:
-                    observed, matched = delivery
+                    observed, matched, shipping = delivery
                     detail.specifications["delivery_region"] = observed
                     if matched:
-                        detail.shipping = 0.0
+                        detail.shipping = shipping
                         detail.purchase_evidence["delivery"] = PurchaseEvidence(
                             status="confirmed", source="ocr", checked_at=now_cn(),
                             reason=(
-                                "所选规格显示包邮及配送预计时间，"
+                                "所选规格显示"
+                                + ("包邮" if not shipping else f"运费 ¥{shipping:.2f}")
+                                + "及配送预计时间，"
                                 f"地址摘要唯一匹配{observed}"
                             ),
                         )
@@ -586,8 +601,10 @@ class TaobaoAdapter(BaseShoppingAdapter):
         self._sleep(0.8)
         return self._activity_product_id(self.device.foreground_intent()) == item_id
 
-    def _read_delivery_region(self, lines: list[OcrText], sku: SKU) -> tuple[str, bool] | None:
-        """点击配送摘要核对目标地区的地址；返回页面地区与是否覆盖请求地区。"""
+    def _read_delivery_region(
+        self, lines: list[OcrText], sku: SKU,
+    ) -> tuple[str, bool, float] | None:
+        """点击配送摘要核对目标地区的地址；返回页面地区、是否覆盖请求地区与运费。"""
         requested = self.purchase_region
         if not requested or self.perception is None or self.device.screen_size is None:
             return None
@@ -596,14 +613,15 @@ class TaobaoAdapter(BaseShoppingAdapter):
             line for line in lines if line.bounds
             and height * 0.12 <= line.bounds[1] <= height * 0.27
             and line.bounds[2] > width * 0.65
-            and _TAOBAO_FREE_DELIVERY.search(line.text)
+            and _TAOBAO_DELIVERY.search(line.text)
         ]
         if len(banners) != 1:
             return None
         banner = banners[0]
-        street = _delivery_street(banner.text)
-        if street is None:
+        terms = _delivery_terms(banner.text)
+        if terms is None:
             return None
+        street, shipping = terms
         self._assert_foreground()
         x = int(width * 0.94)
         y = (banner.bounds[1] + banner.bounds[3]) // 2
@@ -629,7 +647,7 @@ class TaobaoAdapter(BaseShoppingAdapter):
             and reread.price == sku.price and reread.price_verified == sku.price_verified
         ):
             return None
-        return observed, region_covers(requested, observed)
+        return observed, region_covers(requested, observed), shipping
 
     @staticmethod
     def _has_query_header(tree: UiTree, keyword: str) -> bool:

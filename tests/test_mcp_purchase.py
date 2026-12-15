@@ -2064,6 +2064,7 @@ def _taobao_rtx3060_page(
     *, split_price: bool = False, price_label: str = "",
     reference_price: str | None = None, reference_label: bool = False,
     reference_struck: bool = True, stock: str = "有货", row_price: str | None = None,
+    shipping_text: str = "包邮",
 ):
     """真实形态的淘宝 RTX 3060 12G 规格面板、配送摘要与地址弹层。"""
     from PIL import Image, ImageDraw
@@ -2115,7 +2116,7 @@ def _taobao_rtx3060_page(
         (stock, [60, 800, 300, 860]),
         ("商品规格（29）", [20, 900, 400, 960]),
         *rows,
-        (f"{street} ⋯1 包邮 预计5小时内发货", [760, 400, 1070, 470]),
+        (f"{street} ⋯1 {shipping_text} 预计5小时内发货", [760, 400, 1070, 470]),
         ("立即购买", [400, 2250, 700, 2320]),
     ])
     address = lines([
@@ -2575,6 +2576,38 @@ def test_verify_price_quotes_the_panel_low_stock_hint():
         (pending,) = purchase["pending"]
         assert "stock" in pending["missing"]
         assert f"「{stock}」" in pending["checks"]["stock"]
+
+
+def test_verify_price_orders_the_3060_panel_that_charges_shipping():
+    """配送摘要写「运费¥8.00」时，按页面运费核出含运费的可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", shipping_text="运费¥8.00",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    (choice,) = purchase["choices"]
+    # 面板单价 2639 元加页面运费 8 元，应付总额 2647 元；单件均价含运费。
+    assert (choice["shipping"], choice["total"]) == (8.0, 2647.0)
+    assert choice["unit_price"] - choice["shipping"] == 2639.0
+    assert "含运费 ¥8.00" in purchase["next_action"]
+
+
+def test_verify_price_keeps_a_conditional_free_shipping_banner_pending():
+    """「满99包邮」是有条件的包邮，不能当作零运费核价。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", shipping_text="满99包邮",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    assert not purchase["choices"]
+    (pending,) = purchase["pending"]
+    assert "delivery" in pending["missing"]
 
 
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():
