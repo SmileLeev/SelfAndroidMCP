@@ -1398,7 +1398,9 @@ def _total_chain_parts(normalized: str) -> tuple[str, re.Match[str]] | None:
     before = normalized[: total.start()].rstrip(" \t，,;；")
     after = normalized[total.end() :].lstrip(" \t，,;；")
     chain = " ".join(part for part in (before, after) if part)
-    if _EACH_CHAIN.fullmatch(chain) is None:
+    if _EACH_CHAIN.fullmatch(chain) is None and (
+        "/" not in chain or _parse_folded_chain(chain, chain) is None
+    ):
         return None
     return chain, total
 
@@ -2085,10 +2087,15 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             and count % per_case == 0
         ):
             # 「24包/箱 共120包」一份规格含 5 箱时，按箱内件数乘箱数读取。
+            ratio = count // per_case
+            layers = tuple(
+                (unit, layer_count * ratio)
+                for unit, layer_count in _layer_totals(base_label)
+            )
             return _ParsedLabel(
                 text, base_label.amount, base_label.unit, base_label.count,
                 base_label.pack_unit, base_label.outer_unit,
-                base_label.outer_count * (count // per_case),
+                base_label.outer_count * ratio, layers,
             )
         elif (
             base_label is not None
@@ -2129,7 +2136,10 @@ def _parse_label(label: str) -> _ParsedLabel | None:
             canonical = _canonical_total(base_label)[0]
             if stated != canonical:
                 if (
-                    _EACH_CHAIN.fullmatch(base) is not None
+                    (
+                        _EACH_CHAIN.fullmatch(base) is not None
+                        or ("/" in base and bool(base_label.layers))
+                    )
                     and base_label.outer_unit is not None
                     and base_label.outer_count == 1
                     and canonical > 0

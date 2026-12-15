@@ -3226,6 +3226,18 @@ def test_purchase_size_combines_pack_multiplier_attributes(
             ("500g/袋", "2袋/盒", "12盒/箱", "3箱"),
             {"克": "36000", "袋": "72", "盒": "36", "箱": "3"},
         ),
+        (
+            ("500g/袋", "2袋/盒", "12盒/箱", "共3箱"),
+            {"克": "36000", "袋": "72", "盒": "36", "箱": "3"},
+        ),
+        (
+            ("500g/袋", "2袋/盒", "12盒/箱", "共72袋"),
+            {"克": "36000", "袋": "72", "盒": "36", "箱": "3"},
+        ),
+        (
+            ("500g/袋", "2袋/盒", "12盒/箱", "共36kg"),
+            {"克": "36000", "袋": "72", "盒": "36", "箱": "3"},
+        ),
     ],
 )
 def test_purchase_explicit_layer_segment_order_does_not_change_quantity(
@@ -3247,6 +3259,27 @@ def test_purchase_explicit_layer_segment_order_does_not_change_quantity(
             assert amount == (Fraction(value) if value is not None else None), (
                 label, unit
             )
+
+
+@pytest.mark.parametrize("total", ["共70袋", "共35kg", "共36L"])
+def test_purchase_folded_chain_rejects_an_inconsistent_total_at_any_position(
+    total: str,
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    chain = ("500g/袋", "2袋/盒", "12盒/箱")
+    labels = (
+        " ".join((total, *chain)),
+        " ".join((chain[0], total, *chain[1:])),
+        " ".join((*chain, total)),
+    )
+    for label in labels:
+        sku = SKU(sku_id="folded-total-conflict", attributes={"规格": label})
+        for unit in ("克", "袋", "盒", "箱"):
+            request = PurchaseRequirements(unit=unit)
+            assert package_in_request_units(sku, request, None) is None
+            assert quantity_gap_reason(sku, request, None) is not None
 
 
 @pytest.mark.parametrize(
