@@ -4768,6 +4768,92 @@ def test_the_page_stated_condition_reaches_the_choice_without_a_request() -> Non
     assert result.choices[0].condition == "used"
 
 
+@pytest.mark.parametrize("wording", ["9成新", "95新", "99新", "九五成新"])
+def test_used_condition_wording_in_the_title_reaches_the_choice(wording) -> None:
+    """显卡标题常写成色（9成新/99新）而不是「二手」，一次核价也要把二手状态写进建议。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        f"耕升 GeForce RTX 3060 12GB 追风 电竞显卡 {wording}", None,
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    (choice,) = result.choices
+    assert choice.condition == "used"
+    # 二手状态直接写进下单建议，不能只说「页面未写明新旧状态」。
+    assert "商品为二手" in result.next_action
+
+
+@pytest.mark.parametrize("wording", ["9成新", "95新", "99新"])
+def test_used_condition_wording_satisfies_a_used_request(wording) -> None:
+    """采购条件写二手时，成色写法的标题同样能一次核出可下单报价。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        f"耕升 GeForce RTX 3060 12GB 追风 电竞显卡 {wording}", "used",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "used"
+
+
+@pytest.mark.parametrize("wording", ["9成新", "95新", "99新"])
+def test_used_condition_wording_rejects_a_new_request(wording) -> None:
+    """成色写法的二手显卡不能留在待确认，要直接写明页面原文与采购条件不符。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        f"耕升 GeForce RTX 3060 12GB 追风 电竞显卡 {wording}", "new",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    excluded = []
+    verified, result = classify_purchase([product], request, excluded)
+
+    assert not verified and not result.pending
+    (item,) = excluded
+    assert item.reason == "purchase:condition"
+    assert item.evidence_reasons["condition"] == (
+        f"详情页标注商品为二手（原文「{wording}」），与采购条件「全新」不符"
+    )
+
+
+def test_a_negated_mining_card_marker_keeps_the_new_condition() -> None:
+    """「非矿卡」是否定写法，不能把全新显卡判成二手。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "非矿卡 全新 RTX3060 12G 显卡 台式机", "new",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "new"
+
+
+def test_an_unsealed_marker_confirms_a_new_condition() -> None:
+    """标题写「全新未拆封」时按全新核实，无需再让用户去详情页确认。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "映众 RTX3060 12G 黑金至尊 显卡 全新未拆封", "new",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "new"
+
+
 def test_a_page_condition_field_reaches_the_choice_without_a_request() -> None:
     from services.recommendation import classify_purchase, collect_purchase_evidence
 

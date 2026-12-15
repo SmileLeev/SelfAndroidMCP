@@ -858,7 +858,20 @@ def verification_priority(
     return (-exact, -hints, price is None, price if price is not None else math.inf)
 
 
-_CONDITION_MARKERS = (("used", ("二手",)), ("new", ("全新",)))
+# 显卡等二手市场的标题很少直写「二手」，多写成色（9成新/99新）或「矿卡」；
+# 这些写法同样是页面原文给出的新旧状态，不能一律当作未写明。
+_CONDITION_MARKERS = (
+    (
+        "used",
+        (
+            "二手",
+            r"[0-9一二三四五六七八九]{1,3}(?:\.\d)?\s*成新",
+            r"(?<!\d)[789]\d新(?!\d)",
+            "矿卡",
+        ),
+    ),
+    ("new", ("全新", "未拆封", "原封未拆")),
+)
 _NEGATED_MARKERS = "非不无没"
 
 
@@ -941,7 +954,7 @@ def _stated_condition(text: str) -> tuple[str, str] | None:
                 # 「非二手」「不是全新」是否定写法，不能当作该状态的标记。
                 if match.start() and text[match.start() - 1] in _NEGATED_MARKERS:
                     continue
-                stated.setdefault(value, marker)
+                stated.setdefault(value, match.group(0))
     return next(iter(stated.items())) if len(stated) == 1 else None
 
 
@@ -1015,6 +1028,7 @@ def collect_purchase_evidence(
             # 淘宝等页面没有新旧字段时，标题或已选规格写明「二手」「全新」也是页面原文证据。
             observed, marker = stated
             detail.specifications["condition"] = observed
+            detail.specifications["condition_marker"] = marker
             evidence["condition"] = PurchaseEvidence(
                 status="confirmed", source=detail.data_source,
                 checked_at=detail.collected_at, observed=observed,
@@ -1029,10 +1043,17 @@ def collect_purchase_evidence(
         if condition_evidence and condition_evidence.status == "confirmed":
             if observed in ("new", "used") and observed != request.condition:
                 labels = {"new": "全新", "used": "二手"}
+                marker = detail.specifications.get("condition_marker")
+                # 成色写法（9成新/99新）本身说明不了旧到什么程度，把原文一起写进原因。
+                quoted = (
+                    f"（原文「{marker}」）"
+                    if isinstance(marker, str) and marker and marker not in ("二手", "全新")
+                    else ""
+                )
                 evidence["condition"] = condition_evidence.model_copy(update={
                     "status": "rejected",
                     "reason": (
-                        f"详情页标注商品为{labels[observed]}，"
+                        f"详情页标注商品为{labels[observed]}{quoted}，"
                         f"与采购条件「{labels[request.condition]}」不符"
                     ),
                 })
