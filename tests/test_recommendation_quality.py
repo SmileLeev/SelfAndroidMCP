@@ -2042,6 +2042,7 @@ def test_verified_result_states_one_actionable_order() -> None:
         available=True,
         price=40,
         price_verified=True,
+        stock_count=60,
     )
     request = PurchaseRequirements(quantity=25, unit="袋", region="测试地区")
 
@@ -2074,14 +2075,16 @@ def test_verified_result_states_one_actionable_order() -> None:
         "「500g/袋 2袋/盒 12盒/箱」",
         "购买 2 件",
         "超出需求 23 袋",
+        "页面显示可购 60 件",
         "¥86.50",
+        "配送至 测试地区",
         "约合 ¥1.80/袋",
     ):
         assert needle in action
     assert "含运费 ¥6.50" in action
 
     _, free = build(0.0)
-    assert "（包邮）" in (free.next_action or "")
+    assert "（包邮，配送至 测试地区）" in (free.next_action or "")
 
 
 def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:

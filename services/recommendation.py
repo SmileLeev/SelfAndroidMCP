@@ -491,6 +491,7 @@ def collect_purchase_evidence(
     product.specifications.pop("verified_delivery_region", None)
     product.specifications.pop("verified_sku_attributes", None)
     product.specifications.pop("verified_condition", None)
+    product.specifications.pop("purchase_stock", None)
     prices = detail.specifications.get("observed_sku_prices")
     if prices:
         product.specifications["observed_sku_prices"] = prices
@@ -784,6 +785,10 @@ def collect_purchase_evidence(
                         checked_at=detail.collected_at,
                         reason=stock_reason,
                     )
+                known_stock = stock if type(stock) is int else sku.stock_count
+                if known_stock is not None and evidence["stock"].status == "confirmed":
+                    # 已核实库存时把剩余件数留给建议，用户下单前能确认一次购买是否够数。
+                    product.specifications["purchase_stock"] = known_stock
                 total_price, breakdown = price_purchase_offer(
                     package_price=package_price,
                     shipping=shipping,
@@ -908,7 +913,7 @@ def _coverage_action(coverage: dict[str, PurchaseCoverage] | None) -> str | None
     )
 
 
-def _order_instruction(choice: PurchaseChoice) -> str:
+def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
     """把已核实报价写成一次可直接照做的下单动作。"""
     head = "按已核实报价下单"
     if choice.shop_name:
@@ -922,12 +927,15 @@ def _order_instruction(choice: PurchaseChoice) -> str:
         if choice.over_supply:
             quantity += f"，其中超出需求 {choice.over_supply:g} {choice.unit}"
         quantity += "）"
+    if stock is not None:
+        quantity += f"；页面显示可购 {stock} 件"
     parts.append(quantity)
     total = f"总价 ¥{choice.total:.2f}"
+    region = f"，配送至 {choice.delivery_region}" if choice.delivery_region else ""
     if choice.shipping:
-        total += f"（含运费 ¥{choice.shipping:.2f}）"
+        total += f"（含运费 ¥{choice.shipping:.2f}{region}）"
     else:
-        total += "（包邮）"
+        total += f"（包邮{region}）"
     if choice.applied_promotion:
         total += f"，已用优惠「{choice.applied_promotion}」减 ¥{choice.applied_discount:.2f}"
     if choice.unit is not None and choice.unit_price:
@@ -1260,7 +1268,9 @@ def classify_purchase(
     next_action = result_next_action(status, pending, excluded)
     if status == "verified":
         # 已能一次下单时，把首条报价写成可直接照做的动作，再附上未展示项的提示。
-        instruction = _order_instruction(choices[0])
+        instruction = _order_instruction(
+            choices[0], verified[0].specifications.get("purchase_stock")
+        )
         next_action = f"{instruction}；{next_action}" if next_action else instruction
     return verified, PurchaseResult(
         status=status,
