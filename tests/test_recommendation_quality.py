@@ -8276,9 +8276,10 @@ def test_low_stock_label_asks_to_confirm_the_remaining_packages() -> None:
     assert not verified
     (pending,) = result.pending
     assert pending.missing == ["stock"]
-    assert pending.checks["stock"] == (
+    assert pending.checks["stock"].startswith(
         "详情页提示「最后2件」，需确认所选规格库存能否覆盖一次购买所需 3 件"
     )
+    assert "可将 purchase.quantity 调整为 1000 张后重新核价" in pending.checks["stock"]
 
 
 def test_remaining_stock_label_asks_to_confirm_the_remaining_packages() -> None:
@@ -8293,9 +8294,10 @@ def test_remaining_stock_label_asks_to_confirm_the_remaining_packages() -> None:
     assert not verified
     (pending,) = result.pending
     assert pending.missing == ["stock"]
-    assert pending.checks["stock"] == (
+    assert pending.checks["stock"].startswith(
         "详情页提示「剩余2件」，需确认所选规格库存能否覆盖一次购买所需 3 件"
     )
+    assert "可将 purchase.quantity 调整为 1000 张后重新核价" in pending.checks["stock"]
 
 
 def test_stock_warning_is_quoted_when_the_selected_stock_is_unread() -> None:
@@ -8359,9 +8361,10 @@ def test_combined_low_stock_labels_keep_the_remaining_count(
     (pending,) = result.pending
     assert pending.missing == ["stock"]
     if comparable:
-        assert pending.checks["stock"] == (
+        assert pending.checks["stock"].startswith(
             f"详情页提示「{label}」，需确认所选规格库存能否覆盖一次购买所需 3 {unit}"
         )
+        assert "可将 purchase.quantity 调整为 1000 张后重新核价" in pending.checks["stock"]
     else:
         assert pending.checks["stock"] == (
             f"详情页提示「{label}」，需在规格面板确认所选规格库存能否覆盖一次购买"
@@ -9018,8 +9021,17 @@ def test_purchase_count_and_amount_without_a_separator(
     assert amount == Fraction(expected)
 
 
-@pytest.mark.parametrize("label", ["最后1件左右", "仅剩2件上下", "最后2件起"])
-def test_low_stock_label_with_an_approximate_suffix_keeps_the_count(label: str) -> None:
+@pytest.mark.parametrize(
+    ("label", "purchasable"),
+    [
+        ("最后1件左右", 500),
+        ("仅剩2件上下", 1000),
+        ("最后2件起", 1000),
+    ],
+)
+def test_low_stock_label_with_an_approximate_suffix_keeps_the_count(
+    label: str, purchasable: int
+) -> None:
     from services.recommendation import classify_purchase, collect_purchase_evidence
 
     product, detail, skus, request = _purchase_probe(
@@ -9031,8 +9043,13 @@ def test_low_stock_label_with_an_approximate_suffix_keeps_the_count(label: str) 
     assert not verified
     (pending,) = result.pending
     assert pending.missing == ["stock"]
-    assert pending.checks["stock"] == (
+    # 提示里的件数仍是可购包数，换算成采购单位后可直接照着调整。
+    assert pending.checks["stock"].startswith(
         f"详情页提示「{label}」，需确认所选规格库存能否覆盖一次购买所需 3 件"
+    )
+    assert (
+        f"可将 purchase.quantity 调整为 {purchasable} 张后重新核价"
+        in pending.checks["stock"]
     )
 
 

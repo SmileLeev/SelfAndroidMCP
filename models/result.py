@@ -151,8 +151,8 @@ class PurchaseResult(BaseModel):
     next_action: str | None = None
     # 因超预算被排除的候选里已核实的最低总价，用于给出可直接调整到的预算。
     budget_floor: float | None = None
-    # 仅因库存不足被排除的候选里页面写明的可购件数，用于给出可直接下单的采购量。
-    stock_limit: int | None = None
+    # 仅因库存不足被排除的候选里页面可购的数量（按 purchase.unit 换算）。
+    stock_limit: float | None = None
 
     @model_serializer(mode="wrap")
     def _omit_missing_action(self, handler):

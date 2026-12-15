@@ -109,11 +109,20 @@ _MISSING_KEY_ACTIONS = {
 
 
 def _stock_action(request: PurchaseRequirements, product: Product | None = None) -> str:
-    """库存不足时的下一步；读到页面可购件数时直接给出可调整到的采购量。"""
+    """库存不足时的下一步；读到页面可购数量时直接引用换算了单位的建议。"""
     limit = None
     if product is not None:
         observed = product.specifications.get("observed_stock")
         limit = observed if type(observed) is int else None
+        evidence = product.purchase_evidence.get("stock")
+        if (
+            limit is not None
+            and evidence is not None
+            and evidence.status == "unknown"
+            and evidence.reason
+        ):
+            # 页面提示或读到的件数已换算成采购单位，下一步直接引用同一句话。
+            return evidence.reason
     if request.quantity > 1:
         if limit is not None and 0 < limit < request.quantity:
             return (
@@ -233,7 +242,8 @@ def _missing_action(
     if missing == {"sku", "total"}:
         return "在详情页选择要求的规格后重新核价，或调整 purchase.sku 后重试"
     if missing == {"stock"}:
-        return f"{_stock_action(request, product)}，然后重新核价"
+        action = _stock_action(request, product)
+        return action if action.endswith("重新核价") else f"{action}，然后重新核价"
     if missing == {"condition"}:
         return "在详情页确认商品新旧状态，或调整 purchase.condition 后重试"
     if missing == {"promotion_eligibility"}:
@@ -496,7 +506,9 @@ def _low_stock_limit(
     return int(Fraction(hint[1]) // per_package)
 
 
-def _stock_hint_reason(hint: str, packages: int | None, limit: int | None) -> str:
+def _stock_hint_reason(
+    hint: str, packages: int | None, limit: int | None, advice: str | None = None
+) -> str:
     """面板只给低库存提示时引用原话；读到数量时说明一次还能买几件。"""
     if packages is not None and limit is not None and limit < packages:
         if limit < 1:
@@ -504,6 +516,8 @@ def _stock_hint_reason(hint: str, packages: int | None, limit: int | None) -> st
                 f"详情页提示「{hint}」，按提示数量不足一份规格，"
                 "需在规格面板确认所选规格的实际库存"
             )
+        if advice is not None:
+            return f"详情页提示「{hint}」，{advice}"
         return (
             f"详情页提示「{hint}」，一次最多可购 {limit} 件，"
             f"少于购买所需 {packages} 件；可将 purchase.quantity 调整为 {limit} 件后重新核价"
@@ -529,6 +543,27 @@ def _low_stock_reason(
     return (
         f"详情页提示「{label}」，需确认所选规格库存能否覆盖一次购买所需 "
         f"{_amount_text(needed)} {unit}"
+    )
+
+
+def _purchasable_advice(
+    stock_limit: int | None,
+    package_quantity: Fraction | None,
+    request: PurchaseRequirements,
+) -> str | None:
+    """把页面可购的整包数换算成采购单位，避免把「1 包」当成「1 克」。"""
+    if not stock_limit or package_quantity is None:
+        return None
+    unit = request.unit or "件"
+    purchasable = stock_limit * package_quantity
+    if package_quantity == 1:
+        return (
+            f"页面一次最多可购 {stock_limit} 件，"
+            f"可将 purchase.quantity 调整为 {stock_limit} {unit}后重新核价"
+        )
+    return (
+        f"页面一次最多可购 {stock_limit} 件（共 {_amount_text(purchasable)} {unit}），"
+        f"可将 purchase.quantity 调整为 {_amount_text(purchasable)} {unit}后重新核价"
     )
 
 
@@ -957,6 +992,8 @@ def collect_purchase_evidence(
         stock_limit = (
             _low_stock_limit(low_stock, sku, unit_hint) if low_stock is not None else None
         )
+        # 可购包数换算成采购单位，建议里的数量才和 purchase.quantity 同一口径。
+        advice = _purchasable_advice(stock_limit, package_quantity, request)
         page_stock = detail.specifications.get("available_packages")
         known_stock = page_stock if type(page_stock) is int else sku.stock_count
         if sku.available is not None:
@@ -989,7 +1026,7 @@ def collect_purchase_evidence(
                     status="unknown",
                     source=detail.data_source,
                     checked_at=detail.collected_at,
-                    reason=stock_reason,
+                    reason=f"{stock_reason}；{advice}" if advice else stock_reason,
                 )
                 if stock_limit:
                     product.specifications["observed_stock"] = stock_limit
@@ -998,7 +1035,7 @@ def collect_purchase_evidence(
             evidence["stock"] = PurchaseEvidence(
                 source=detail.data_source,
                 checked_at=detail.collected_at,
-                reason=_stock_hint_reason(stock_hint, packages, stock_limit),
+                reason=_stock_hint_reason(stock_hint, packages, stock_limit, advice),
             )
             if (
                 packages is not None and stock_limit is not None
@@ -1337,7 +1374,7 @@ def result_next_action(
     choices_omitted: int = 0,
     coverage: dict[str, PurchaseCoverage] | None = None,
     request: PurchaseRequirements | None = None,
-    stock_limit: int | None = None,
+    stock_limit: float | None = None,
     budget_floor: float | None = None,
     direct_verify: bool = False,
 ) -> str | None:
@@ -1408,10 +1445,11 @@ def result_next_action(
             hint = "候选均不满足售后条件，可放宽 purchase.services 后重试"
         elif key == "stock":
             if stock_limit is not None:
-                # 页面写明可购件数时，直接给出能一次下单的采购量。
+                # 页面写明可购数量时，按采购单位直接给出能一次下单的数量。
+                unit = request.unit if request is not None and request.unit else "件"
                 hint = (
-                    f"页面显示目标规格最多可购 {stock_limit} 件，"
-                    f"可将 purchase.quantity 调整为 {stock_limit} 件后重试"
+                    f"页面显示目标规格最多可购 {stock_limit:g} {unit}，"
+                    f"可将 purchase.quantity 调整为 {stock_limit:g} {unit}后重试"
                 )
             else:
                 hint = _EMPTY_STOCK_HINTS.get(
@@ -1462,7 +1500,7 @@ def classify_purchase(
     verified: list[Product] = []
     pending: list[PurchaseCandidate] = []
     budget_floor: float | None = None
-    stock_limit: int | None = None
+    stock_limit: float | None = None
     now = datetime.now(UTC)
 
     def preferred(product: Product) -> list[str]:
@@ -1554,11 +1592,19 @@ def classify_purchase(
                 if price is not None and (budget_floor is None or price < budget_floor):
                     budget_floor = price
             elif rejected == ["stock"]:
-                # 只差库存时，页面写明的可购件数才是调低采购量就能成交的数值。
+                # 只差库存时，把页面可购的整包数换算成采购单位再作为可成交数量。
                 value = product.specifications.get("observed_stock")
-                if type(value) is int and 0 < value < request.quantity:
-                    if stock_limit is None or value > stock_limit:
-                        stock_limit = value
+                breakdown = product.purchase_price
+                per_package = (
+                    breakdown.quantity / breakdown.packages
+                    if breakdown is not None and breakdown.packages else None
+                )
+                if type(value) is int and per_package is not None and value > 0:
+                    purchasable = value * per_package
+                    if 0 < purchasable < request.quantity and (
+                        stock_limit is None or purchasable > stock_limit
+                    ):
+                        stock_limit = purchasable
             excluded.append(
                 ExcludedItem(
                     product_ref=product.source_ref,

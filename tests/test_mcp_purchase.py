@@ -3288,8 +3288,8 @@ def test_verify_price_excludes_stock_count_below_the_requested_quantity():
     assert "2 件" in excluded["evidence_reasons"]["stock"]
     # 页面写明只能买 1 件时，空结果直接给出能一次下单的采购量。
     action = purchase["next_action"]
-    assert "最多可购 1 件" in action
-    assert "可将 purchase.quantity 调整为 1 件" in action
+    assert "最多可购 1 张" in action
+    assert "可将 purchase.quantity 调整为 1 张" in action
 
 
 def test_verify_price_names_the_purchasable_count_when_the_stock_hint_falls_short():
@@ -3304,8 +3304,8 @@ def test_verify_price_names_the_purchasable_count_when_the_stock_hint_falls_shor
     assert purchase["status"] == "pending"
     (pending,) = purchase["pending"]
     assert "一次最多可购 3 件" in pending["checks"]["stock"]
-    assert "可将 purchase.quantity 调整为 3 件" in pending["checks"]["stock"]
-    assert "可将 purchase.quantity 调整为 3 件" in pending["next_action"]
+    assert "可将 purchase.quantity 调整为 3 张" in pending["checks"]["stock"]
+    assert "可将 purchase.quantity 调整为 3 张" in pending["next_action"]
     assert pending["product"]["specifications"]["observed_stock"] == 3
 
 
@@ -3490,6 +3490,11 @@ def test_verify_price_keeps_a_low_stock_hint_beside_an_in_stock_label():
     assert "stock" in pending["missing"]
     assert "仅剩3件" in pending["checks"]["stock"]
     assert "4 件" in pending["checks"]["stock"]
+    # 下一步直接引用页面提示与可调整到的件数，不再只说去规格面板确认有货。
+    action = pending["next_action"]
+    assert "仅剩3件" in action
+    assert "purchase.quantity 调整为 3 张" in action
+    assert "重新核价，然后重新核价" not in action
     prices = pending["product"]["specifications"]["observed_sku_prices"]
     assert prices["stock_label"] == "仅剩3件"
 

@@ -710,9 +710,61 @@ def test_purchase_search_names_the_purchasable_quantity_of_a_short_stock() -> No
     purchase = result.purchase
     assert purchase.status == "empty"
     assert [item.reason for item in result.excluded] == ["purchase:stock"]
-    assert "最多可购 2 件" in purchase.next_action
-    assert "可将 purchase.quantity 调整为 2 件" in purchase.next_action
+    assert "最多可购 2 张" in purchase.next_action
+    assert "可将 purchase.quantity 调整为 2 张" in purchase.next_action
     assert purchase.model_dump(mode="json")["stock_limit"] == 2
+
+
+def test_purchase_search_converts_the_purchasable_packages_to_request_units() -> None:
+    """页面按「袋」给可购数时，建议要换算成 purchase.unit，不能把 1 袋当成 1 克。"""
+    from models.recommendation import PurchaseEvidence, PurchaseRequirements
+
+    class BagStockAdapter(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao", title="A4打印纸 80g 500g/袋",
+                    product_id="9301", source_ref="9301",
+                )
+            ]
+
+        def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+            when = now_cn()
+            detail = ProductDetail(
+                platform="taobao", title="A4打印纸 80g 500g/袋", product_id="9301",
+                product_url="https://item.taobao.com/item.htm?id=9301", shipping=0,
+                specifications={"delivery_region": "测试地区", "available_packages": 1},
+                purchase_evidence={
+                    "delivery": PurchaseEvidence(status="confirmed", checked_at=when),
+                    "link": PurchaseEvidence(status="confirmed", checked_at=when),
+                },
+            )
+            sku = SKU(
+                sku_id="sku-9301", attributes={"规格": "500g/袋"}, price=30,
+                available=True, stock_count=1, selected=True, price_verified=True,
+            )
+            return detail, [sku]
+
+    service, _, _ = _service(BagStockAdapter("<hierarchy />"))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            verify_limit=10,
+            purchase=PurchaseRequirements(
+                sku={"规格": "500g/袋"}, region="测试地区", quantity=1000, unit="克",
+            ),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "empty"
+    assert [item.reason for item in result.excluded] == ["purchase:stock"]
+    # 一袋 500 克，页面只有 1 袋：可购数量是 500 克而不是 1 克。
+    assert "最多可购 500 克" in purchase.next_action
+    assert "可将 purchase.quantity 调整为 500 克" in purchase.next_action
+    assert "1 克" not in purchase.next_action
+    assert purchase.model_dump(mode="json")["stock_limit"] == 500
 
 
 def test_purchase_brand_filter_uses_the_verified_sku_attributes() -> None:
