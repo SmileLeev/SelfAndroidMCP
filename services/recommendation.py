@@ -1573,6 +1573,12 @@ def result_next_action(
                 f"；另有候选页面最多可购 {stock_limit:g} {unit}，"
                 f"可将 purchase.quantity 调整为 {stock_limit:g} {unit}后重试"
             )
+        if budget_floor is not None:
+            # 已核实总价只差预算时，同样给出要调整到的数值，别等下一轮才发现。
+            summary += (
+                f"；另有已核实总价 ¥{budget_floor:.2f} 的候选超出预算，"
+                f"可将 purchase.max_total 调整为 {budget_floor:.2f} 或以上后重试"
+            )
         if omitted:
             summary += f"；另有 {omitted} 个待确认项因 limit 未展示"
         if hidden_choices:

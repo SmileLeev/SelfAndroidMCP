@@ -874,6 +874,75 @@ def test_purchase_search_keeps_a_short_stock_offer_actionable_while_pending() ->
     assert "可将 purchase.quantity 调整为 2 张后重试" in action
 
 
+def test_purchase_search_names_the_budget_floor_while_the_result_is_pending() -> None:
+    """待确认结果里，只差预算的已核实总价也要给出可调整到的数值。"""
+    from models.recommendation import PurchaseEvidence, PurchaseRequirements
+
+    class BudgetAdapter(FakeAdapter):
+        current_ref: str | None = None
+
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao", title="A4打印纸 80g 整箱甲",
+                    product_id="9501", source_ref="9501",
+                ),
+                Product(
+                    platform="taobao", title="A4打印纸 80g 整箱乙",
+                    product_id="9502", source_ref="9502",
+                ),
+            ]
+
+        def open_product(self, product_ref: str | None) -> bool:
+            self.current_ref = product_ref
+            return super().open_product(product_ref)
+
+        def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+            when = now_cn()
+            product_id = self.current_ref
+            # 甲的总价已核实但超出预算；乙配送地区不一致，只能留作待确认。
+            region = "测试地区" if product_id == "9501" else "其他地区"
+            detail = ProductDetail(
+                platform="taobao",
+                title=f"A4打印纸 80g 整箱{'甲' if product_id == '9501' else '乙'}",
+                product_id=product_id,
+                product_url=f"https://item.taobao.com/item.htm?id={product_id}",
+                shipping=0,
+                specifications={"delivery_region": region},
+                purchase_evidence={
+                    "delivery": PurchaseEvidence(status="confirmed", checked_at=when),
+                    "link": PurchaseEvidence(status="confirmed", checked_at=when),
+                },
+            )
+            sku = SKU(
+                sku_id=f"sku-{product_id}", attributes={"规格": "A4"},
+                price=90 if product_id == "9501" else 70,
+                available=True, stock_count=8, selected=True, price_verified=True,
+            )
+            return detail, [sku]
+
+    service, _, _ = _service(BudgetAdapter("<hierarchy />"))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            verify_limit=10,
+            purchase=PurchaseRequirements(
+                sku={"规格": "A4"}, region="测试地区", quantity=3, unit="张",
+                max_total=250,
+            ),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "pending"
+    # 甲按 3 张核出的总价是 90×3=270，超出预算 250。
+    assert purchase.model_dump(mode="json")["budget_floor"] == 270
+    action = purchase.next_action
+    assert "另有已核实总价 ¥270.00 的候选超出预算" in action
+    assert "可将 purchase.max_total 调整为 270.00 或以上后重试" in action
+
+
 def test_purchase_search_returns_a_complete_one_shot_order_for_the_rtx3060() -> None:
     """一次 searchProducts 就要给出可直接照做的 3060 下单动作，而不是只给价格。"""
     from models.recommendation import PurchaseEvidence, PurchaseRequirements

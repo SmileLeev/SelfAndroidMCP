@@ -4843,6 +4843,26 @@ def test_pending_advice_names_the_purchasable_quantity_of_a_short_stock() -> Non
     assert "可将 purchase.quantity 调整为 2 张后重试" in action
 
 
+def test_pending_advice_names_the_budget_floor_of_a_rejected_offer() -> None:
+    """只有待确认项时，只差预算的已核实总价也要给出可调整到的数值。"""
+    from models.result import ExcludedItem, PurchaseCandidate
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "pending",
+        [
+            PurchaseCandidate(
+                product=Product(platform="taobao", title="待确认一"),
+                next_action="确认目标地区运费后重试",
+            )
+        ],
+        [ExcludedItem(reason="purchase:budget")],
+        budget_floor=2639.0,
+    )
+    assert "另有已核实总价 ¥2639.00 的候选超出预算" in action
+    assert "可将 purchase.max_total 调整为 2639.00 或以上后重试" in action
+
+
 def test_result_next_action_names_blocked_platform_coverage() -> None:
     from models.result import ExcludedItem, PurchaseCoverage
     from services.recommendation import result_next_action
