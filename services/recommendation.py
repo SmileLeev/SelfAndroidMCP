@@ -1532,6 +1532,14 @@ def result_next_action(
                     f"页面显示目标规格最多可购 {stock_limit:g} {unit}，"
                     f"可将 purchase.quantity 调整为 {stock_limit:g} {unit}后重试"
                 )
+            elif direct_verify:
+                # 直链核价不能再换关键词重搜，只能改规格或数量后重新核价该链接。
+                hint = (
+                    "该链接的目标规格无货或库存不足，可改选同款其他规格后重新核价"
+                    if request is None or request.quantity == 1
+                    else "该链接的目标规格无货或库存不足，"
+                    "可减少 purchase.quantity 或改选同款其他规格后重新核价"
+                )
             else:
                 hint = _EMPTY_STOCK_HINTS.get(
                     request is not None and request.quantity == 1, _EMPTY_HINTS[key]

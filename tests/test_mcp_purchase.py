@@ -3452,6 +3452,10 @@ def test_verify_price_excludes_the_3060_panel_labelled_sold_out(stock):
     (excluded,) = result["excluded"]
     assert excluded["reason"] == "purchase:stock"
     assert excluded["evidence_reasons"]["stock"] == "目标规格在详情页显示无货"
+    # 直链核价不能再建议换关键词重搜，只能改规格或数量后重新核价该链接。
+    action = purchase["next_action"] or ""
+    assert "更换关键词" not in action
+    assert "重新核价" in action
 
 
 def test_verify_price_excludes_stock_count_below_the_requested_quantity():
