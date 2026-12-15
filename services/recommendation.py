@@ -91,7 +91,6 @@ def _revalidatable_link(product: Product) -> bool:
 _MISSING_KEY_ACTIONS = {
     "identity": "用商品链接调用 verifyPrice 复核是否为同一商品",
     "sku": "在详情页选择要求的规格后重新核价，或调整 purchase.sku",
-    "stock": "在规格面板确认目标规格有货，或减少 purchase.quantity",
     "delivery": "确认目标地区可配送并读取运费，或更换 purchase.region",
     "link": "用商品链接调用 verifyPrice 复核该商品",
     "total": "核对所需件数、实际价格和运费",
@@ -101,13 +100,24 @@ _MISSING_KEY_ACTIONS = {
 }
 
 
-def _composed_action(missing: set[str]) -> str:
+def _stock_action(request: PurchaseRequirements) -> str:
+    """库存不足时的下一步；采购量已是最小 1 件时不再建议减少数量。"""
+    if request.quantity > 1:
+        return "在规格面板确认目标规格有货，或减少 purchase.quantity"
+    return "在规格面板确认目标规格有货；若确实无货，可改选同款其他规格或卖家"
+
+
+def _composed_action(missing: set[str], request: PurchaseRequirements) -> str:
     """多类证据同时缺失时，按缺口逐项给出可执行动作，而不是不给下一步。"""
-    root = [key for key in sorted(missing) if key != "total"] or ["total"]
+    keys = sorted(key for key in missing if key != "total")
+    # 规格未确定时库存、配送与单件数量都要随所选项重读，先给选定规格的动作。
+    root = [key for key in keys if key == "sku"] + [key for key in keys if key != "sku"]
     actions: list[str] = []
-    for key in root:
+    for key in root or ["total"]:
         if key.startswith("service:"):
             action = f"核对详情页是否提供「{key.removeprefix('service:')}」"
+        elif key == "stock":
+            action = _stock_action(request)
         else:
             action = _MISSING_KEY_ACTIONS.get(key)
         if action is not None and action not in actions:
@@ -148,13 +158,13 @@ def _missing_action(
     if missing == {"sku", "total"}:
         return "在详情页选择要求的规格后重新核价，或调整 purchase.sku 后重试"
     if missing == {"stock"}:
-        return "在规格面板确认目标规格有货，或减少 purchase.quantity 后重试"
+        return f"{_stock_action(request)}，然后重新核价"
     if missing == {"condition"}:
         return "在详情页确认商品新旧状态，或调整 purchase.condition 后重试"
     if missing == {"promotion_eligibility"}:
         return "确认账户满足优惠条件后重试核价"
     if missing:
-        return _composed_action(missing)
+        return _composed_action(missing, request)
     return None
 
 

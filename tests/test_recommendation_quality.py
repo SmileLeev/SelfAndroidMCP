@@ -2297,6 +2297,92 @@ def test_unverified_candidates_explain_the_blocking_stage(stage: str, needle: st
     assert needle in (candidate.next_action or "")
 
 
+def _stock_action_probe(quantity: int):
+    """已核实规格、配送与总价，只缺库存状态时的 3060 报价。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import collect_purchase_evidence
+
+    detail = ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123", shipping=0,
+        specifications={"delivery_region": "上海市 浦东新区"},
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("delivery", "link")
+        },
+    )
+    sku = SKU(
+        sku_id="映众RTX3060 12G 黑金至尊随机发货",
+        attributes={"型号": "RTX 3060", "显存": "12GB"}, selected=True,
+        available=None, price=2639, price_verified=True,
+    )
+    request = PurchaseRequirements(
+        sku={"型号": "RTX 3060", "显存": "12GB"}, region="上海市 浦东新区",
+        unit="张", quantity=quantity,
+    )
+    product = Product(platform="taobao", title=detail.title, product_id="123")
+    collect_purchase_evidence(product, detail, [sku], request)
+    return product, request
+
+
+def test_single_unit_stock_gap_does_not_ask_to_reduce_the_quantity() -> None:
+    """采购量已是最小 1 件时，下一步不能建议减少 purchase.quantity。"""
+    from services.recommendation import classify_purchase
+
+    product, request = _stock_action_probe(1)
+
+    _, result = classify_purchase([product], request, [])
+
+    (candidate,) = result.pending
+    assert "stock" in candidate.missing
+    assert "在规格面板确认目标规格有货" in candidate.next_action
+    assert "减少 purchase.quantity" not in candidate.next_action
+
+
+def test_multi_unit_stock_gap_still_offers_a_smaller_quantity() -> None:
+    from services.recommendation import classify_purchase
+
+    product, request = _stock_action_probe(4)
+
+    _, result = classify_purchase([product], request, [])
+
+    (candidate,) = result.pending
+    assert "减少 purchase.quantity" in candidate.next_action
+
+
+def test_unread_specification_leads_the_multi_gap_action() -> None:
+    """规格未确定时库存、配送和单件数量都会重读，下一步先给选定规格的动作。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    detail = ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡", product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123", shipping=0,
+        specifications={"observed_sku_prices": {"selected_sku": "RTX3060 12G"}},
+        purchase_evidence={"link": PurchaseEvidence(status="confirmed", checked_at=now_cn())},
+    )
+    sku = SKU(
+        sku_id="RTX3060 12G", attributes={"型号": "RTX 3060", "显存": "12GB"},
+        selected=None, available=None, price=2639, price_verified=False,
+    )
+    request = PurchaseRequirements(
+        sku={"显存": "12GB"}, region="上海市 浦东新区", unit="张",
+    )
+    product = Product(platform="taobao", title=detail.title, product_id="123")
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    _, result = classify_purchase([product], request, [])
+
+    (candidate,) = result.pending
+    assert set(candidate.missing) >= {"sku", "stock", "delivery"}
+    action = candidate.next_action
+    assert action.startswith("在详情页选择要求的规格")
+    assert action.index("规格") < action.index("更换 purchase.region")
+    assert "减少 purchase.quantity" not in action
+
+
 @pytest.mark.parametrize("stage", ["verify_budget", "time_budget"])
 def test_budget_stage_actions_do_not_assume_a_resumable_task(stage: str) -> None:
     from services.recommendation import classify_purchase
