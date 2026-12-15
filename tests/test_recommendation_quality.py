@@ -3176,6 +3176,16 @@ def test_verified_advice_flags_a_conditional_price_on_the_runner_up() -> None:
     assert "会员价" not in verified_next_action([first, plain], None)
 
 
+def test_verified_advice_names_candidates_filtered_locally() -> None:
+    """已核实结果也要说明被本地筛选挡掉的候选，否则像是全量比价结果。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action("verified", [], [ExcludedItem(reason="brand_mismatch")])
+    assert action == "另有候选未通过本地筛选（品牌不符），可放宽 filters 后重试", action
+    assert result_next_action("verified", [], []) is None
+
+
 def test_order_instruction_states_the_requested_service_confirmed_on_the_page() -> None:
     """用户要求的三年质保已核实后，下单动作直接写明，不必再让用户核对。"""
     from models.product import ProductDetail

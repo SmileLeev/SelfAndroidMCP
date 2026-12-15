@@ -1646,6 +1646,12 @@ def result_next_action(
                 ),
                 # 已能下单时仍要说明哪个平台没检索完，避免把部分覆盖当成全平台比价。
                 blocked,
+                (
+                    # 本地筛选挡掉的候选同样要露出来，否则「最低已核实价」像全量比价结果。
+                    f"另有候选未通过本地筛选（{'、'.join(filtered)}），可放宽 filters 后重试"
+                    if filtered
+                    else None
+                ),
             )
             if note
         ) or None
