@@ -3387,6 +3387,102 @@ def test_verify_price_gives_one_shot_jd_rtx3060_order_for_another_region():
         assert needle in action
 
 
+def test_verify_price_charges_jd_shipping_once_for_a_multi_unit_order():
+    """京东多件采购同样只计一次整笔运费，一次核价给出含运费的 3060 下单建议。"""
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b5p": "浙江省杭州市西湖区 文三路88号，有货，运费：￥8.00",
+        "b60": "有货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    nodes += (
+        '<node resource-id="com.jingdong.app.mall:id/tv_link"'
+        ' text="https://item.jd.com/100012043978.html" bounds="[0,0][10,10]" />'
+    )
+    device = DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>"))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    device.view_uri = lambda *_: True
+    service = SearchService({"jd": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "jd",
+        "productUrl": "https://item.jd.com/100012043978.html",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+            "quantity": 3,
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    (choice,) = purchase["choices"]
+    assert (choice["packages"], choice["quantity"]) == (3, 3.0)
+    assert (choice["total"], choice["shipping"]) == (8105.0, 8.0)
+    for needle in ("购买 3 件", "共 3 张", "总价 ¥8105.00", "含运费 ¥8.00"):
+        assert needle in purchase["next_action"]
+
+
+def test_verify_price_reports_a_sold_out_jd_spec_with_the_page_label():
+    """京东面板写「无货」时排除原因引用页面标签，而不是笼统的未通过核价。"""
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b5p": "浙江省杭州市西湖区 文三路88号，有货，包邮",
+        "b60": "无货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    nodes += (
+        '<node resource-id="com.jingdong.app.mall:id/tv_link"'
+        ' text="https://item.jd.com/100012043978.html" bounds="[0,0][10,10]" />'
+    )
+    device = DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>"))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    device.view_uri = lambda *_: True
+    service = SearchService({"jd": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "jd",
+        "productUrl": "https://item.jd.com/100012043978.html",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "empty", purchase
+    (excluded,) = result["excluded"]
+    assert excluded["reason"] == "purchase:stock"
+    assert "无货" in excluded["evidence_reasons"]["stock"]
+    assert "改选同款其他规格" in purchase["next_action"]
+
+
 def test_verify_price_switches_to_the_requested_12g_when_the_page_defaults_to_8g():
     """页面默认选中 8G 时，一次核价改选 12G 并给出可下单建议。"""
     import io
