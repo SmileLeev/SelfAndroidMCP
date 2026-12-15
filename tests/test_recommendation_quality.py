@@ -4120,6 +4120,29 @@ def test_budget_floor_ignores_offers_waiting_for_a_discount() -> None:
     assert result.budget_floor == 30
 
 
+def test_empty_result_names_the_other_reasons_in_one_go() -> None:
+    """首条建议之外仍要列出其余排除原因，避免下一轮才发现另一个缺口。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "empty",
+        [],
+        [
+            ExcludedItem(reason="purchase:budget"),
+            ExcludedItem(reason="purchase:stock"),
+            ExcludedItem(reason="purchase:service:七天无理由"),
+        ],
+        budget_floor=120,
+    )
+
+    assert "purchase.max_total" in action and "120.00" in action
+    assert "库存不足" in action
+    assert "不支持「七天无理由」" in action
+    single = result_next_action("empty", [], [ExcludedItem(reason="purchase:stock")])
+    assert "另外还有候选" not in single
+
+
 def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> None:
     from models.result import ExcludedItem, PurchaseCandidate
     from services.recommendation import result_next_action

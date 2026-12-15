@@ -1121,6 +1121,34 @@ _EMPTY_HINTS = {
     "promotion_eligibility": "候选只有满足优惠资格才在预算内，可确认账户资格后重试",
 }
 
+# 首条建议之外的其余排除原因，用同一句话的短标签一次说清，避免下一轮才发现另一个缺口。
+_REASON_LABELS = {
+    "budget": "超出预算",
+    "missing_title_terms": "标题缺少必要条件",
+    "identity": "无法确认与列表是同一商品",
+    "link": "链接无法回验",
+    "sku": "规格不符",
+    "stock": "库存不足",
+    "delivery": "目标地区不可配送",
+    "quantity": "单件数量无法确认",
+    "condition": "新旧状态不符",
+    "promotion_eligibility": "只有满足优惠资格才在预算内",
+}
+
+
+def _reason_label(key: str) -> str:
+    if key.startswith("service:"):
+        return f"不支持「{key.removeprefix('service:')}」"
+    return _REASON_LABELS.get(key, key)
+
+
+def _other_reason_note(counts: Counter[str], chosen: str) -> str:
+    """首条建议已覆盖某个原因时，把其余原因一并列出，不留到下一轮。"""
+    labels = [_reason_label(key) for key, _ in counts.most_common() if key != chosen]
+    if not labels:
+        return ""
+    return f"；另外还有候选因{'、'.join(labels)}未通过"
+
 # 采购量已是最小 1 件时，「减少 purchase.quantity」无法执行，改为可执行的替代动作。
 _EMPTY_STOCK_HINTS = {
     True: (
@@ -1331,7 +1359,11 @@ def result_next_action(
         else:
             hint = _EMPTY_HINTS.get(key)
         if hint:
-            return f"没有可下单候选：{hint}" + (f"；另有 {blocked}" if blocked else "")
+            return (
+                f"没有可下单候选：{hint}"
+                + _other_reason_note(counts, key)
+                + (f"；另有 {blocked}" if blocked else "")
+            )
     if blocked:
         return f"没有可下单候选：{blocked}"
     if counts:
