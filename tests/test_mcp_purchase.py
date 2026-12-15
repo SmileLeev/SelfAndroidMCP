@@ -4143,6 +4143,72 @@ def test_verify_price_names_the_conditional_free_shipping_banner_of_a_jd_page():
     assert "核实目标地区实际运费" not in purchase["next_action"]
 
 
+def test_verify_price_orders_the_jd_3060_when_the_free_shipping_threshold_is_met():
+    """京东配送行写「满59元免基础运费」时，订单金额已达标就按包邮一次核出可下单报价。"""
+    from adapters.jd import JDAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    prefix = "com.jd.lib.productdetail.feature:id/"
+    fields = {
+        "a9o": "已选中RTX3060 12G",
+        "ae5": "¥2699",
+        "ae9": "京东价",
+        "b5p": "浙江省杭州市西湖区 文三路88号，有货，满59元免基础运费",
+        "b60": "有货",
+    }
+    nodes = "".join(
+        f'<node resource-id="{prefix}{key}" text="{value}" bounds="[0,0][10,10]" />'
+        for key, value in fields.items()
+    )
+    nodes += (
+        '<node resource-id="com.jingdong.app.mall:id/tv_link"'
+        ' text="https://item.jd.com/100012043978.html" bounds="[0,0][10,10]" />'
+    )
+    device = DeviceController(FakeDriver(f"<hierarchy>{nodes}</hierarchy>"))
+    adapter = JDAdapter(device, sleep=lambda _: None)
+    device.view_uri = lambda *_: True
+    service = SearchService({"jd": adapter})
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "platform": "jd",
+        "productUrl": "https://item.jd.com/100012043978.html",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert (choice["shipping"], choice["total"]) == (0.0, 2699.0)
+    assert "包邮" in purchase["next_action"]
+    # 条件已按本次订单金额满足，不能再让用户去确认运费。
+    assert "需确认" not in purchase["next_action"]
+
+
+def test_verify_price_orders_the_3060_when_the_banner_waives_shipping_by_amount():
+    """淘宝配送摘要写「满99元免运费」时，订单金额已达标同样按包邮一次核出可下单报价。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", shipping_text="满99元免运费",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert (choice["shipping"], choice["total"]) == (0.0, 2639.0)
+    assert choice["delivery_region"] == "杭州市 西湖区"
+    assert "包邮" in purchase["next_action"]
+
+
 def test_verify_price_charges_jd_shipping_once_for_a_multi_unit_order():
     """京东多件采购同样只计一次整笔运费，一次核价给出含运费的 3060 下单建议。"""
     from adapters.jd import JDAdapter

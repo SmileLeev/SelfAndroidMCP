@@ -31,8 +31,10 @@ _SERVICE_SHEET = Selector(resource_id="com.jd.lib.productdetail.feature:id/brx",
 _WARRANTY = Selector(resource_id="com.jd.lib.productdetail.feature:id/bqi", text="三年质保")
 _SERVICE_TERM = Selector(resource_id="com.jd.lib.productdetail.feature:id/bq6")
 _JD_PRICE = r"[¥￥]\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
-# 「满99包邮」「满2件包邮」是有条件免邮，不能按零运费核价。
-_CONDITIONAL_SHIPPING = re.compile(r"(?:满|限时|新客|首单)[^，,、；;｜|]{0,10}包邮")
+# 「满99包邮」「满59元免基础运费」是有条件免邮，不能按零运费核价。
+_CONDITIONAL_SHIPPING = re.compile(
+    r"(?:满|限时|新客|首单)[^，,、；;｜|]{0,12}(?:包邮|免(?:基础)?运费|免邮)"
+)
 
 
 def _money_value(text: str) -> float:
