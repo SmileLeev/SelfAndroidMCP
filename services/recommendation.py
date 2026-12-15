@@ -2114,8 +2114,14 @@ def classify_purchase(
                 note = _STAGE_ACTIONS.get(stage)
                 if specific and note:
                     next_action = f"{note}：{specific}"
+                elif specific:
+                    # 具体动作只是证据说明（如「核实目标地区实际运费」）时，
+                    # 补上补齐证据后如何继续，避免下一步停在状态描述上。
+                    next_action = (
+                        specific if "核价" in specific else f"{specific}，然后重新核价"
+                    )
                 else:
-                    next_action = specific or note
+                    next_action = note
             else:
                 next_action = _STAGE_ACTIONS.get(stage)
                 if not _revalidatable_link(product) and stage in _STAGE_ACTIONS_NO_LINK:

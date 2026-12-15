@@ -4103,6 +4103,41 @@ def test_missing_identity_action_without_a_link_asks_for_a_new_scan() -> None:
     assert "用商品链接调用 verifyPrice" not in action
 
 
+def test_pending_shipping_gap_ends_with_a_retry_step() -> None:
+    """只缺运费时，下一步在「核实运费」之后还要说明补证后重新核价。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    when = now_cn()
+    detail = ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 显卡", shop_name="映众旗舰店",
+        product_id="9", product_url="https://item.taobao.com/item.htm?id=9", shipping=None,
+        specifications={"delivery_region": "浙江省杭州市"},
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=when)
+            for key in ("delivery", "link")
+        },
+    )
+    sku = SKU(
+        sku_id="a", attributes={"显存": "12GB"}, price=2639, available=True,
+        stock_count=9, selected=True, price_verified=True,
+    )
+    product = Product(
+        platform="taobao", title=detail.title, product_id="9",
+        product_url=detail.product_url, display_price=2639,
+    )
+    request = PurchaseRequirements(
+        sku={"显存": "12GB"}, quantity=1, unit="张", region="杭州", max_total=9000,
+    )
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert not verified and result.pending
+    assert result.pending[0].next_action == "核实目标地区实际运费，然后重新核价"
+    assert result.next_action.endswith("核实目标地区实际运费，然后重新核价")
+
+
 def test_total_only_pending_uses_the_recorded_review_reason_as_the_next_step() -> None:
     """只缺总价时，下一步引用页面给出的具体缺口，而不是笼统重核件数与运费。"""
     from services.recommendation import classify_purchase
@@ -4125,7 +4160,10 @@ def test_total_only_pending_uses_the_recorded_review_reason_as_the_next_step() -
 
     (candidate,) = result.pending
     assert candidate.missing == ["total"]
-    assert candidate.next_action == "核实当前账号能否使用「平台补贴后」，或读取普通售价"
+    # 具体缺口原样引用，并在后面补上补齐证据后如何继续。
+    assert candidate.next_action == (
+        "核实当前账号能否使用「平台补贴后」，或读取普通售价，然后重新核价"
+    )
 
 
 def test_purchase_offer_adopts_the_detail_title_and_shop() -> None:
