@@ -155,6 +155,11 @@ class SearchService:
                     if purchase.status == "verified" and purchase.choices
                     else None
                 ),
+                chosen_platform=(
+                    purchase.choices[0].platform
+                    if purchase.status == "verified" and purchase.choices
+                    else None
+                ),
             )
             if purchase.status == "verified" and purchase.choices:
                 # 截断后重算提示会丢掉下单动作，这里按保留的首条报价重新写回。

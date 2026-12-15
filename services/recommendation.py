@@ -1644,7 +1644,9 @@ def verified_next_action(
 
 
 def _cheaper_pending(
-    pending: list[PurchaseCandidate], chosen_total: float | None
+    pending: list[PurchaseCandidate],
+    chosen_total: float | None,
+    chosen_platform: str | None = None,
 ) -> tuple[str, float] | None:
     """待确认候选的页面价低于已核实总价时，返回该店铺与价格，避免把当前报价当成最低价。"""
     if chosen_total is None:
@@ -1658,7 +1660,14 @@ def _cheaper_pending(
     if not cheaper:
         return None
     item = min(cheaper, key=lambda candidate: candidate.product.display_price or 0)
-    return (item.product.shop_name or item.product.title), item.product.display_price or 0
+    label = item.product.shop_name or item.product.title
+    platforms = {candidate.product.platform for candidate in pending}
+    if item.product.platform and (
+        item.product.platform != chosen_platform or len(platforms) > 1
+    ):
+        # 跨平台检索时只写店铺名说明不了去哪个 App 复核，把平台写在店铺名之前。
+        label = f"{_PLATFORM_LABELS.get(item.product.platform, item.product.platform)}·{label}"
+    return label, item.product.display_price or 0
 
 
 def result_next_action(
@@ -1673,6 +1682,7 @@ def result_next_action(
     budget_floor: float | None = None,
     conditional_floor: tuple[str, float] | None = None,
     chosen_total: float | None = None,
+    chosen_platform: str | None = None,
     direct_verify: bool = False,
 ) -> str | None:
     """按整体结果给出唯一下一步，避免只留下逐项原因。"""
@@ -1689,7 +1699,7 @@ def result_next_action(
         else ""
     )
     if status == "verified":
-        cheaper = _cheaper_pending(pending, chosen_total)
+        cheaper = _cheaper_pending(pending, chosen_total, chosen_platform)
         return "；".join(
             note
             for note in (
@@ -2235,6 +2245,7 @@ def classify_purchase(
         budget_floor=budget_floor,
         conditional_floor=conditional_floor,
         chosen_total=choices[0].total if status == "verified" and choices else None,
+        chosen_platform=choices[0].platform if status == "verified" and choices else None,
         direct_verify=direct_verify,
     )
     if status == "verified":

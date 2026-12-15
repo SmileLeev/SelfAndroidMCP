@@ -3271,6 +3271,56 @@ def test_verified_advice_flags_a_cheaper_candidate_that_is_still_pending() -> No
     assert "¥2699.00 低于该总价" not in action_for(2699)
 
 
+def test_cheaper_pending_advice_names_the_platform_when_two_platforms_are_searched() -> None:
+    """跨平台检索时只写店铺名说明不了去哪个 App 复核，更低价待确认项要带平台名。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    when = now_cn()
+
+    def build(
+        pid: str, price: float, shipping: float | None, shop: str,
+        platform: str, product_url: str,
+    ):
+        detail = ProductDetail(
+            platform=platform, title="映众RTX3060 12G 显卡", shop_name=shop,
+            product_id=pid, product_url=product_url,
+            shipping=shipping, specifications={"delivery_region": "浙江省杭州市"},
+            purchase_evidence={
+                key: PurchaseEvidence(status="confirmed", checked_at=when)
+                for key in ("delivery", "link")
+            },
+        )
+        sku = SKU(
+            sku_id="a", attributes={"显存": "12GB"}, price=price, available=True,
+            stock_count=9, selected=True, price_verified=True,
+        )
+        product = Product(
+            platform=platform, title=detail.title, product_id=pid,
+            product_url=detail.product_url, display_price=price, shop_name=shop,
+        )
+        return product, detail, sku
+
+    request = PurchaseRequirements(
+        sku={"显存": "12GB"}, quantity=1, unit="张", region="杭州", max_total=9000,
+    )
+    products = []
+    for pid, price, shipping, shop, platform, product_url in (
+        ("1", 2639, 0, "映众旗舰店", "taobao", "https://item.taobao.com/item.htm?id=1"),
+        ("2", 2599, None, "耕升专卖店", "jd", "https://item.jd.com/2.html"),
+    ):
+        product, detail, sku = build(pid, price, shipping, shop, platform, product_url)
+        collect_purchase_evidence(product, detail, [sku], request)
+        products.append(product)
+    verified, result = classify_purchase(products, request, [])
+    assert verified and result.pending
+    action = result.next_action or ""
+    assert "「京东·耕升专卖店」页面价 ¥2599.00 低于该总价" in action
+    # 只写店铺名会让用户在错误的 App 里找货，不能留下这种歧义写法。
+    assert "「耕升专卖店」页面价" not in action
+
+
 def test_empty_budget_advice_names_a_cheaper_member_price() -> None:
     """条件价也比预算高时，先确认资格比直接抬预算更省，空结果要把两条路径都写出。"""
     from decimal import Decimal
