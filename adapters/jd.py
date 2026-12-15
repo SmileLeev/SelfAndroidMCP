@@ -286,8 +286,9 @@ class JDAdapter(BaseShoppingAdapter):
                     detail.specifications["delivery_region"] = region
             else:
                 matched = bool(observed and _PUDONG.search(observed))
-                if matched:
-                    detail.specifications["delivery_region"] = observed
+                region = observed if matched else None
+                if region:
+                    detail.specifications["delivery_region"] = region
             if matched:
                 unavailable = any(word in text for word in ("无货", "缺货", "不配送"))
                 if unavailable or any(word in text for word in ("有货", "现货")):
@@ -317,7 +318,7 @@ class JDAdapter(BaseShoppingAdapter):
                             checked_at=detail.collected_at,
                             reason=(
                                 f"页面配送信息写「{conditional[0]}」，属有条件免邮；"
-                                f"页面地区已匹配{head}，需确认所选规格与件数是否满足该条件"
+                                f"页面地区已匹配{region}，需确认所选规格与件数是否满足该条件"
                             ),
                         )
                     else:

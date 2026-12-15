@@ -4336,6 +4336,10 @@ def test_verify_price_names_the_conditional_free_shipping_banner_of_a_jd_page():
     assert "满99包邮" in pending["checks"]["delivery"]
     assert "满99包邮" in purchase["next_action"]
     assert "核实目标地区实际运费" not in purchase["next_action"]
+    # 只保留地区，地址行里的门牌不进待确认项与下一步。
+    assert "页面地区已匹配浙江省杭州市西湖区" in pending["checks"]["delivery"]
+    assert "文三路88号" not in pending["checks"]["delivery"]
+    assert "文三路88号" not in purchase["next_action"]
 
 
 def test_verify_price_keeps_jd_limited_time_free_shipping_pending():
