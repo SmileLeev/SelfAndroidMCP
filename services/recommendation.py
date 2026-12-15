@@ -21,7 +21,11 @@ from models.result import (
 from models.sku import SKU
 from services.price_calculator import calculate_purchase_total, price_purchase_offer
 from services.product_parser import product_id_from_url
-from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+from services.purchase_quantity import (
+    is_count_unit,
+    package_in_request_units,
+    quantity_gap_reason,
+)
 
 _CHECKS = {
     "identity": "核对列表商品与详情商品的标识是否一致",
@@ -114,6 +118,17 @@ def _delivery_action(request: PurchaseRequirements) -> str:
     return "确认目标地区可配送并读取运费，或更换 purchase.region"
 
 
+def _quantity_action(request: PurchaseRequirements, product: Product) -> str:
+    """单件数量缺口的下一步；已按件计数的不再建议换单位，没有链接的不用 verifyPrice。"""
+    if _revalidatable_link(product):
+        action = "在规格面板确认单件数量后用 verifyPrice 复核"
+    else:
+        action = "在规格面板确认单件数量后重新检索该商品并核价"
+    if is_count_unit(request.unit):
+        return action
+    return action + "；也可改用按件计数的单位"
+
+
 def _link_action(product: Product) -> str:
     """链接或身份缺口的下一步；没有可回验的链接时先要求重新定位卡片。"""
     if _revalidatable_link(product):
@@ -138,6 +153,8 @@ def _composed_action(
             action = _delivery_action(request)
         elif key in {"link", "identity"}:
             action = _link_action(product)
+        elif key == "quantity":
+            action = _quantity_action(request, product)
         else:
             action = _MISSING_KEY_ACTIONS.get(key)
         if action is not None and action not in actions:
@@ -1339,8 +1356,8 @@ def classify_purchase(
             if missing == ["quantity"] or set(missing) == {"quantity", "total"}:
                 # 只缺单件数量时给出可直接执行的下一步，而不是笼统的补齐证据。
                 next_action = (
-                    "在规格面板确认单件数量后，可用 verifyPrice 复核该商品；"
-                    "也可改用按件计数的单位或省略 purchase.unit 按整份规格购买"
+                    f"{_quantity_action(request, product)}；"
+                    "也可省略 purchase.unit 按整份规格购买"
                 )
             pending.append(
                 PurchaseCandidate(

@@ -3043,6 +3043,13 @@ def _parse_joined_labels(text: str, normalized: str) -> _ParsedLabel | None:
     return None
 
 
+def is_count_unit(value: str | None) -> bool:
+    """按件计数的量词（张、件、台…）；这类采购单位不需要再从规格里换算单件数量。"""
+    if value is None:
+        return False
+    return unicodedata.normalize("NFKC", value).strip().casefold() in _COUNT_UNITS
+
+
 def _physical_unit(value: str | None) -> bool:
     """规格字段只有带计量单位时才当作包装量，避免把「12GB」当成单件数量。"""
     if value is None:

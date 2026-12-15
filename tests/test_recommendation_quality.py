@@ -2411,6 +2411,60 @@ def _link_gap_action_probe(product_url: str | None) -> str:
     return result.pending[0].next_action
 
 
+def _quantity_gap_action_probe(attributes: dict[str, str], unit: str, url: str | None) -> str:
+    """只缺单件数量的报价：规格里读不出与采购单位的换算关系。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    detail = ProductDetail(
+        platform="taobao", title="晨光 48色 马克笔", product_id="123",
+        product_url=url, shipping=0,
+        specifications={"delivery_region": "上海市 浦东新区"},
+        purchase_evidence={
+            key: PurchaseEvidence(status="confirmed", checked_at=now_cn())
+            for key in ("delivery", "link")
+        },
+    )
+    sku = SKU(
+        sku_id="48色/盒", attributes=attributes, selected=True,
+        available=True, price=39, price_verified=True,
+    )
+    request = PurchaseRequirements(
+        region="上海市 浦东新区", unit=unit, quantity=2,
+    )
+    product = Product(platform="taobao", title=detail.title, product_id="123")
+    collect_purchase_evidence(product, detail, [sku], request)
+    _, result = classify_purchase([product], request, [])
+    assert result.pending, result.choices
+    return result.pending[0].next_action
+
+
+def test_quantity_gap_does_not_offer_a_count_unit_that_is_already_used() -> None:
+    """按「支」采购时，「改用按件计数的单位」无法执行。"""
+    action = _quantity_gap_action_probe(
+        {"数量": "48色/盒"}, "支", "https://item.taobao.com/item.htm?id=123",
+    )
+
+    assert "确认单件数量" in action
+    assert "改用按件计数的单位" not in action
+
+
+def test_quantity_gap_without_a_usable_link_skips_verify_price() -> None:
+    action = _quantity_gap_action_probe({"数量": "48色/盒"}, "支", None)
+
+    assert "在规格面板确认单件数量后重新检索该商品并核价" in action
+    assert "确认单件数量后用 verifyPrice" not in action
+
+
+def test_quantity_gap_keeps_both_options_for_a_measure_unit() -> None:
+    action = _quantity_gap_action_probe(
+        {"规格": "12瓶/箱 单瓶500ml"}, "克", "https://item.taobao.com/item.htm?id=123",
+    )
+
+    assert "改用按件计数的单位" in action
+
+
 def test_link_gap_without_a_usable_link_asks_to_relocate_the_card() -> None:
     """没有可回验的商品链接时，下一步不能要求用该链接调用 verifyPrice。"""
     action = _link_gap_action_probe(None)
