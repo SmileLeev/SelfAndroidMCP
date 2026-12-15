@@ -4664,6 +4664,32 @@ def test_verified_advice_reports_a_platform_that_failed() -> None:
     assert "verifyPrice" in action
 
 
+def test_verified_advice_reports_the_scan_cap() -> None:
+    """扫到数量或页数上限就收尾时，下单建议要说明可能还有更便宜的候选。"""
+    from models.result import PurchaseCoverage
+    from services.recommendation import result_next_action
+
+    capped = result_next_action(
+        "verified", [], [],
+        coverage={"taobao": PurchaseCoverage(scanned=50, stop_reason="limit")},
+    ) or ""
+    assert "淘宝：检索已按 scan_limit 商品数量上限结束" in capped
+    assert "purchase.scan_limit" in capped
+
+    paged = result_next_action(
+        "verified", [], [],
+        coverage={"jd": PurchaseCoverage(scanned=30, stop_reason="max_pages")},
+    ) or ""
+    assert "京东：检索已按页数上限结束" in paged
+    assert "purchase.max_pages" in paged
+
+    # 已扫完所有结果时不再补扫描上限的提示，避免每条建议都带一句无用说明。
+    assert result_next_action(
+        "verified", [], [],
+        coverage={"taobao": PurchaseCoverage(scanned=3, stop_reason="no_more")},
+    ) is None
+
+
 def test_verified_advice_reports_candidates_left_unverified_by_the_verify_budget() -> None:
     """核价次数用完时，「最低已核实价」不代表扫到的全部候选，必须说明。"""
     from models.result import PurchaseCoverage

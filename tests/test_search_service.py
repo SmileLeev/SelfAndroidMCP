@@ -883,6 +883,34 @@ def test_purchase_search_returns_a_complete_one_shot_order_for_the_rtx3060() -> 
     assert "重新核价" not in action
 
 
+def test_purchase_search_flags_an_order_found_before_the_scan_cap() -> None:
+    """扫到 scan_limit 上限就给出下单动作时，还要说明可能仍有没扫到的更便宜候选。"""
+    from models.recommendation import PurchaseRequirements
+
+    service, _, _ = _service(_verified_offer_adapter([
+        ("1199", "A4打印纸 80g 商品甲", 80, 80, None),
+        ("1201", "A4打印纸 80g 商品乙", 80, 80, None),
+    ]))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            verify_limit=10,
+            purchase=PurchaseRequirements(
+                sku={"规格": "A4"}, region="测试地区", scan_limit=1,
+            ),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "verified"
+    assert purchase.coverage["taobao"].stop_reason == "limit"
+    action = purchase.next_action
+    assert action.startswith("按已核实报价下单")
+    assert "淘宝：检索已按 scan_limit 商品数量上限结束" in action
+    assert "purchase.scan_limit" in action
+
+
 def test_purchase_brand_filter_uses_the_verified_sku_attributes() -> None:
     from models.recommendation import PurchaseRequirements
 

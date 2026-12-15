@@ -1334,6 +1334,14 @@ _COVERAGE_ACTIONS = {
     "manual_required": "需人工完成平台验证，完成后调用 resumeSearch 续采",
     "failed": "检索失败，可重试该平台，或用 verifyPrice 复核该平台候选链接",
     "adapter_not_registered": "未注册适配器，需先启用该平台适配器",
+    # 扫到数量或页数上限就收尾时，已核实的最低价可能不是全部候选里的最低价。
+    "limit": (
+        "检索已按 scan_limit 商品数量上限结束，可能还有未扫到的候选，"
+        "可提高 purchase.scan_limit 后重试"
+    ),
+    "max_pages": (
+        "检索已按页数上限结束，可能还有未扫到的候选，可提高 purchase.max_pages 后重试"
+    ),
 }
 _COVERAGE_ORDER = tuple(_COVERAGE_ACTIONS)
 
