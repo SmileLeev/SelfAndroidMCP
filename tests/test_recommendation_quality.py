@@ -8359,6 +8359,12 @@ def test_purchase_chinese_count_labels_are_read(
         # 尺寸写在后面时同样不影响前面的包装量。
         ({"规格": "2条装 90×200cm"}, "条", "2"),
         ({"规格": "500g×2袋 40×40cm"}, "g", "1000"),
+        # 整段只写长宽高的规格字段只说明尺寸，按件采购仍是一份一件。
+        ({"尺寸": "220mm×118mm×40mm"}, "张", "1"),
+        ({"规格": "30cm×40cm"}, "件", "1"),
+        ({"规格": "1.5m×2m"}, "张", "1"),
+        ({"规格": "20cm×15cm×10cm"}, "个", "1"),
+        ({"规格": "尺寸：30cm×40cm"}, "张", "1"),
     ],
 )
 def test_purchase_descriptor_prefix_labels_are_read(
@@ -8372,6 +8378,24 @@ def test_purchase_descriptor_prefix_labels_are_read(
     sku = SKU(sku_id="prefixed", attributes=attributes)
     amount = package_in_request_units(sku, PurchaseRequirements(unit=target_unit), None)
     assert amount == Fraction(expected)
+
+
+@pytest.mark.parametrize(("attributes", "target_unit", "reason_text"), [
+    # 宽×长混写不同单位时读不出单件容量，不能按一份一件放行。
+    ({"规格": "30cm×100m"}, "米", "读不出单件数量"),
+    ({"规格": "30cm×100m"}, "卷", "读不出单件数量"),
+    # 纯尺寸只说明大小，按长度采购时仍说明页面未标注单件容量。
+    ({"规格": "30cm×40cm"}, "米", "页面未标注单件容量"),
+])
+def test_purchase_dimension_only_labels_do_not_become_packaging(
+    attributes: dict[str, str], target_unit: str, reason_text: str
+) -> None:
+    from models.sku import SKU
+    from services.purchase_quantity import quantity_gap_reason
+
+    sku = SKU(sku_id="dimension-only", attributes=attributes)
+    reason = quantity_gap_reason(sku, PurchaseRequirements(unit=target_unit), None)
+    assert reason_text in reason
 
 
 @pytest.mark.parametrize(

@@ -3036,6 +3036,27 @@ _QUANTITY_LIKE = re.compile(
     rf"{_NUMBER}(?:\s*[-–—~～至到]\s*{_NUMBER})?\s*({_UNIT})"
     rf"(?:\s*[/／×xX*＊]\s*{_NUMBER}\s*(?:{_UNIT})?)*"
 )
+# 「30cm×40cm」「220mm×118mm×40mm」每段都带同一长度单位的乘积只是商品尺寸。
+_DIMENSION_PART = re.compile(
+    rf"{_NUMBER}\s*(?P<unit>毫米|厘米|公分|mm|cm|m)(?![a-zA-Z])"
+)
+
+
+def _pure_dimension(text: str) -> bool:
+    """整体只写长宽高时只是尺寸，不能当作包装件数；混写不同单位仍按未标注处理。"""
+    stripped = re.sub(
+        r"^(?:尺寸|规格|长度|线长)\s*[:：]\s*", "", text.strip()
+    )
+    parts = [part.strip() for part in re.split(r"\s*[×xX*＊]\s*", stripped)]
+    if len(parts) < 2:
+        return False
+    units = set()
+    for part in parts:
+        match = _DIMENSION_PART.fullmatch(part)
+        if match is None:
+            return False
+        units.add(match["unit"].casefold())
+    return len(units) == 1
 
 
 def _approximate_unit(value: str) -> bool:
@@ -3085,6 +3106,8 @@ def _quantity_like(label: str) -> bool:
                 text = text[: -len(word)].strip()
                 changed = True
                 break
+    if _pure_dimension(text):
+        return False
     match = _QUANTITY_LIKE.fullmatch(text)
     return match is not None and _physical_unit(match[1])
 
