@@ -1373,8 +1373,16 @@ _EMPTY_DELIVERY_HINTS = {
 }
 
 
-def _quantity_empty_hint(request: PurchaseRequirements | None) -> str:
+def _quantity_empty_hint(
+    request: PurchaseRequirements | None, direct_verify: bool = False
+) -> str:
     """单件数量只在指定采购单位时才核，此时「补充 purchase.unit」已无从补起。"""
+    if direct_verify:
+        # verifyPrice 已经打开过该链接，不能再建议「改用链接复核」。
+        return (
+            "该链接无法把规格标注换算成 purchase.unit，"
+            "可改用页面标注的采购单位，或省略 purchase.unit 按整份规格购买后重新核价"
+        )
     if request is not None and request.unit is not None:
         return (
             "候选均无法把规格标注换算成 purchase.unit，"
@@ -1684,11 +1692,19 @@ def result_next_action(
                     request is not None and request.quantity == 1, _EMPTY_HINTS[key]
                 )
         elif key == "delivery":
-            hint = _EMPTY_DELIVERY_HINTS.get(
-                request is not None and request.region is None, _EMPTY_HINTS[key]
-            )
+            if direct_verify:
+                # verifyPrice 只核这一个链接，换关键词无从执行，只能改收货地区后重核该链接。
+                hint = (
+                    "该链接未能确认可配送，可补充 purchase.region 后重新核价"
+                    if request is None or request.region is None
+                    else "该链接在目标地区不可配送，可更换 purchase.region 后重新核价"
+                )
+            else:
+                hint = _EMPTY_DELIVERY_HINTS.get(
+                    request is not None and request.region is None, _EMPTY_HINTS[key]
+                )
         elif key == "quantity":
-            hint = _quantity_empty_hint(request)
+            hint = _quantity_empty_hint(request, direct_verify)
         elif key == "budget" and budget_floor is not None:
             # 已核实的最低总价就是能一次下单的预算，直接给出要调整到的数值。
             hint = (

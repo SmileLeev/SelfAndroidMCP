@@ -4560,6 +4560,38 @@ def test_direct_verification_hint_never_points_back_at_itself() -> None:
     )
 
 
+def test_direct_verification_empty_hints_stay_on_the_same_link() -> None:
+    """直链核价只有一个链接，空结果提示不能建议换关键词或改用链接复核。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    delivery = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:delivery")],
+        request=PurchaseRequirements(region="香港特别行政区"), direct_verify=True,
+    )
+    assert "关键词" not in delivery, delivery
+    assert "purchase.region" in delivery and "重新核价" in delivery
+
+    missing_region = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:delivery")],
+        request=PurchaseRequirements(), direct_verify=True,
+    )
+    assert "补充 purchase.region" in missing_region, missing_region
+    assert "关键词" not in missing_region
+
+    quantity = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:quantity")],
+        request=PurchaseRequirements(unit="张"), direct_verify=True,
+    )
+    assert "改用链接复核" not in quantity, quantity
+    assert "省略 purchase.unit" in quantity, quantity
+    searched = result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:quantity")],
+        request=PurchaseRequirements(unit="张"),
+    )
+    assert "候选" in searched and searched != quantity
+
+
 def test_quantity_advice_ignores_offers_that_are_also_over_budget() -> None:
     """同时超预算的缺货候选，调低采购量仍买不到，不能把它的件数当成可执行建议。"""
     from services.recommendation import classify_purchase
