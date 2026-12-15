@@ -1117,7 +1117,12 @@ def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
         parts.append("选择" + "、".join(f"「{value}」" for value in choice.sku.values()))
     quantity = f"购买 {choice.packages} 件"
     if choice.unit is not None and choice.quantity is not None:
-        quantity += f"（共 {choice.quantity:g} {choice.unit}"
+        # 规格是「12瓶/箱」这类组合包装时，写明每件有多少，避免把「2 件」当成 2 瓶。
+        each = choice.quantity / choice.packages if choice.packages else None
+        if each is not None and each != 1:
+            quantity += f"（每件 {each:g} {choice.unit}，共 {choice.quantity:g} {choice.unit}"
+        else:
+            quantity += f"（共 {choice.quantity:g} {choice.unit}"
         if choice.over_supply:
             quantity += f"，其中超出需求 {choice.over_supply:g} {choice.unit}"
         quantity += "）"

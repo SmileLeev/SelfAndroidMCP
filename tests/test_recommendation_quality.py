@@ -2825,6 +2825,62 @@ def test_generated_conflicting_total_is_not_read_as_a_number() -> None:
                 assert reason is not None and "对不上" in reason
 
 
+def test_order_instruction_states_each_package_size_for_a_packaged_sku() -> None:
+    """按瓶买 24 瓶、规格是「12瓶/箱」时，写明 2 件每件 12 瓶，免得只买 2 瓶。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    detail = ProductDetail(
+        platform="taobao", title="某矿泉水 500ml 12瓶/箱", product_id="900",
+        product_url="https://item.taobao.com/item.htm?id=900", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="12瓶/箱 单瓶500ml", attributes={"规格": "12瓶/箱 单瓶500ml"},
+        selected=True, available=True, price=30, price_verified=True,
+    )
+    request = PurchaseRequirements(region="测试地区", unit="瓶", quantity=24)
+    product = Product(platform="taobao", title=detail.title, product_id="900")
+    collect_purchase_evidence(product, detail, [sku], request)
+    _, paid = classify_purchase([product], request, [])
+
+    assert paid.status == "verified"
+    assert "购买 2 件（每件 12 瓶，共 24 瓶）" in (paid.next_action or "")
+
+
+def test_order_instruction_omits_package_split_for_single_unit_packages() -> None:
+    """一件就是一件时不再写「每件」，避免把显卡 3060 的动作写啰嗦。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    detail = ProductDetail(
+        platform="taobao", title="测试显卡 RTX 3060 12G", product_id="901",
+        product_url="https://item.taobao.com/item.htm?id=901", shipping=0,
+        specifications={"delivery_region": "测试地区"},
+        purchase_evidence={
+            "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+        },
+    )
+    sku = SKU(
+        sku_id="RTX 3060 12G ¥2699", attributes={"规格": "RTX 3060 12G"},
+        selected=True, available=True, price=2699, price_verified=True,
+    )
+    request = PurchaseRequirements(region="测试地区", unit="张", quantity=3)
+    product = Product(platform="taobao", title=detail.title, product_id="901")
+    collect_purchase_evidence(product, detail, [sku], request)
+    _, paid = classify_purchase([product], request, [])
+
+    assert paid.status == "verified"
+    assert "购买 3 件（共 3 张）" in (paid.next_action or "")
+
+
 def test_verified_result_states_one_actionable_order() -> None:
     """已核实时，整体下一步要直接说明规格、购买件数、多买量与总价构成。"""
     from models.product import ProductDetail
