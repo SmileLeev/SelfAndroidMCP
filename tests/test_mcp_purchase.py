@@ -2515,6 +2515,102 @@ def test_offline_quality_comparison_uses_actual_stdio_results() -> None:
     ]
 
 
+def _taobao_rtx3060_list_page(product_id: str) -> str:
+    """淘宝搜索列表页：一张 RTX 3060 12G 卡片，卡片的 resource-id 带商品编号。"""
+    return f"""<hierarchy rotation="0">
+      <node class="android.widget.FrameLayout" package="com.taobao.taobao"
+        bounds="[0,0][1080,2400]">
+        <node class="android.widget.FrameLayout" clickable="true"
+          resource-id="com.taobao.taobao:id/searchResultCard_{product_id}"
+          bounds="[0,220][540,900]">
+          <node text="映众RTX3060 12G 黑金至尊 显卡 台式机独立显卡"
+            resource-id="com.taobao.taobao:id/tv_title" class="android.widget.TextView"
+            bounds="[10,240][530,340]" />
+          <node text="¥2639" resource-id="com.taobao.taobao:id/tv_price"
+            class="android.widget.TextView" bounds="[10,600][200,660]" />
+          <node text="映众官方旗舰店" resource-id="com.taobao.taobao:id/tv_shop"
+            class="android.widget.TextView" bounds="[10,680][300,740]" />
+        </node>
+      </node>
+    </hierarchy>"""
+
+
+def test_search_products_gives_one_shot_taobao_3060_order_from_the_list():
+    """一次 searchProducts 从列表卡片进入详情，就给出 RTX 3060 12G 的可下单建议。"""
+    from core.adb import ActivityIntent
+    from services.search import SearchService
+
+    product_id = "680012345678"
+    adapter, device = _taobao_rtx3060_page("杭州市 西湖区", "文三路测试街道88号")
+    # 走真实的详情读取与链接回验：卡片点开后在详情页，回验链接时前台切到新记录。
+    del adapter.get_purchase_detail
+    device.driver.xml = _taobao_rtx3060_list_page(product_id)
+    adapter.get_product_list = lambda: adapter.parser.parse_list(
+        device.get_ui_tree(refresh=True)
+    )[0]
+    screen = {"name": "list"}
+    record = {"name": "origin"}
+
+    def intent():
+        listing = screen["name"] == "list"
+        return ActivityIntent(
+            record["name"],
+            "com.taobao.taobao",
+            "com.taobao.search.sf.MainSearchResultActivity" if listing
+            else "com.taobao.taobao.TTDetailActivity",
+            f"http://item.taobao.com/item.htm?id={product_id}",
+        )
+
+    def click(x, y):
+        screen["name"] = "detail"
+
+    original_back = device.driver.press_back
+
+    def press_back():
+        original_back()
+        record["name"] = "origin"
+
+    device.driver.click = click
+    device.driver.press_back = press_back
+    device.foreground_intent = intent
+    device.view_uri = lambda *_: record.__setitem__("name", "reopened") or True
+    adapter.launch = lambda: True
+    adapter.search = lambda keyword: True
+    adapter.apply_filters = lambda filters: None
+    service = SearchService({"taobao": adapter})
+    search = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "searchProducts")
+    result = search({
+        "platforms": ["taobao"],
+        "keyword": "RTX 3060 12G",
+        "purchase": {
+            "sku": {"型号": "RTX 3060", "显存": "12GB"},
+            "region": "杭州市西湖区",
+            "unit": "张",
+        },
+    })
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", purchase
+    assert not purchase["pending"] and not result["excluded"]
+    (choice,) = purchase["choices"]
+    assert choice["product_id"] == product_id
+    assert choice["sku"] == {"型号": "RTX 3060", "显存": "12GB"}
+    assert choice["sku_option"] == "映众RTX3060 12G 黑金至尊随机发货"
+    assert (choice["total"], choice["shipping"]) == (2639.0, 0.0)
+    action = purchase["next_action"] or ""
+    for needle in (
+        "按已核实报价下单（淘宝",
+        "购买 1 件",
+        "¥2639.00",
+        "包邮，配送至 杭州市 西湖区",
+        f"商品链接 https://item.taobao.com/item.htm?id={product_id}",
+    ):
+        assert needle in action
+    assert purchase["coverage"]["taobao"]["scanned"] == 1
+    assert purchase["coverage"]["taobao"]["verify_attempts"] == 1
+
+
 def _taobao_rtx3060_page(
     region: str, street: str, option: str = "映众RTX3060 12G 黑金至尊随机发货",
     header: str | None = None,
