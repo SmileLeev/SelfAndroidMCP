@@ -1310,14 +1310,20 @@ def _purchase_reason_counts(excluded: list[ExcludedItem]) -> Counter[str]:
     return counts
 
 
-def _rejected_note(excluded: list[ExcludedItem]) -> str:
+def _rejected_note(
+    excluded: list[ExcludedItem], explained: set[str] | frozenset[str] = frozenset()
+) -> str:
     """有待确认项时也说明被排除的候选，避免只按待确认项复核而漏掉其余报价。"""
     rejected = [item for item in excluded if item.reason.startswith("purchase:")]
     if not rejected:
         return ""
     labels = "、".join(
-        _reason_label(key) for key, _ in _purchase_reason_counts(rejected).most_common()
+        _reason_label(key)
+        for key, _ in _purchase_reason_counts(rejected).most_common()
+        if key not in explained
     )
+    if not labels:
+        return ""
     return f"；另有 {len(rejected)} 个候选已排除：{labels}"
 
 
@@ -1624,8 +1630,7 @@ def result_next_action(
             summary = (
                 f"有 {len(pending)} 个候选待确认，按 pending 各项的 checks 补齐证据后重新核价"
             )
-        if rejected_note := _rejected_note(excluded):
-            summary += rejected_note
+        explained: set[str] = set()
         if stock_limit is not None and request is not None:
             # 只有待确认项时，库存不足的报价同样是可成交的选择，给出能直接重试的数量。
             unit = request.unit or "件"
@@ -1633,12 +1638,16 @@ def result_next_action(
                 f"；另有候选页面最多可购 {stock_limit:g} {unit}，"
                 f"可将 purchase.quantity 调整为 {stock_limit:g} {unit}后重试"
             )
+            explained.add("stock")
         if budget_floor is not None:
             # 已核实总价只差预算时，同样给出要调整到的数值，别等下一轮才发现。
             summary += (
                 f"；另有已核实总价 ¥{budget_floor:.2f} 的候选超出预算，"
                 f"可将 purchase.max_total 调整为 {budget_floor:.2f} 或以上后重试"
             )
+            explained.add("budget")
+        if rejected_note := _rejected_note(excluded, explained):
+            summary += rejected_note
         if omitted:
             summary += f"；另有 {omitted} 个待确认项因 limit 未展示"
         if hidden_choices:

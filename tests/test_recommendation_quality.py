@@ -4781,6 +4781,35 @@ def test_pending_summary_also_names_the_rejected_candidates() -> None:
     assert result_next_action("pending", pending, []) == "1 个候选均待确认：确认运费后重试"
 
 
+def test_pending_summary_keeps_numeric_retry_and_drops_repeated_labels() -> None:
+    """待确认说明里，已给出数值的排除原因不再用短标签重复，数值排在标签之前。"""
+    from models.result import ExcludedItem, PurchaseCandidate
+    from services.recommendation import result_next_action
+
+    pending = [
+        PurchaseCandidate(
+            product=Product(platform="taobao", title="待确认"), next_action="确认运费后重试"
+        )
+    ]
+    action = result_next_action(
+        "pending",
+        pending,
+        [
+            ExcludedItem(reason="purchase:stock"),
+            ExcludedItem(reason="purchase:budget"),
+            ExcludedItem(reason="purchase:sku"),
+        ],
+        request=PurchaseRequirements(quantity=2, unit="张"),
+        stock_limit=1.0,
+        budget_floor=120.0,
+    )
+
+    assert "最多可购 1 张" in action and "purchase.quantity" in action, action
+    assert "purchase.max_total" in action and "120.00" in action, action
+    assert "另有 3 个候选已排除：规格不符" in action, action
+    assert action.index("最多可购 1 张") < action.index("候选已排除"), action
+
+
 def test_empty_purchase_advice_names_the_local_filter_reasons() -> None:
     """候选被本地 filters 挡掉时，空结果要说明筛除原因，不能报成未扫描到商品。"""
     from models.result import ExcludedItem
