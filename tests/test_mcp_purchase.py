@@ -1329,6 +1329,11 @@ def test_stdio_purchase_returns_one_shot_offer_for_latest_pack_panels(
     )
     # 夹具配送费为 2 元，一次下单的总价按份数累计。
     assert choice["total"] == price * packages + 2
+    # 检索路径同样要给出可照做的动作，不能只留报价。
+    action = purchase["next_action"]
+    assert action.startswith("按已核实报价下单")
+    assert f"购买 {packages} 件" in action
+    assert f"总价 ¥{price * packages + 2:.2f}" in action
 
 
 def test_stdio_purchase_does_not_guess_a_prefixed_total_and_piece_count() -> None:
