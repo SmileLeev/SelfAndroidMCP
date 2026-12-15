@@ -638,6 +638,55 @@ def test_verified_result_reports_pending_items_hidden_by_limit() -> None:
     assert "另有 1 个待确认项因 limit 未展示" in result.purchase.next_action
 
 
+def test_purchase_search_names_the_purchasable_quantity_of_a_short_stock() -> None:
+    """检索把库存不足的候选全部排除时，空结果直接给出能一次下单的采购量。"""
+    from models.recommendation import PurchaseEvidence, PurchaseRequirements
+
+    class ShortStockAdapter(FakeAdapter):
+        def get_product_list(self) -> list[Product]:
+            return [
+                Product(
+                    platform="taobao", title="A4打印纸 80g 整箱",
+                    product_id="9201", source_ref="9201",
+                )
+            ]
+
+        def read_purchase_offer(self) -> tuple[ProductDetail, list[SKU]]:
+            when = now_cn()
+            detail = ProductDetail(
+                platform="taobao", title="A4打印纸 80g 整箱", product_id="9201",
+                product_url="https://item.taobao.com/item.htm?id=9201", shipping=0,
+                specifications={"delivery_region": "测试地区"},
+                purchase_evidence={
+                    "delivery": PurchaseEvidence(status="confirmed", checked_at=when),
+                    "link": PurchaseEvidence(status="confirmed", checked_at=when),
+                },
+            )
+            sku = SKU(
+                sku_id="sku-9201", attributes={"规格": "A4"}, price=80,
+                available=True, stock_count=2, selected=True, price_verified=True,
+            )
+            return detail, [sku]
+
+    service, _, _ = _service(ShortStockAdapter("<hierarchy />"))
+    result = service.search(
+        SearchParams(
+            platforms=["taobao"],
+            keyword="A4打印纸",
+            verify_limit=10,
+            purchase=PurchaseRequirements(
+                sku={"规格": "A4"}, region="测试地区", quantity=3, unit="张",
+            ),
+        )
+    )
+
+    purchase = result.purchase
+    assert purchase.status == "empty"
+    assert [item.reason for item in result.excluded] == ["purchase:stock"]
+    assert "最多可购 2 件" in purchase.next_action
+    assert "可将 purchase.quantity 调整为 2 件" in purchase.next_action
+
+
 def test_purchase_brand_filter_uses_the_verified_sku_attributes() -> None:
     from models.recommendation import PurchaseRequirements
 

@@ -104,9 +104,18 @@ _MISSING_KEY_ACTIONS = {
 }
 
 
-def _stock_action(request: PurchaseRequirements) -> str:
-    """库存不足时的下一步；采购量已是最小 1 件时不再建议减少数量。"""
+def _stock_action(request: PurchaseRequirements, product: Product | None = None) -> str:
+    """库存不足时的下一步；读到页面可购件数时直接给出可调整到的采购量。"""
+    limit = None
+    if product is not None:
+        observed = product.specifications.get("observed_stock")
+        limit = observed if type(observed) is int else None
     if request.quantity > 1:
+        if limit is not None and 0 < limit < request.quantity:
+            return (
+                f"在规格面板确认目标规格有货；页面显示一次最多可购 {limit} 件，"
+                f"可将 purchase.quantity 调整为 {limit} 件"
+            )
         return "在规格面板确认目标规格有货，或减少 purchase.quantity"
     return "在规格面板确认目标规格有货；若确实无货，可改选同款其他规格或卖家"
 
@@ -148,7 +157,7 @@ def _composed_action(
         if key.startswith("service:"):
             action = f"核对详情页是否提供「{key.removeprefix('service:')}」"
         elif key == "stock":
-            action = _stock_action(request)
+            action = _stock_action(request, product)
         elif key == "delivery":
             action = _delivery_action(request)
         elif key in {"link", "identity"}:
@@ -195,7 +204,7 @@ def _missing_action(
     if missing == {"sku", "total"}:
         return "在详情页选择要求的规格后重新核价，或调整 purchase.sku 后重试"
     if missing == {"stock"}:
-        return f"{_stock_action(request)}，然后重新核价"
+        return f"{_stock_action(request, product)}，然后重新核价"
     if missing == {"condition"}:
         return "在详情页确认商品新旧状态，或调整 purchase.condition 后重试"
     if missing == {"promotion_eligibility"}:
@@ -431,6 +440,63 @@ def _amount_text(value: Fraction) -> str:
     return f"{float(value):g}"
 
 
+def _package_count(
+    request: PurchaseRequirements, package_quantity: Fraction | None
+) -> int | None:
+    """一次采购需要的整包数；单件数量读不出时无法换算。"""
+    if package_quantity is None or package_quantity.numerator <= 0:
+        return None
+    requested = request.quantity * package_quantity.denominator
+    return -(-requested // package_quantity.numerator)
+
+
+def _low_stock_per_package(
+    hint: tuple[str, int, str], sku: SKU, detail_unit: str | None
+) -> Fraction | None:
+    """低库存提示里的量词换成一份规格所需的该量词数量。"""
+    return package_in_request_units(sku, PurchaseRequirements(unit=hint[2]), detail_unit)
+
+
+def _low_stock_limit(
+    hint: tuple[str, int, str], sku: SKU, detail_unit: str | None
+) -> int | None:
+    """提示里的数量按一份规格换算后还能买到的整包数。"""
+    per_package = _low_stock_per_package(hint, sku, detail_unit)
+    if per_package is None or per_package <= 0:
+        return None
+    return int(Fraction(hint[1]) // per_package)
+
+
+def _stock_hint_reason(hint: str, packages: int | None, limit: int | None) -> str:
+    """面板只给低库存提示时引用原话；读到数量时说明一次还能买几件。"""
+    if packages is not None and limit is not None and limit < packages:
+        if limit < 1:
+            return (
+                f"详情页提示「{hint}」，按提示数量不足一份规格，"
+                "需在规格面板确认所选规格的实际库存"
+            )
+        return (
+            f"详情页提示「{hint}」，一次最多可购 {limit} 件，"
+            f"少于购买所需 {packages} 件；可将 purchase.quantity 调整为 {limit} 件后重新核价"
+        )
+    return f"详情页提示「{hint}」，需在规格面板确认所选规格的实际库存"
+
+
+def observed_stock_limit(
+    products: list[Product], request: PurchaseRequirements
+) -> int | None:
+    """因库存不足被排除的候选里，页面写明的最多可购件数；用于给出可执行的采购量。"""
+    limits = []
+    for product in products:
+        evidence = product.purchase_evidence.get("stock")
+        if evidence is None or evidence.status != "rejected":
+            continue
+        value = product.specifications.get("observed_stock")
+        if type(value) is int and 0 < value < request.quantity:
+            limits.append(value)
+    return max(limits) if limits else None
+
+
 def _low_stock_reason(
     hint: tuple[str, int, str],
     packages: int,
@@ -439,9 +505,7 @@ def _low_stock_reason(
 ) -> str | None:
     """按提示里的量词换算一次购买所需数量，数量不足或换算不了时给出复核原因。"""
     label, count, unit = hint
-    per_package = package_in_request_units(
-        sku, PurchaseRequirements(unit=unit), detail_unit
-    )
+    per_package = _low_stock_per_package(hint, sku, detail_unit)
     if per_package is None:
         # 提示里的量词读不出与一份规格的换算关系，不能据此判定库存充足。
         return f"详情页提示「{label}」，需在规格面板确认所选规格库存能否覆盖一次购买"
@@ -618,6 +682,7 @@ def collect_purchase_evidence(
     product.specifications.pop("verified_sku_option", None)
     product.specifications.pop("verified_condition", None)
     product.specifications.pop("purchase_stock", None)
+    product.specifications.pop("observed_stock", None)
     prices = detail.specifications.get("observed_sku_prices")
     if prices:
         product.specifications["observed_sku_prices"] = prices
@@ -856,26 +921,68 @@ def collect_purchase_evidence(
         evidence["sku"] = PurchaseEvidence(
             status="confirmed", source=detail.data_source, checked_at=detail.collected_at
         )
+        detail_unit = detail.specifications.get("quantity_unit")
+        unit_hint = detail_unit if isinstance(detail_unit, str) else None
+        package_quantity = package_in_request_units(sku, request, unit_hint)
+        packages = _package_count(request, package_quantity)
+        low_stock = _low_stock_label(prices)
+        stock_limit = (
+            _low_stock_limit(low_stock, sku, unit_hint) if low_stock is not None else None
+        )
+        page_stock = detail.specifications.get("available_packages")
+        known_stock = page_stock if type(page_stock) is int else sku.stock_count
         if sku.available is not None:
             evidence["stock"] = PurchaseEvidence(
                 status="confirmed" if sku.available else "rejected",
                 source=detail.data_source,
                 checked_at=detail.collected_at,
             )
-        else:
-            hint = _stock_hint(prices)
+            if sku.available and known_stock is not None and packages is not None and (
+                known_stock < packages
+            ):
+                # 页面写明可购件数时，库存不足与价格能否核出来无关，按实际件数先排除。
+                evidence["stock"] = PurchaseEvidence(
+                    status="rejected",
+                    source=detail.data_source,
+                    checked_at=detail.collected_at,
+                    reason=(
+                        f"详情页显示目标规格可购 {known_stock} 件，"
+                        f"少于一次购买所需 {packages} 件"
+                        if type(page_stock) is int
+                        else f"详情页显示目标规格库存 {known_stock} 件，"
+                        f"少于一次购买所需 {packages} 件"
+                    ),
+                )
+                product.specifications["observed_stock"] = known_stock
+            elif sku.available and low_stock is not None and packages is not None and (
+                stock_reason := _low_stock_reason(low_stock, packages, sku, unit_hint)
+            ) is not None:
+                evidence["stock"] = PurchaseEvidence(
+                    status="unknown",
+                    source=detail.data_source,
+                    checked_at=detail.collected_at,
+                    reason=stock_reason,
+                )
+                if stock_limit:
+                    product.specifications["observed_stock"] = stock_limit
+        elif (stock_hint := _stock_hint(prices)) is not None:
+            # 面板只给「仅剩3件」这类提示时，直接说明一次还能买几件，便于调整采购量。
             evidence["stock"] = PurchaseEvidence(
                 source=detail.data_source,
                 checked_at=detail.collected_at,
-                reason=(
-                    f"详情页提示「{hint}」，需在规格面板确认所选规格的实际库存"
-                    if hint
-                    else "详情页未读到目标规格的库存状态，请在规格面板确认有货"
-                ),
+                reason=_stock_hint_reason(stock_hint, packages, stock_limit),
             )
-        detail_unit = detail.specifications.get("quantity_unit")
-        unit_hint = detail_unit if isinstance(detail_unit, str) else None
-        package_quantity = package_in_request_units(sku, request, unit_hint)
+            if (
+                packages is not None and stock_limit is not None
+                and stock_limit < packages
+            ):
+                product.specifications["observed_stock"] = stock_limit
+        else:
+            evidence["stock"] = PurchaseEvidence(
+                source=detail.data_source,
+                checked_at=detail.collected_at,
+                reason="详情页未读到目标规格的库存状态，请在规格面板确认有货",
+            )
         quantity_gap = (
             quantity_gap_reason(sku, request, unit_hint)
             if request.unit is not None and package_quantity is None
@@ -905,40 +1012,7 @@ def collect_purchase_evidence(
                     package_quantity.numerator if package_quantity is not None else None
                 ),
             )
-            if total and package_price is not None and shipping is not None and package_quantity:
-                packages, _ = total
-                stock = detail.specifications.get("available_packages")
-                low_stock = _low_stock_label(prices)
-                if type(stock) is int and stock < packages:
-                    evidence["stock"] = PurchaseEvidence(
-                        status="rejected",
-                        source=detail.data_source,
-                        checked_at=detail.collected_at,
-                        reason=(
-                            f"详情页显示目标规格可购 {stock} 件，"
-                            f"少于一次购买所需 {packages} 件"
-                        ),
-                    )
-                elif sku.stock_count is not None and sku.stock_count < packages:
-                    evidence["stock"] = PurchaseEvidence(
-                        status="rejected",
-                        source=detail.data_source,
-                        checked_at=detail.collected_at,
-                        reason=(
-                            f"详情页显示目标规格库存 {sku.stock_count} 件，"
-                            f"少于一次购买所需 {packages} 件"
-                        ),
-                    )
-                elif low_stock is not None and (
-                    stock_reason := _low_stock_reason(low_stock, packages, sku, unit_hint)
-                ):
-                    evidence["stock"] = PurchaseEvidence(
-                        status="unknown",
-                        source=detail.data_source,
-                        checked_at=detail.collected_at,
-                        reason=stock_reason,
-                    )
-                known_stock = stock if type(stock) is int else sku.stock_count
+            if total and package_price is not None and shipping is not None and packages:
                 if known_stock is not None and evidence["stock"].status == "confirmed":
                     # 已核实库存时把剩余件数留给建议，用户下单前能确认一次购买是否够数。
                     product.specifications["purchase_stock"] = known_stock
@@ -1168,6 +1242,7 @@ def result_next_action(
     choices_omitted: int = 0,
     coverage: dict[str, PurchaseCoverage] | None = None,
     request: PurchaseRequirements | None = None,
+    stock_limit: int | None = None,
 ) -> str | None:
     """按整体结果给出唯一下一步，避免只留下逐项原因。"""
     hidden_choices = (
@@ -1228,9 +1303,16 @@ def result_next_action(
         if key.startswith("service:"):
             hint = "候选均不满足售后条件，可放宽 purchase.services 后重试"
         elif key == "stock":
-            hint = _EMPTY_STOCK_HINTS.get(
-                request is not None and request.quantity == 1, _EMPTY_HINTS[key]
-            )
+            if stock_limit is not None:
+                # 页面写明可购件数时，直接给出能一次下单的采购量。
+                hint = (
+                    f"页面显示目标规格最多可购 {stock_limit} 件，"
+                    f"可将 purchase.quantity 调整为 {stock_limit} 件后重试"
+                )
+            else:
+                hint = _EMPTY_STOCK_HINTS.get(
+                    request is not None and request.quantity == 1, _EMPTY_HINTS[key]
+                )
         elif key == "delivery":
             hint = _EMPTY_DELIVERY_HINTS.get(
                 request is not None and request.region is None, _EMPTY_HINTS[key]
@@ -1496,7 +1578,10 @@ def classify_purchase(
         for rank, product in enumerate(verified, 1)
     ]
     status = "verified" if verified else "pending" if pending else "empty"
-    next_action = result_next_action(status, pending, excluded, request=request)
+    next_action = result_next_action(
+        status, pending, excluded, request=request,
+        stock_limit=observed_stock_limit(products, request),
+    )
     if status == "verified":
         # 已能一次下单时，把首条报价写成可直接照做的动作，再附上未展示项的提示。
         next_action = verified_next_action(

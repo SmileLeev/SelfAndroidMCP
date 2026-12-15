@@ -30,6 +30,7 @@ from services.recommendation import (
     collect_purchase_evidence,
     missing_title_terms,
     note_option_selection,
+    observed_stock_limit,
     offer_is_fresh,
     result_next_action,
     verification_priority,
@@ -148,6 +149,7 @@ class SearchService:
                 purchase.choices_omitted,
                 coverage,
                 request=params.purchase,
+                stock_limit=observed_stock_limit(all_products, params.purchase),
             )
             if purchase.status == "verified" and purchase.choices:
                 # 截断后重算提示会丢掉下单动作，这里按保留的首条报价重新写回。
@@ -734,6 +736,7 @@ class SearchService:
         product.purchase_evidence.clear()
         for field in (
             "observed_sku_prices", "observed_store_terms", "observed_hardware_specs",
+            "observed_stock",
             "verified_delivery_region",
             "verified_sku_attributes",
             "verified_condition",

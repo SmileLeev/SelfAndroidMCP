@@ -3216,6 +3216,43 @@ def test_verify_price_excludes_stock_count_below_the_requested_quantity():
     assert excluded["reason"] == "purchase:stock"
     assert "库存 1 件" in excluded["evidence_reasons"]["stock"]
     assert "2 件" in excluded["evidence_reasons"]["stock"]
+    # 页面写明只能买 1 件时，空结果直接给出能一次下单的采购量。
+    action = purchase["next_action"]
+    assert "最多可购 1 件" in action
+    assert "可将 purchase.quantity 调整为 1 件" in action
+
+
+def test_verify_price_names_the_purchasable_count_when_the_stock_hint_falls_short():
+    """面板只写「仅剩3件」而采购 4 张时，复核项直接说明一次最多能买几件。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock="仅剩3件",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区", quantity=4)
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "pending"
+    (pending,) = purchase["pending"]
+    assert "一次最多可购 3 件" in pending["checks"]["stock"]
+    assert "可将 purchase.quantity 调整为 3 件" in pending["checks"]["stock"]
+    assert "可将 purchase.quantity 调整为 3 件" in pending["next_action"]
+    assert pending["product"]["specifications"]["observed_stock"] == 3
+
+
+def test_verify_price_excludes_a_short_stock_count_before_the_total_evidence():
+    """页面写明库存不足时，即使配送地区对不上也先按库存排除，而不是停在待确认。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock="库存1件",
+    )
+
+    result = _verify_rtx3060(adapter, device, "上海市浦东新区", quantity=2)
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "empty"
+    assert not purchase["pending"]
+    (excluded,) = result["excluded"]
+    assert excluded["reason"] == "purchase:stock"
+    assert "库存 1 件" in excluded["evidence_reasons"]["stock"]
 
 
 def test_verify_price_orders_the_3060_panel_whose_price_is_a_starting_price():
