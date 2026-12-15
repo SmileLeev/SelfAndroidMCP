@@ -4205,6 +4205,33 @@ def test_direct_verification_hint_never_points_back_at_itself() -> None:
     )
 
 
+def test_pending_summary_also_names_the_rejected_candidates() -> None:
+    """有候选待确认时，被排除的报价也要说明原因，避免只看待确认项漏掉其余报价。"""
+    from models.result import ExcludedItem, PurchaseCandidate
+    from services.recommendation import result_next_action
+
+    pending = [
+        PurchaseCandidate(
+            product=Product(platform="taobao", title="待确认"), next_action="确认运费后重试"
+        )
+    ]
+    action = result_next_action(
+        "pending",
+        pending,
+        [
+            ExcludedItem(reason="purchase:budget"),
+            ExcludedItem(reason="purchase:stock"),
+            ExcludedItem(reason="price_above_max"),
+        ],
+    )
+
+    assert "1 个候选均待确认" in action
+    assert "另有 2 个候选已排除" in action
+    assert "超出预算" in action and "库存不足" in action
+    assert "price_above_max" not in action
+    assert result_next_action("pending", pending, []) == "1 个候选均待确认：确认运费后重试"
+
+
 def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> None:
     from models.result import ExcludedItem, PurchaseCandidate
     from services.recommendation import result_next_action

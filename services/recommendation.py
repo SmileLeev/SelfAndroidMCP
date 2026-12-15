@@ -1167,6 +1167,27 @@ def _other_reason_note(counts: Counter[str], chosen: str) -> str:
         return ""
     return f"；另外还有候选因{'、'.join(labels)}未通过"
 
+
+def _purchase_reason_counts(excluded: list[ExcludedItem]) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    for item in excluded:
+        if not item.reason.startswith("purchase:"):
+            continue
+        for key in item.reason.removeprefix("purchase:").split(","):
+            counts[key] += 1
+    return counts
+
+
+def _rejected_note(excluded: list[ExcludedItem]) -> str:
+    """有待确认项时也说明被排除的候选，避免只按待确认项复核而漏掉其余报价。"""
+    rejected = [item for item in excluded if item.reason.startswith("purchase:")]
+    if not rejected:
+        return ""
+    labels = "、".join(
+        _reason_label(key) for key, _ in _purchase_reason_counts(rejected).most_common()
+    )
+    return f"；另有 {len(rejected)} 个候选已排除：{labels}"
+
 # verifyPrice 只核一个链接，不能建议"重新检索卡片"或再用 verifyPrice 复核自己。
 _DIRECT_EMPTY_HINTS = {
     "identity": "该链接打开的商品与链接编号不同，请核对链接是否指向目标商品后重新核价",
@@ -1331,6 +1352,8 @@ def result_next_action(
             summary = (
                 f"有 {len(pending)} 个候选待确认，按 pending 各项的 checks 补齐证据后重新核价"
             )
+        if rejected_note := _rejected_note(excluded):
+            summary += rejected_note
         if omitted:
             summary += f"；另有 {omitted} 个待确认项因 limit 未展示"
         if hidden_choices:
@@ -1348,12 +1371,7 @@ def result_next_action(
                 "提高 limit 后重试，或按 verifyPrice 复核候选链接"
             )
         return "；".join(notes)
-    counts: Counter[str] = Counter()
-    for item in excluded:
-        if not item.reason.startswith("purchase:"):
-            continue
-        for key in item.reason.removeprefix("purchase:").split(","):
-            counts[key] += 1
+    counts = _purchase_reason_counts(excluded)
     for key, _ in counts.most_common():
         if direct_verify and key in _DIRECT_EMPTY_HINTS:
             hint = _DIRECT_EMPTY_HINTS[key]
