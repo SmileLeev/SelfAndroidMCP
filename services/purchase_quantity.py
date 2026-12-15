@@ -3163,6 +3163,11 @@ _BOX_CHECK_TAIL = re.compile(
     rf"^(?P<base>.+?)\s+(?P<amount>{_NUMBER})\s*(?P<unit>{_UNIT})"
     rf"\s*[/／]\s*(?P<box>{_UNIT})$"
 )
+# 「一箱24瓶 12瓶/排」先写整箱件数，再写箱内分排件数；能整除时整箱数才是成交件数。
+_BOX_RANK_TOTAL = re.compile(
+    rf"^(?:整箱|一箱|1\s*箱)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})\s+"
+    rf"(?P<inner>{_NUMBER})\s*(?P=unit)\s*[/／]\s*(?:排|层|组|列)$"
+)
 
 
 def _total_lead_label(text: str, match: re.Match[str]) -> _ParsedLabel | None:
@@ -3712,6 +3717,11 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             continue
         base, key_unit = _split_label_key(key)
         text = _label_text(raw, key_unit)
+        if (rank := _BOX_RANK_TOTAL.fullmatch(text)) is not None:
+            count, inner = Fraction(rank["count"]), Fraction(rank["inner"])
+            if inner and count % inner == 0:
+                # 分排件数整除整箱件数时，按整箱件数读取，分排只是箱内摆放说明。
+                text = f"整箱{rank['count']}{rank['unit']}"
         if _is_whole_box_text(text):
             # 「包装：整箱装」只说这一份规格按整箱卖，箱内件数仍按其他字段读取。
             whole_box = True

@@ -2131,6 +2131,28 @@ def test_verified_result_mentions_other_verified_choices() -> None:
     assert "¥40.00" in action
 
 
+def test_purchase_box_total_with_inner_rank_is_read_as_the_box_count() -> None:
+    """「一箱24瓶 12瓶/排」里的分排件数能整除整箱件数，成交件数是整箱数。"""
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    for label in ("一箱24瓶 12瓶/排", "整箱24瓶 12瓶/排", "1箱24瓶 12瓶/排"):
+        sku = SKU(sku_id="rank", attributes={"规格": label})
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="瓶"), None
+        ) == 24
+        assert package_in_request_units(
+            sku, PurchaseRequirements(unit="箱"), None
+        ) == 1
+        assert quantity_gap_reason(sku, PurchaseRequirements(unit="瓶"), None) is None
+
+    conflict = SKU(sku_id="rank-conflict", attributes={"规格": "一箱10瓶 4瓶/排"})
+    request = PurchaseRequirements(unit="瓶")
+    assert package_in_request_units(conflict, request, None) is None
+    reason = quantity_gap_reason(conflict, request, None)
+    assert reason is not None and "对不上" in reason
+
+
 def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
     """重复分类结果一致；未核实的报价不对外保留价格。"""
     from services.recommendation import classify_purchase
