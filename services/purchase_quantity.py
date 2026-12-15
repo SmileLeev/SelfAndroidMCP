@@ -4809,6 +4809,42 @@ def _known_amount_unit(unit: str) -> bool:
     )
 
 
+_WEIGHT_KEYS = {"重量", "净重"}
+
+
+def _weight_descriptor_only(sku: SKU) -> bool:
+    """规格面板只写商品重量时，该重量只是说明，不决定一份规格的件数。"""
+    seen = False
+    for key, raw in sku.attributes.items():
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        base, key_unit = _split_label_key(key)
+        text = _label_text(raw, key_unit)
+        normalized = unicodedata.normalize("NFKC", text)
+        if (
+            base not in _LABEL_KEYS
+            and base not in _EXTRA_AMOUNT_KEYS
+            and not _COUNT_STRUCTURE.search(normalized)
+            and not _added_quantity_structure(text)
+        ):
+            # 「显存：12GB」这类字段不参与包装量，也不影响重量说明的判断。
+            continue
+        label = _parse_label(text)
+        if label is None:
+            continue
+        if (
+            base not in _WEIGHT_KEYS
+            or label.count != 1
+            or label.pack_unit is not None
+            or label.outer_unit is not None
+            or label.layers
+            or not _physical_unit(label.unit)
+        ):
+            return False
+        seen = True
+    return seen
+
+
 def _package_amount(
     sku: SKU, request: PurchaseRequirements, detail_unit: str | None
 ) -> tuple[Fraction | None, str | None]:
@@ -4868,6 +4904,17 @@ def _package_amount(
         and not any(_specific_item_unit_conflict(label, request.unit) for label in labels)
     ):
         # 按件数采购时，一份规格就是一件，页面标注的净含量或约数不影响件数。
+        return Fraction(1), None
+    if (
+        _unit(request.unit)[0] in _COUNT_UNITS
+        and _weight_descriptor_only(sku)
+        and len(labels) <= 1
+        and not any(_mentions_unit(label, target_unit) for label in labels)
+        and not _has_count_of(sku, target_unit)
+        and not _has_unreadable_count_structure(sku)
+        and not _has_boxed_count_statement(sku)
+    ):
+        # 规格面板只写了商品重量（如显卡 1.2kg）时，按件采购仍是一份规格一件。
         return Fraction(1), None
     if len(labels) > 1:
         shown = "」与「".join(label.text for label in labels[:2])
