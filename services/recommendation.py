@@ -1337,6 +1337,9 @@ def _order_instruction(choice: PurchaseChoice, stock: int | None = None) -> str:
     if choice.condition in ("new", "used"):
         # 页面写明的新旧状态直接影响下单判断，放在建议最前面。
         parts.append("商品为" + ("全新" if choice.condition == "new" else "二手"))
+    else:
+        # 页面未写明新旧时不能默认全新，二手或翻新的差价要在付款前确认。
+        parts.append("页面未写明新旧状态，下单前请在详情页确认")
     if choice.sku_option:
         parts.append(f"选择「{choice.sku_option}」")
     elif choice.sku:

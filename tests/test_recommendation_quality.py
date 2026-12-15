@@ -2996,6 +2996,39 @@ def test_order_instruction_omits_package_split_for_single_unit_packages() -> Non
     assert "购买 3 件（共 3 张）" in (paid.next_action or "")
 
 
+def test_order_instruction_asks_to_confirm_a_page_without_condition() -> None:
+    """页面未写明新旧时不能默认全新，下单动作要提醒先确认二手或翻新。"""
+    from models.product import ProductDetail
+    from models.sku import SKU
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    def ordered(title: str) -> str:
+        detail = ProductDetail(
+            platform="taobao", title=title, product_id="902",
+            product_url="https://item.taobao.com/item.htm?id=902", shipping=0,
+            specifications={"delivery_region": "测试地区"},
+            purchase_evidence={
+                "delivery": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+                "link": PurchaseEvidence(status="confirmed", checked_at=now_cn()),
+            },
+        )
+        sku = SKU(
+            sku_id="RTX 3060 12G", attributes={"规格": "RTX 3060 12G"},
+            selected=True, available=True, price=2699, price_verified=True,
+        )
+        request = PurchaseRequirements(region="测试地区", unit="张")
+        product = Product(platform="taobao", title=title, product_id="902")
+        collect_purchase_evidence(product, detail, [sku], request)
+        _, paid = classify_purchase([product], request, [])
+        assert paid.status == "verified"
+        return paid.next_action or ""
+
+    assert "页面未写明新旧状态，下单前请在详情页确认" in ordered("RTX 3060 12G 显卡")
+    stated = ordered("全新 RTX 3060 12G 显卡")
+    assert "商品为全新" in stated
+    assert "未写明新旧状态" not in stated
+
+
 def test_verified_result_states_one_actionable_order() -> None:
     """已核实时，整体下一步要直接说明规格、购买件数、多买量与总价构成。"""
     from models.product import ProductDetail
