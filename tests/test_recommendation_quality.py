@@ -4559,6 +4559,27 @@ def test_pending_summary_also_names_the_rejected_candidates() -> None:
     assert result_next_action("pending", pending, []) == "1 个候选均待确认：确认运费后重试"
 
 
+def test_empty_purchase_advice_names_the_local_filter_reasons() -> None:
+    """候选被本地 filters 挡掉时，空结果要说明筛除原因，不能报成未扫描到商品。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "empty",
+        [],
+        [
+            ExcludedItem(reason="quantity_below_min"),
+            ExcludedItem(reason="brand_mismatch"),
+            ExcludedItem(reason="price_above_max"),
+        ],
+    ) or ""
+
+    assert "本地筛选" in action
+    assert "数量低于下限" in action and "品牌不符" in action
+    assert "价格高于上限" in action
+    assert "未扫描到匹配商品" not in action
+
+
 def test_coverage_action_names_platforms_in_app_language() -> None:
     """平台未完成检索时用 App 名称说明，和下单动作里的平台写法保持一致。"""
     from models.result import PurchaseCoverage

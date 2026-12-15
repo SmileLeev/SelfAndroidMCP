@@ -1251,6 +1251,32 @@ def _rejected_note(excluded: list[ExcludedItem]) -> str:
     return f"；另有 {len(rejected)} 个候选已排除：{labels}"
 
 
+# 本地 filters 的排除原因：采购模式的价格、品牌等条件留到核价后，其余筛除也要能说明原因。
+_FILTER_REASON_LABELS = {
+    "price_above_max": "价格高于上限",
+    "price_below_min": "价格低于下限",
+    "brand_unverified": "品牌无法核实",
+    "brand_mismatch": "品牌不符",
+    "weight_unverified": "重量无法核实",
+    "weight_mismatch": "重量不符",
+    "quantity_unverified": "数量无法核实",
+    "quantity_below_min": "数量低于下限",
+    "excluded_keyword": "命中排除关键词",
+}
+
+
+def _filtered_reason_labels(excluded: list[ExcludedItem]) -> list[str]:
+    """按出现顺序列出本地筛选原因，供空结果说明真实缺口。"""
+    labels: list[str] = []
+    for item in excluded:
+        if item.reason.startswith("purchase:"):
+            continue
+        label = _FILTER_REASON_LABELS.get(item.reason)
+        if label and label not in labels:
+            labels.append(label)
+    return labels
+
+
 def _only_mixed_stock_and_budget(excluded: list[ExcludedItem]) -> bool:
     """每个被排除的候选都同时缺货且超预算时，单独调整其中一项都成交不了。"""
     reasons = [
@@ -1566,10 +1592,24 @@ def result_next_action(
                 + _other_reason_note(counts, key)
                 + (f"；另有 {blocked}" if blocked else "")
             )
+    filtered = _filtered_reason_labels(excluded)
     if blocked:
-        return f"没有可下单候选：{blocked}"
+        note = f"没有可下单候选：{blocked}"
+        return note + (f"；另有候选未通过本地筛选（{'、'.join(filtered)}）" if filtered else "")
     if counts:
-        return "没有可下单候选：候选均在核价阶段未通过，可调整采购条件后重试"
+        note = "没有可下单候选：候选均在核价阶段未通过，可调整采购条件后重试"
+        return note + (
+            f"；另有候选未通过本地筛选（{'、'.join(filtered)}），可放宽 filters 后重试"
+            if filtered
+            else ""
+        )
+    if filtered:
+        # 候选是被本地 filter 挡掉的，不能报成「未扫描到商品」让调用方重新检索。
+        return (
+            "没有可下单候选：候选均未通过本地筛选（"
+            + "、".join(filtered)
+            + "），可放宽 filters 后重试"
+        )
     return "没有可下单候选：未扫描到匹配商品，可更换关键词或提高 scan_limit 与页数后重试"
 
 
