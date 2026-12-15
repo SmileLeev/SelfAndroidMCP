@@ -2561,6 +2561,22 @@ def test_verify_price_selects_the_requested_brand_option_before_quoting():
     assert device.driver.clicks[0] == (405, 1160)
 
 
+def test_verify_price_quotes_the_panel_low_stock_hint():
+    """面板只写「仅剩3件」「库存紧张」时，复核项引用页面原话而不是笼统说未读到库存。"""
+    for stock in ("仅剩3件", "库存紧张"):
+        adapter, device = _taobao_rtx3060_page(
+            "杭州市 西湖区", "文三路测试街道88号", stock=stock,
+        )
+
+        result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+        purchase = result["purchase"]
+        assert purchase["status"] == "pending", stock
+        (pending,) = purchase["pending"]
+        assert "stock" in pending["missing"]
+        assert f"「{stock}」" in pending["checks"]["stock"]
+
+
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():
     """地址弹层显示另一个地区时，待确认项直接列出两个地区并给出改法。"""
     adapter, device = _taobao_rtx3060_page("上海市 浦东新区", "文三路测试街道88号")

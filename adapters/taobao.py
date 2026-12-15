@@ -90,6 +90,11 @@ def _orange_pixel(red: int, green: int, blue: int) -> bool:
 _IN_STOCK = re.compile(r"有货|现货(?:速发|发货|直发)?")
 _STOCK_LABEL = re.compile(r"有货|现货(?:速发|发货|直发)?|缺货|无货|售罄")
 _STOCK_COUNT = re.compile(r"库存\s*(\d{1,6})\s*(?:件|个|台|张|套|只|条|块|盒|瓶)?")
+# 面板只给低库存提示时引用原话，由采购复核项说明还差哪些证据。
+_STOCK_HINT = re.compile(
+    r"(?:即将售罄|库存紧张|仅剩|只剩|还剩|剩余|最后|余量|仅余)"
+    r"\s*\d{0,6}\s*(?:件|个|台|张|套|只|条|块|盒|瓶)?"
+)
 _SUBSIDY_LABEL = re.compile(r"平台(?:加补|补贴)后")
 _REFERENCE_LABEL = re.compile(r"(?:优惠前|原价|划线价)(?:参考价)?")
 
@@ -108,6 +113,15 @@ def _panel_stock(header: list[OcrText]) -> tuple[bool | None, int | None]:
     if available is None and count is not None:
         available = count > 0
     return available, count
+
+
+def _stock_hint(header: list[OcrText]) -> str | None:
+    """面板顶部唯一的库存紧张提示原话，如「即将售罄」「仅剩3件」。"""
+    hints = {
+        line.text.strip() for line in header
+        if _STOCK_HINT.fullmatch(line.text.strip())
+    }
+    return hints.pop() if len(hints) == 1 else None
 
 
 def _struck_through(image, bounds: tuple[int, int, int, int]) -> bool:
@@ -496,10 +510,8 @@ class TaobaoAdapter(BaseShoppingAdapter):
                 "price_label": price_label,
                 "prominent_price": price[0] if price else "",
             }
-            if selected.available is None and any(
-                line.text.strip() == "即将售罄" for line in header
-            ):
-                fields["stock_label"] = "即将售罄"
+            if selected.available is None and (hint := _stock_hint(header)) is not None:
+                fields["stock_label"] = hint
             references = {
                 match[1] for line in header
                 if (match := _REFERENCE_PRICE.fullmatch(line.text.strip()))
