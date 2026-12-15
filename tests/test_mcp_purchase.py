@@ -2063,7 +2063,7 @@ def _taobao_rtx3060_page(
     price: str = "¥2639",
     *, split_price: bool = False, price_label: str = "",
     reference_price: str | None = None, reference_label: bool = False,
-    reference_struck: bool = True,
+    reference_struck: bool = True, stock: str = "有货",
 ):
     """真实形态的淘宝 RTX 3060 12G 规格面板、配送摘要与地址弹层。"""
     from PIL import Image, ImageDraw
@@ -2111,7 +2111,7 @@ def _taobao_rtx3060_page(
         (f"{price_label}{price}", [120, 700, 420, 780]),
         *([("优惠前", [440, 700, 560, 780])] if reference_price and reference_label else []),
         *([(reference_price, [580, 700, 780, 780])] if reference_price else []),
-        ("有货", [60, 800, 200, 860]),
+        (stock, [60, 800, 300, 860]),
         ("商品规格（29）", [20, 900, 400, 960]),
         *rows,
         (f"{street} ⋯1 包邮 预计5小时内发货", [760, 400, 1070, 470]),
@@ -2156,7 +2156,7 @@ def _taobao_rtx3060_page(
     return adapter, device
 
 
-def _verify_rtx3060(adapter, device, region: str) -> dict:
+def _verify_rtx3060(adapter, device, region: str, quantity: int = 1) -> dict:
     from core.adb import ActivityIntent
     from services.search import SearchService
 
@@ -2175,6 +2175,7 @@ def _verify_rtx3060(adapter, device, region: str) -> dict:
             "sku": {"型号": "RTX 3060", "显存": "12GB"},
             "region": region,
             "unit": "张",
+            "quantity": quantity,
         },
     })
 
@@ -2378,6 +2379,51 @@ def test_struck_price_needs_a_line_through_the_digits():
     plain = Image.new("RGB", (300, 80), "white")
     ImageDraw.Draw(plain).text((20, 20), "¥2639", fill=(255, 80, 0))
     assert not _struck_through(plain, (0, 0, 300, 80))
+
+
+def test_verify_price_orders_the_3060_panel_labelled_in_stock():
+    """面板把库存写成「现货」「现货速发」时，同样按有货核出可下单建议。"""
+    for stock in ("现货", "现货速发"):
+        adapter, device = _taobao_rtx3060_page(
+            "杭州市 西湖区", "文三路测试街道88号", stock=stock,
+        )
+
+        result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+        purchase = result["purchase"]
+        assert purchase["status"] == "verified", stock
+        (choice,) = purchase["choices"]
+        assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+
+
+def test_verify_price_orders_the_3060_panel_with_a_stock_count():
+    """面板写「库存5件」时，按下单动作直接带上页面可购件数。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock="库存5件",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified"
+    assert "页面显示可购 5 件" in purchase["next_action"]
+
+
+def test_verify_price_excludes_stock_count_below_the_requested_quantity():
+    """面板写「库存1件」而采购 2 张时，不能给出可下单建议，要说明库存少于所需件数。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock="库存1件",
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区", quantity=2)
+
+    purchase = result["purchase"]
+    assert not purchase["choices"]
+    assert purchase["status"] == "empty"
+    (excluded,) = result["excluded"]
+    assert excluded["reason"] == "purchase:stock"
+    assert "库存 1 件" in excluded["evidence_reasons"]["stock"]
+    assert "2 件" in excluded["evidence_reasons"]["stock"]
 
 
 def test_verify_price_reports_the_page_region_when_it_differs_from_the_request():

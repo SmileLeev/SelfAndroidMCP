@@ -85,9 +85,27 @@ def _orange_pixel(red: int, green: int, blue: int) -> bool:
     return red >= 180 and 40 <= green <= 155 and blue <= 95 and red - green >= 75
 
 
-_STOCK_LABELS = {"有货", "缺货", "无货", "售罄"}
+_IN_STOCK = re.compile(r"有货|现货(?:速发|发货|直发)?")
+_STOCK_LABEL = re.compile(r"有货|现货(?:速发|发货|直发)?|缺货|无货|售罄")
+_STOCK_COUNT = re.compile(r"库存\s*(\d{1,6})\s*(?:件|个|台|张|套|只|条|块|盒|瓶)?")
 _SUBSIDY_LABEL = re.compile(r"平台(?:加补|补贴)后")
 _REFERENCE_LABEL = re.compile(r"(?:优惠前|原价|划线价)(?:参考价)?")
+
+
+def _panel_stock(header: list[OcrText]) -> tuple[bool | None, int | None]:
+    """面板顶部所选规格的库存：有货/现货、缺货类标签，以及「库存5件」的件数。"""
+    labels = {line.text.strip() for line in header if _STOCK_LABEL.fullmatch(line.text.strip())}
+    counts = {
+        int(match[1]) for line in header
+        if (match := _STOCK_COUNT.fullmatch(line.text.strip()))
+    }
+    available = None
+    if len(labels) == 1:
+        available = bool(_IN_STOCK.fullmatch(labels.pop()))
+    count = counts.pop() if len(counts) == 1 else None
+    if available is None and count is not None:
+        available = count > 0
+    return available, count
 
 
 def _struck_through(image, bounds: tuple[int, int, int, int]) -> bool:
@@ -169,8 +187,7 @@ def _visual_outlined_sku(
     *, unconditional: bool,
 ) -> SKU | None:
     """描边选中的规格行；价格与型号分成两段 OCR 行时，库存与普通价仍按面板核对。"""
-    stock = {line.text.strip() for line in header if line.text.strip() in _STOCK_LABELS}
-    available = stock == {"有货"} if len(stock) == 1 else None
+    available, stock_count = _panel_stock(header)
     footer = [line.text.strip() for line in lines if line.bounds
               and line.bounds[1] >= image.height * 0.8]
     options = []
@@ -219,7 +236,7 @@ def _visual_outlined_sku(
         options.append(SKU(
             sku_id=f"{item.text.strip()} {prices[0].text.strip()}",
             attributes=attributes, selected=True,
-            available=available,
+            available=available, stock_count=stock_count,
             price=float(amount) if verified else None, price_verified=verified,
         ))
     return options[0] if len(options) == 1 else None
@@ -292,8 +309,7 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
     option, match = selected[0]
     if not _header_names_model(header, match):
         return None
-    stock = {line.text.strip() for line in header if line.text.strip() in _STOCK_LABELS}
-    available = stock == {"有货"} if len(stock) == 1 else None
+    available, stock_count = _panel_stock(header)
     footer = [line.text.strip() for line in lines if line.bounds
               and line.bounds[1] >= image.height * 0.8]
     ordinary_price = (
@@ -307,7 +323,7 @@ def _visual_gpu_sku(png: bytes, lines: list[OcrText]) -> SKU | None:
         attributes["品牌"] = brand
     return SKU(
         sku_id=option.text.strip(), attributes=attributes,
-        selected=True, available=available,
+        selected=True, available=available, stock_count=stock_count,
         price=float(option_price) if ordinary_price else None, price_verified=ordinary_price,
     )
 
