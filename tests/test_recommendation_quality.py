@@ -548,6 +548,74 @@ def test_purchase_refresh_clears_old_price_and_explains_pdd_group_quote():
     assert "拼团价" in result.pending[0].checks["total"]
 
 
+def test_pdd_reads_the_unique_selected_option_as_the_target_sku():
+    from adapters.pdd import PDDAdapter
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    package = "com.xunmeng.pinduoduo"
+    xml = f"""<hierarchy>
+      <node package="{package}" class="android.widget.TextView"
+        text="已选：RTX3060 12G 风魔 1件" bounds="[40,1830][700,1880]" />
+    </hierarchy>"""
+    adapter = PDDAdapter(DeviceController(FakeDriver(xml)), sleep=lambda _: None)
+
+    detail = adapter.get_purchase_detail()
+    assert detail.specifications["observed_sku_prices"] == {
+        "selected_sku": "RTX3060 12G 风魔 1件",
+    }
+    skus = adapter.get_purchase_skus()
+    assert [(sku.sku_id, sku.attributes, sku.selected) for sku in skus] == [
+        ("RTX3060 12G 风魔 1件", {"型号": "RTX 3060", "显存": "12GB"}, True),
+    ]
+    assert skus[0].price is None and skus[0].price_verified is False
+
+
+def test_pdd_selected_wrong_memory_is_rejected_for_the_requested_card():
+    from adapters.pdd import PDDAdapter
+    from core.device import DeviceController
+    from services.recommendation import collect_purchase_evidence
+    from tests.helpers import FakeDriver
+
+    package = "com.xunmeng.pinduoduo"
+    xml = f"""<hierarchy>
+      <node package="{package}" class="android.widget.TextView"
+        text="已选：RTX3060 8G 风魔" bounds="[40,1830][700,1880]" />
+    </hierarchy>"""
+    adapter = PDDAdapter(DeviceController(FakeDriver(xml)), sleep=lambda _: None)
+
+    detail = adapter.get_purchase_detail()
+    skus = adapter.get_purchase_skus()
+    product = Product(platform="pdd", title="技嘉RTX3060 8G 风魔显卡")
+    request = PurchaseRequirements(sku={"型号": "RTX 3060", "显存": "12GB"})
+
+    collect_purchase_evidence(product, detail, skus, request)
+
+    evidence = product.purchase_evidence["sku"]
+    assert evidence.status == "rejected"
+    assert "当前选中规格与采购条件冲突" in evidence.reason
+
+
+def test_pdd_ambiguous_selected_option_is_not_used_as_evidence():
+    from adapters.pdd import PDDAdapter
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver
+
+    package = "com.xunmeng.pinduoduo"
+    xml = f"""<hierarchy>
+      <node package="{package}" class="android.widget.TextView"
+        text="已选：RTX3060 12G 风魔" bounds="[40,1830][700,1880]" />
+      <node package="{package}" class="android.widget.TextView"
+        text="已选：RTX3060 8G 风魔" bounds="[40,1880][700,1930]" />
+    </hierarchy>"""
+    adapter = PDDAdapter(DeviceController(FakeDriver(xml)), sleep=lambda _: None)
+
+    detail = adapter.get_purchase_detail()
+
+    assert "observed_sku_prices" not in detail.specifications
+    assert adapter.get_purchase_skus() == []
+
+
 @pytest.mark.parametrize(("checked", "status", "expected"), [
     ("true", "现货，预计明日送达", True),
     ("false", "现货，预计明日送达", False),
