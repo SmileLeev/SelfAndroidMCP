@@ -32,6 +32,27 @@ from services.search import SearchService
 from storage.database import Database
 from storage.repository import ProductRepository, TaskRepository
 
+_URL_PLATFORMS = {
+    "item.jd.com": "jd",
+    "item.m.jd.com": "jd",
+    "mobile.yangkeduo.com": "pdd",
+    "item.taobao.com": "taobao",
+    "detail.tmall.com": "taobao",
+    "v.douyin.com": "douyin",
+    "www.iesdouyin.com": "douyin",
+}
+
+
+def _platform_from_url(value: str) -> str | None:
+    """按商品链接域名判断平台，省去调用方重复指定 taobao/jd；未知域名返回 None。"""
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return None
+    if url.scheme != "https":
+        return None
+    return _URL_PLATFORMS.get(url.netloc)
+
 
 def build_service(config: Config, controller: DeviceController) -> SearchService:
     adapters: dict[str, BaseShoppingAdapter] = {}
@@ -281,6 +302,9 @@ def tool_specs(
             if not isinstance(url, str) or "productRef" in arguments:
                 raise ValueError("标准商品链接和列表商品引用只能选其一")
             request = _purchase_requirements(arguments.get("purchase"))
+            if not platform:
+                # 只给链接时按域名推断平台，避免对合法淘宝/京东链接报平台不支持。
+                platform = _platform_from_url(url) or ""
             if platform == "douyin":
                 resolved = resolve_douyin_product_url(url)
                 if resolved is None:
@@ -289,7 +313,10 @@ def tool_specs(
             else:
                 item_id = product_id_from_url(platform, url)
                 if not item_id or not item_id.isascii() or not item_id.isdigit():
-                    raise ValueError("请提供受支持平台的标准商品链接")
+                    raise ValueError(
+                        "请提供受支持平台的标准商品链接"
+                        "（taobao/tmall、jd、pdd、douyin），或显式传入 platform"
+                    )
                 launch_url = {
                     "jd": f"https://item.jd.com/{item_id}.html",
                     "taobao": f"https://item.taobao.com/item.htm?id={item_id}",

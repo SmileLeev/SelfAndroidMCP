@@ -78,6 +78,64 @@ def test_verify_price_douyin_rejects_non_short_link_before_network_or_device(mon
         })
 
 
+def test_verify_price_infers_the_platform_from_a_standard_product_link(monkeypatch):
+    """只给商品链接时按域名推断平台，不必再让调用方重复指定 taobao/jd。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.device import DeviceController
+    from services.search import SearchService
+    from tests.helpers import FakeDriver
+
+    device = DeviceController(FakeDriver("<hierarchy />"))
+    adapter = TaobaoAdapter(device, sleep=lambda _: None)
+    service = SearchService({"taobao": adapter})
+    opened = []
+    monkeypatch.setattr(
+        device, "view_uri", lambda package, url: opened.append((package, url)) or True
+    )
+    monkeypatch.setattr(adapter, "read_purchase_offer", lambda: (
+        ProductDetail(
+            platform="taobao", title="二手 多品牌 RTX3060 12G 随机发货",
+            product_id="123", product_url="https://item.taobao.com/item.htm?id=123",
+        ),
+        [],
+    ))
+    verify = next(spec["handler"] for spec in tool_specs(lambda: service, lambda: device)
+                  if spec["name"] == "verifyPrice")
+    result = verify({
+        "productUrl": "https://item.taobao.com/item.htm?id=123",
+        "purchase": {},
+    })
+
+    assert opened == [("com.taobao.taobao", "https://item.taobao.com/item.htm?id=123")]
+    (pending,) = result["purchase"]["pending"]
+    assert "identity" not in pending["missing"]
+
+
+def test_verify_price_rejects_an_unknown_host_without_a_platform(monkeypatch):
+    def unexpected(*args):
+        pytest.fail("无法从链接推断平台时不能访问手机")
+
+    verify = next(spec["handler"] for spec in tool_specs(unexpected, unexpected)
+                  if spec["name"] == "verifyPrice")
+    with pytest.raises(ValueError, match="标准商品链接"):
+        verify({"productUrl": "https://example.com/item/123", "purchase": {}})
+
+
+@pytest.mark.parametrize(("url", "platform"), [
+    ("https://item.jd.com/123.html", "jd"),
+    ("https://item.m.jd.com/product/123.html", "jd"),
+    ("https://mobile.yangkeduo.com/goods.html?goods_id=123", "pdd"),
+    ("https://item.taobao.com/item.htm?id=123", "taobao"),
+    ("https://detail.tmall.com/item.htm?id=123", "taobao"),
+    ("https://v.douyin.com/abc123/", "douyin"),
+    ("https://example.com/item/123", None),
+])
+def test_platform_from_url_covers_supported_marketplaces(url, platform):
+    from mcp_server.shopping_tools import _platform_from_url
+
+    assert _platform_from_url(url) == platform
+
+
 def test_verify_price_url_rejects_a_different_native_item(monkeypatch):
     from adapters.taobao import TaobaoAdapter
     from core.device import DeviceController
