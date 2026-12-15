@@ -3221,6 +3221,29 @@ def test_selected_option_text_that_covers_the_request_is_not_a_conflict() -> Non
         assert result.status == "empty", attributes
 
 
+def test_mixed_stock_and_budget_reports_the_observed_numbers() -> None:
+    """缺货与超预算同时命中时，「同时调整」要带出页面库存和超预算总价。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    action = result_next_action(
+        "empty",
+        [],
+        [
+            ExcludedItem(
+                reason="purchase:stock,budget",
+                evidence_reasons={
+                    "stock": "详情页显示目标规格库存 2 件，少于一次购买所需 3 件",
+                    "budget": "已核实总价 ¥6717.00 超过预算 ¥4000.00",
+                },
+            )
+        ],
+    )
+    assert "库存 2 件，少于一次购买所需 3 件" in action, action
+    assert "¥6717.00 超过预算 ¥4000.00" in action, action
+    assert "同时调整 purchase.quantity 与 purchase.max_total" in action, action
+
+
 def test_verified_advice_names_candidates_filtered_locally() -> None:
     """已核实结果也要说明被本地筛选挡掉的候选，否则像是全量比价结果。"""
     from models.result import ExcludedItem

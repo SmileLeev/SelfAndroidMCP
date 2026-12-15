@@ -1738,8 +1738,21 @@ def result_next_action(
     counts = _purchase_reason_counts(excluded)
     if _only_mixed_stock_and_budget(excluded):
         # 两项都缺的候选单独调哪一项都成交不了，直接把两个可执行调整一起给出。
+        # 库存与预算的观察值一并带出，避免「同时调整」没有可对照的数字。
+        observed = [
+            reason
+            for item in excluded
+            if item.reason.startswith("purchase:")
+            for reason in (
+                item.evidence_reasons.get("stock"),
+                item.evidence_reasons.get("budget"),
+            )
+            if reason
+        ]
+        detail = f"（{'；'.join(dict.fromkeys(observed))}）" if observed else ""
         return (
-            "没有可下单候选：候选同时库存不足且超出预算，单独调低采购量或调高预算都不够；"
+            f"没有可下单候选：候选同时库存不足且超出预算{detail}，"
+            "单独调低采购量或调高预算都不够；"
             "可同时调整 purchase.quantity 与 purchase.max_total 后重试，"
             "或改选同款其他规格、卖家"
             + filtered_note
