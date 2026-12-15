@@ -392,6 +392,32 @@ def test_taobao_delivery_extracts_same_street_from_ocr_punctuation_variants(sepa
     assert _delivery_street(f"{street}{separator} PLUS会员包邮 预计5小时内发货") is None
 
 
+@pytest.mark.parametrize(("label", "shipping"), [
+    ("{street}⋯1 免运费 预计明日送达", 0.0),
+    ("{street}⋯1 包邮，预计明日送达", 0.0),
+    ("{street}⋯1 包邮预计明日送达", 0.0),
+    ("{street}⋯1 运费¥8.00，预计明日送达", 8.0),
+])
+def test_taobao_delivery_reads_free_shipping_and_punctuation_variants(label, shipping):
+    """「免运费」与包邮同一口径；费用与预计时间之间带标点或没有空格时仍读出运费。"""
+    from adapters.taobao import _delivery_terms
+
+    street = "样例小区模拟测试路段"
+    assert _delivery_terms(label.format(street=street)) == (street, shipping)
+
+
+@pytest.mark.parametrize("label", [
+    "满99免运费 预计明日送达",
+    "满99包邮 预计明日送达",
+    "不包邮 预计明日送达",
+])
+def test_taobao_delivery_rejects_conditional_shipping_claims(label):
+    """有条件的免邮写在同一行时不能当成零运费。"""
+    from adapters.taobao import _delivery_terms
+
+    assert _delivery_terms(f"样例小区模拟测试路段⋯1 {label}") is None
+
+
 @pytest.mark.parametrize(
     ("highlighted", "suffix", "stock_status", "available", "footer", "price"), [
     (True, "", "有货", True, "", None),

@@ -2414,6 +2414,39 @@ def test_verify_price_orders_the_3060_panel_with_a_stock_count():
     assert "页面显示可购 5 件" in purchase["next_action"]
 
 
+@pytest.mark.parametrize("stock", ["库存：5件", "库存: 5 件"])
+def test_verify_price_orders_the_3060_panel_whose_stock_count_has_a_colon(stock):
+    """「库存：5件」带冒号或空格时，仍是已读到的库存件数，一次给出可下单建议。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock=stock,
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "verified", stock
+    (choice,) = purchase["choices"]
+    assert (choice["unit_price"], choice["total"]) == (2639.0, 2639.0)
+    assert "页面显示可购 5 件" in purchase["next_action"]
+
+
+@pytest.mark.parametrize("stock", ["已售完", "售完", "暂时缺货"])
+def test_verify_price_excludes_the_3060_panel_labelled_sold_out(stock):
+    """面板写「已售完」「暂时缺货」时按无货排除，而不是停在库存未读到。"""
+    adapter, device = _taobao_rtx3060_page(
+        "杭州市 西湖区", "文三路测试街道88号", stock=stock,
+    )
+
+    result = _verify_rtx3060(adapter, device, "杭州市西湖区")
+
+    purchase = result["purchase"]
+    assert purchase["status"] == "empty", stock
+    assert not purchase["choices"] and not purchase["pending"]
+    (excluded,) = result["excluded"]
+    assert excluded["reason"] == "purchase:stock"
+    assert excluded["evidence_reasons"]["stock"] == "目标规格在详情页显示无货"
+
+
 def test_verify_price_excludes_stock_count_below_the_requested_quantity():
     """面板写「库存1件」而采购 2 张时，不能给出可下单建议，要说明库存少于所需件数。"""
     adapter, device = _taobao_rtx3060_page(

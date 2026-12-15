@@ -35,9 +35,10 @@ _REFERENCE_PRICE = re.compile(r"[|｜一—-]?\s*优惠前\s*" + _MONEY.pattern)
 # 「¥2639起」是多规格面板的起价，只有所选行自己写着同一金额时才算该规格成交价。
 _STARTING_PRICE = re.compile(_MONEY.pattern + r"\s*起(?:价|售)?")
 _TAOBAO_DELIVERY = re.compile(
-    r"[\s|｜](?:(?P<free>包邮)"
+    # 无条件免运费与「包邮」同一口径；「满99包邮」这类有条件免邮不在此列。
+    r"[\s|｜](?:(?P<free>包邮|免运费)"
     r"|(?:运费|快递费)\s*[：:]?\s*[¥￥]?\s*(?P<amount>\d{1,4}(?:\.\d{1,2})?))"
-    r"\s+预计[^\n]{1,18}(?:发货|送达)\s*$"
+    r"\s*[，,、;；]?\s*预计[^\n]{1,18}(?:发货|送达)\s*$"
 )
 _CONDITIONAL_PRICE = re.compile(r"券|会员|补贴|新人|预估|到手|定金|尾款|拼团|限购|起购|低至")
 
@@ -124,8 +125,12 @@ def _orange_pixel(red: int, green: int, blue: int) -> bool:
 
 
 _IN_STOCK = re.compile(r"有货|现货(?:速发|发货|直发)?")
-_STOCK_LABEL = re.compile(r"有货|现货(?:速发|发货|直发)?|缺货|无货|售罄")
-_STOCK_COUNT = re.compile(r"库存\s*(\d{1,6})\s*(?:件|个|台|张|套|只|条|块|盒|瓶)?")
+_STOCK_LABEL = re.compile(
+    r"有货|现货(?:速发|发货|直发)?|缺货|无货|售罄|(?:已)?售完|暂时缺货"
+)
+_STOCK_COUNT = re.compile(
+    r"库存\s*[：:]?\s*(\d{1,6})\s*(?:件|个|台|张|套|只|条|块|盒|瓶)?"
+)
 # 面板只给低库存提示时引用原话，由采购复核项说明还差哪些证据。
 _STOCK_HINT = re.compile(
     r"(?:即将售罄|库存紧张|仅剩|只剩|还剩|剩余|最后|余量|仅余)"
