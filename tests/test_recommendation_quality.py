@@ -1975,6 +1975,85 @@ def test_multiple_missing_evidence_still_names_each_next_step() -> None:
     assert action in (result.next_action or "")
 
 
+_LAYERED_PATTERNS = (
+    "{g}g/袋 {b}袋/盒 {c}盒/箱 {n}箱",
+    "{n}箱 {g}g/袋 {b}袋/盒 {c}盒/箱",
+    "每袋{g}g 每盒{b}袋 每箱{c}盒 {n}箱",
+    "{g}g×{b}袋/盒 {c}盒/箱 {n}箱",
+    "{n}箱 {c}盒/箱 {b}袋/盒 {g}g/袋",
+)
+
+
+def test_generated_layered_specs_match_known_totals() -> None:
+    """按已知正确的层级随机组合，语序和分隔符变化都不应改变换算结果。"""
+    from fractions import Fraction
+    from itertools import product
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units
+
+    for template in _LAYERED_PATTERNS:
+        for g, b, c, n in product((2, 3, 5), (2, 3, 5), (2, 3, 5), (2, 3)):
+            label = template.format(g=g, b=b, c=c, n=n)
+            sku = SKU(sku_id="generated", attributes={"规格": label})
+            expected = {"克": g * b * c * n, "袋": b * c * n, "盒": c * n, "箱": n}
+            for unit, value in expected.items():
+                amount = package_in_request_units(
+                    sku, PurchaseRequirements(unit=unit), None
+                )
+                assert amount == Fraction(value), (label, unit, amount, value)
+
+
+def test_generated_conflicting_total_is_not_read_as_a_number() -> None:
+    """层级能读出、但总数对不上时只能报缺口，不能给出某个层级的推算值。"""
+    from itertools import product
+
+    from models.sku import SKU
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
+
+    for template in _LAYERED_PATTERNS[:3]:
+        for g, b, c, n in product((2, 3), (2, 3), (2, 3), (2,)):
+            base = template.format(g=g, b=b, c=c, n=n)
+            label = f"{base} 共{b * c * n + 1}袋"
+            sku = SKU(sku_id="generated-conflict", attributes={"规格": label})
+            for unit in ("克", "袋", "盒", "箱"):
+                request = PurchaseRequirements(unit=unit)
+                assert package_in_request_units(sku, request, None) is None, (label, unit)
+                reason = quantity_gap_reason(sku, request, None)
+                assert reason is not None and "对不上" in reason
+
+
+def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
+    """重复分类结果一致；未核实的报价不对外保留价格。"""
+    from services.recommendation import classify_purchase
+
+    products = [
+        Product(
+            platform="taobao",
+            title=f"测试商品{index}",
+            product_id=str(index),
+            product_url=f"https://item.taobao.com/item.htm?id={index}",
+            actual_price=price,
+            purchase_evidence=_confirmed_purchase_evidence(*keys),
+        )
+        for index, price, keys in (
+            (1, 50, ("identity", "sku", "stock", "delivery", "link", "total")),
+            (2, 80, ("identity", "sku", "stock", "delivery", "link")),
+            (3, 10, ("sku",)),
+        )
+    ]
+    request = PurchaseRequirements(region="测试地区")
+
+    first_excluded, first = classify_purchase(list(products), request, [])
+    second_excluded, second = classify_purchase(list(products), request, [])
+
+    assert first.model_dump(mode="json") == second.model_dump(mode="json")
+    assert first_excluded == second_excluded
+    assert products[0].price_verified and products[0].actual_price == 50
+    for unverified in products[1:]:
+        assert not unverified.price_verified and unverified.actual_price is None
+
+
 def test_missing_identity_action_without_a_link_asks_for_a_new_scan() -> None:
     from services.recommendation import classify_purchase
 
