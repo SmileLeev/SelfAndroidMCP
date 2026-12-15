@@ -2838,6 +2838,30 @@ def test_direct_verification_pending_actions_do_not_reference_verify_price_again
     assert "verifyPrice" in (searched.pending[0].next_action or "")
 
 
+def test_composed_actions_do_not_repeat_the_reprice_step() -> None:
+    """多缺口组合里末项已写「重新核价」时，不再追加第二次。"""
+    from services.recommendation import classify_purchase
+
+    product = Product(
+        platform="taobao",
+        title="A4打印纸 500张",
+        product_id="123",
+        product_url="https://item.taobao.com/item.htm?id=123",
+        actual_price=10,
+        shipping=0,
+        specifications={"verification_stage": "evidence_collected"},
+        purchase_evidence=_confirmed_purchase_evidence("sku", "stock", "total"),
+    )
+
+    _, result = classify_purchase(
+        [product], PurchaseRequirements(region="测试地区"), [], direct_verify=True
+    )
+
+    action = result.pending[0].next_action or ""
+    assert "换用能显示商品编号的标准商品链接后重新核价" in action
+    assert "重新核价，然后重新核价" not in action
+
+
 def test_multiple_missing_evidence_still_names_each_next_step() -> None:
     """同时缺数量、总价与售后时，也要逐项给出动作，而不是没有下一步。"""
     from services.recommendation import classify_purchase

@@ -180,7 +180,9 @@ def _composed_action(
             action = _MISSING_KEY_ACTIONS.get(key)
         if action is not None and action not in actions:
             actions.append(action)
-    return "；".join(actions) + "，然后重新核价"
+    text = "；".join(actions)
+    # 末项动作里已经写了「重新核价」时不再重复一次。
+    return text if text.endswith("重新核价") else text + "，然后重新核价"
 
 
 def _missing_action(
