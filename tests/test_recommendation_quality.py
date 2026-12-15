@@ -4824,6 +4824,36 @@ def test_used_condition_wording_rejects_a_new_request(wording) -> None:
     )
 
 
+def test_a_pulled_graphics_card_marker_confirms_the_used_condition() -> None:
+    """「拆机显卡」是拆自整机的二手件，采购条件写二手时一次核价即可下单。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "RTX3060 12G 拆机显卡 台式机 独立显卡", "used",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "used"
+
+
+def test_a_dismantling_tool_title_keeps_the_new_condition() -> None:
+    """「拆机工具」是工具类商品名，不能据此把全新商品判成二手。"""
+    from services.recommendation import classify_purchase, collect_purchase_evidence
+
+    product, detail, sku, request = _condition_probe(
+        "拆机工具套装 螺丝刀 全新 RTX3060 12G 显卡", "new",
+    )
+
+    collect_purchase_evidence(product, detail, [sku], request)
+    verified, result = classify_purchase([product], request, [])
+
+    assert verified, (result.pending, result.next_action)
+    assert result.choices[0].condition == "new"
+
+
 def test_a_mining_card_marker_confirms_the_used_condition() -> None:
     """标题直写「矿卡」时按二手核实，二手采购条件也能一次给出可下单建议。"""
     from services.recommendation import classify_purchase, collect_purchase_evidence
