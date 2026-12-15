@@ -3221,6 +3221,19 @@ def test_selected_option_text_that_covers_the_request_is_not_a_conflict() -> Non
         assert result.status == "empty", attributes
 
 
+def test_region_covers_a_district_request_against_a_city_only_page() -> None:
+    """页面只写「浙江省杭州市」时，请求写到「杭州市西湖区」仍可用同一运费。"""
+    from services.recommendation import region_covers
+
+    assert region_covers("杭州市西湖区", "浙江省杭州市")
+    assert region_covers("杭州市余杭区", "浙江省杭州市")
+    assert region_covers("内蒙古自治区呼和浩特市赛罕区", "内蒙古自治区呼和浩特市")
+    # 跨市、只到省、以及不相干的区县仍不能复用该页面的运费。
+    assert not region_covers("苏州市姑苏区", "浙江省杭州市")
+    assert not region_covers("杭州市", "浙江省")
+    assert not region_covers("南山区", "苏州市姑苏区")
+
+
 def test_bundled_card_option_reports_both_cards_in_one_package() -> None:
     """规格面板写「12GB 2张装」时，一份规格是 2 张，件数与单价都要按 2 张算。"""
     from models.product import ProductDetail

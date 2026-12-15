@@ -651,6 +651,15 @@ def _region_compact(value: str) -> str:
     return re.sub(r"[\s\u3000]+", "", unicodedata.normalize("NFKC", value))
 
 
+def _without_province(value: str) -> str:
+    """去掉省级前缀，只留市及以下部分；整条只是省级名时返回空串。"""
+    for marker in ("自治区", "省"):
+        if marker in value:
+            _, _, rest = value.partition(marker)
+            return rest
+    return ""
+
+
 def region_covers(requested: str, observed: object) -> bool:
     """详情页地址比请求更具体时，可用该页面地址的运费作为请求地区的证据。"""
     if not isinstance(observed, str):
@@ -660,6 +669,15 @@ def region_covers(requested: str, observed: object) -> bool:
     if not asked:
         return False
     if shown == asked or (len(shown) > len(asked) and shown.startswith(asked)):
+        return True
+    # 页面只写到市（浙江省杭州市），请求写到区县（杭州市西湖区）时，
+    # 页面给出的运费覆盖该市所有区县，可以直接作为请求地区的证据；
+    # 页面只写到省或直辖市名（上海）时仍算过粗，继续待确认。
+    city_level = shown.endswith(("市", "区", "县", "旗"))
+    if city_level and asked.startswith(shown):
+        return True
+    core = _without_province(shown)
+    if core.endswith(("市", "区", "县", "旗")) and asked.startswith(core):
         return True
     # 页面地区带省份前缀时（浙江省杭州市西湖区），请求可只写「杭州市西湖区」。
     if len(asked) >= 4 and asked in shown:
