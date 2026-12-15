@@ -3173,10 +3173,15 @@ _BOXED_QUANTITY = re.compile(
     rf"^(?:整箱|一箱)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})$"
 )
 # 「整箱24瓶 共2箱 12瓶/排」再补一句箱内分排；分排件数整除每箱件数时只保留整箱与总箱数。
+# 「整箱24瓶 共2箱 4排/箱」把每箱分排数写在斜杠前，同样只是箱内摆放说明；
+# 末尾还可再写容量（如「… 500ml」），容量不参与成交件数换算。
+_RANK_UNITS = r"排|层|组|列"
 _BOXED_TOTAL_WITH_RANK = re.compile(
     rf"^(?:整箱|一箱)\s*(?P<count>{_NUMBER})\s*(?P<unit>{_UNIT})"
     rf"\s*[，,；;]?\s*共?\s*(?P<total>{_NUMBER})\s*箱\s+"
-    rf"(?P<inner>{_NUMBER})\s*(?P=unit)\s*[/／]\s*(?:排|层|组|列)$"
+    rf"(?:(?P<inner>{_NUMBER})\s*(?P=unit)\s*[/／]\s*(?P<rank>{_RANK_UNITS})"
+    rf"|(?P<ranks>{_NUMBER})\s*(?P<rank2>{_RANK_UNITS})\s*[/／]\s*箱)"
+    rf"(?:\s+(?P<amount>{_NUMBER})\s*(?P<measure>{_UNIT}))?$"
 )
 # 以「整箱24瓶」开头的字段写的是每箱件数，后面再写总箱数不构成矛盾。
 _BOXED_STATEMENT = re.compile(rf"^(?:整箱|一箱)\s*{_NUMBER}")
@@ -3752,9 +3757,14 @@ def _labels(sku: SKU) -> list[_ParsedLabel]:
             # 「整箱24瓶」等同「24瓶/箱」，写成每箱件数后才能继续识别后面的总箱数。
             text = f"{boxed['count']}{boxed['unit']}/箱"
         if (ranked := _BOXED_TOTAL_WITH_RANK.fullmatch(text)) is not None:
-            count, inner = Fraction(ranked["count"]), Fraction(ranked["inner"])
-            if inner and count % inner == 0:
+            count = Fraction(ranked["count"])
+            divisor = Fraction(ranked["inner"] or ranked["ranks"])
+            tail_ok = ranked["measure"] is None or _physical_unit(ranked["measure"])
+            if divisor and count % divisor == 0 and tail_ok:
+                # 分排只是箱内摆放说明，整箱与总箱数才是成交件数；末尾容量原样保留。
                 text = f"整箱{ranked['count']}{ranked['unit']} 共{ranked['total']}箱"
+                if ranked["measure"] is not None:
+                    text = f"{text} {ranked['amount']}{ranked['measure']}"
         if (boxed_total := _BOXED_WITH_TOTAL.fullmatch(text)) is not None:
             # 「整箱24瓶 共2箱」是每箱 24 瓶、共买 2 箱，末尾容量说明原样保留。
             tail = boxed_total["tail"].strip()
@@ -3937,6 +3947,43 @@ def _conflicting_carton_note(sku: SKU) -> str | None:
             f"{match['carton']}{match['unit']}；需在规格面板确认所选规格的件数"
         )
     return None
+
+
+def _conflicting_boxed_rank_note(sku: SKU) -> str | None:
+    """整箱件数与箱内分排对不上时，说明读不出一份规格的件数。"""
+    for raw in sku.attributes.values():
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        text = unicodedata.normalize("NFKC", raw)
+        match = _BOXED_TOTAL_WITH_RANK.fullmatch(text)
+        if match is None:
+            continue
+        divisor = Fraction(match["inner"] or match["ranks"])
+        tail_ok = match["measure"] is None or _physical_unit(match["measure"])
+        if divisor and Fraction(match["count"]) % divisor == 0 and tail_ok:
+            continue
+        written = (
+            f"{match['inner']}{match['unit']}/{match['rank']}"
+            if match["inner"] is not None
+            else f"{match['ranks']}{match['rank2']}/箱"
+        )
+        return (
+            f"规格面板写了「整箱{match['count']}{match['unit']}」与分排「{written}」，"
+            "分排件数无法与每箱件数对应，读不出一份规格的件数；需在规格面板确认"
+        )
+    return None
+
+
+def _has_boxed_count_statement(sku: SKU) -> bool:
+    """页面写了「整箱N件」却读不出包装层级时，不能把一份规格当成一件。"""
+    for key, raw in sku.attributes.items():
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        _, key_unit = _split_label_key(key)
+        text = unicodedata.normalize("NFKC", _label_text(raw, key_unit))
+        if _BOXED_STATEMENT.match(text):
+            return True
+    return False
 
 
 def _conflicting_amounts_note(sku: SKU) -> str | None:
@@ -4531,6 +4578,8 @@ def _package_amount(
         return None, each_conflict
     if bracket_conflict := _conflicting_bracket_note(sku):
         return None, bracket_conflict
+    if boxed_rank_conflict := _conflicting_boxed_rank_note(sku):
+        return None, boxed_rank_conflict
     if ambiguous_pieces := _ambiguous_total_piece_note(sku, request.unit):
         # 即使商品名前缀让另一侧数量被解析出来，总重与片/枚数并列仍不能按单侧下单。
         return None, ambiguous_pieces
@@ -4559,6 +4608,7 @@ def _package_amount(
         and not any(_bare_unit(label.unit) in _PAIR_UNITS for label in labels)
         and all(_known_amount_unit(label.unit) for label in labels)
         and not _has_unreadable_count_structure(sku)
+        and not _has_boxed_count_statement(sku)
         and not _pair_variant_blocks_single(labels, target_unit)
         and not any(_specific_item_unit_conflict(label, request.unit) for label in labels)
     ):
@@ -4661,6 +4711,12 @@ def _package_amount(
     elif unreadable := _unreadable_labels(sku):
         return None, (
             f"规格面板包装量「{unreadable[0]}」读不出单件数量，需在规格面板确认"
+        )
+    elif _has_boxed_count_statement(sku):
+        # 页面写了整箱件数，却读不出与箱内分排/容量的对应关系。
+        return None, (
+            "规格面板写了整箱件数，但读不出箱内件数的对应关系；"
+            "需在规格面板确认一份规格的件数"
         )
     elif _unit(request.unit)[0] in _COUNT_UNITS:
         # 按件计数的商品，一份规格本身就是一件，无需页面另标包装量。

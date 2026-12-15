@@ -2156,7 +2156,7 @@ def test_purchase_box_total_with_inner_rank_is_read_as_the_box_count() -> None:
 def test_purchase_boxed_quantity_with_total_boxes_is_read_as_the_total() -> None:
     """「整箱24瓶 共2箱」与「一箱24瓶 共2箱」同义，成交件数与箱数一致。"""
     from models.sku import SKU
-    from services.purchase_quantity import package_in_request_units
+    from services.purchase_quantity import package_in_request_units, quantity_gap_reason
 
     for label in ("整箱24瓶 共2箱", "一箱24瓶 共2箱"):
         sku = SKU(sku_id="boxed-total", attributes={"规格": label})
@@ -2196,6 +2196,37 @@ def test_purchase_boxed_quantity_with_total_boxes_is_read_as_the_total() -> None
     assert package_in_request_units(
         contradicting, PurchaseRequirements(unit="瓶"), None
     ) is None
+
+    # 分排写在斜杠前（每箱几排）时同样只是箱内摆放说明，成交件数仍按整箱。
+    by_box = SKU(
+        sku_id="boxed-rank-per-box", attributes={"规格": "整箱24瓶 共2箱 4排/箱"}
+    )
+    assert package_in_request_units(
+        by_box, PurchaseRequirements(unit="瓶"), None
+    ) == 48
+    assert package_in_request_units(
+        by_box, PurchaseRequirements(unit="箱"), None
+    ) == 2
+    # 分排后还写容量时，件数与容量都要读出来。
+    with_capacity = SKU(
+        sku_id="boxed-rank-capacity",
+        attributes={"规格": "整箱24瓶 共2箱 4排/箱 500ml"},
+    )
+    assert package_in_request_units(
+        with_capacity, PurchaseRequirements(unit="瓶"), None
+    ) == 48
+    assert package_in_request_units(
+        with_capacity, PurchaseRequirements(unit="毫升"), None
+    ) == 24000
+    # 分排数除不尽每箱件数时说明读不出件数，不能按一份一件静默放行。
+    uneven = SKU(
+        sku_id="boxed-rank-uneven", attributes={"规格": "整箱24瓶 共2箱 5排/箱"}
+    )
+    assert package_in_request_units(
+        uneven, PurchaseRequirements(unit="瓶"), None
+    ) is None
+    uneven_reason = quantity_gap_reason(uneven, PurchaseRequirements(unit="瓶"), None)
+    assert uneven_reason is not None and "分排" in uneven_reason
 
 
 def test_classify_purchase_is_repeatable_and_hides_unverified_prices() -> None:
