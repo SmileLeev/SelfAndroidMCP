@@ -415,10 +415,14 @@ def tool_specs(
                 )
                 verified, report = [], PurchaseResult(
                     status="empty",
-                    next_action=result_next_action("empty", [], excluded, request=request),
+                    next_action=result_next_action(
+                        "empty", [], excluded, request=request, direct_verify=True
+                    ),
                 )
             else:
-                verified, report = classify_purchase([product], request, excluded)
+                verified, report = classify_purchase(
+                    [product], request, excluded, direct_verify=True
+                )
             report.coverage = {
                 platform: PurchaseCoverage(
                     scanned=1, verify_attempts=1, stop_reason="completed"

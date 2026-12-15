@@ -1149,6 +1149,13 @@ def _other_reason_note(counts: Counter[str], chosen: str) -> str:
         return ""
     return f"；另外还有候选因{'、'.join(labels)}未通过"
 
+# verifyPrice 只核一个链接，不能建议"重新检索卡片"或再用 verifyPrice 复核自己。
+_DIRECT_EMPTY_HINTS = {
+    "identity": "该链接打开的商品与链接编号不同，请核对链接是否指向目标商品后重新核价",
+    "link": "该链接未能核实为可打开的商品，请核对链接后重新核价",
+    "missing_title_terms": "可放宽 purchase.required_title_terms 后重新核价",
+}
+
 # 采购量已是最小 1 件时，「减少 purchase.quantity」无法执行，改为可执行的替代动作。
 _EMPTY_STOCK_HINTS = {
     True: (
@@ -1272,6 +1279,7 @@ def result_next_action(
     request: PurchaseRequirements | None = None,
     stock_limit: int | None = None,
     budget_floor: float | None = None,
+    direct_verify: bool = False,
 ) -> str | None:
     """按整体结果给出唯一下一步，避免只留下逐项原因。"""
     hidden_choices = (
@@ -1329,7 +1337,9 @@ def result_next_action(
         for key in item.reason.removeprefix("purchase:").split(","):
             counts[key] += 1
     for key, _ in counts.most_common():
-        if key.startswith("service:"):
+        if direct_verify and key in _DIRECT_EMPTY_HINTS:
+            hint = _DIRECT_EMPTY_HINTS[key]
+        elif key.startswith("service:"):
             hint = "候选均不满足售后条件，可放宽 purchase.services 后重试"
         elif key == "stock":
             if stock_limit is not None:
@@ -1372,7 +1382,10 @@ def result_next_action(
 
 
 def classify_purchase(
-    products: list[Product], request: PurchaseRequirements, excluded: list[ExcludedItem]
+    products: list[Product],
+    request: PurchaseRequirements,
+    excluded: list[ExcludedItem],
+    direct_verify: bool = False,
 ) -> tuple[list[Product], PurchaseResult]:
     required = ["identity", "sku", "stock", "delivery", "link", "total"]
     if request.unit is not None:
@@ -1625,6 +1638,7 @@ def classify_purchase(
         status, pending, excluded, request=request,
         stock_limit=observed_stock_limit(products, request),
         budget_floor=budget_floor,
+        direct_verify=direct_verify,
     )
     if status == "verified":
         # 已能一次下单时，把首条报价写成可直接照做的动作，再附上未展示项的提示。

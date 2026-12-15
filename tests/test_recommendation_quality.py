@@ -4143,6 +4143,24 @@ def test_empty_result_names_the_other_reasons_in_one_go() -> None:
     assert "另外还有候选" not in single
 
 
+def test_direct_verification_hint_never_points_back_at_itself() -> None:
+    """verifyPrice 只核一个链接，提示不能再让调用方重新检索卡片或再调 verifyPrice。"""
+    from models.result import ExcludedItem
+    from services.recommendation import result_next_action
+
+    for reason in ("purchase:identity", "purchase:link", "purchase:missing_title_terms"):
+        direct = result_next_action(
+            "empty", [], [ExcludedItem(reason=reason)], direct_verify=True
+        )
+        assert "verifyPrice" not in direct, direct
+        assert "重新检索" not in direct, direct
+        searched = result_next_action("empty", [], [ExcludedItem(reason=reason)])
+        assert searched != direct
+    assert "核对链接" in result_next_action(
+        "empty", [], [ExcludedItem(reason="purchase:identity")], direct_verify=True
+    )
+
+
 def test_result_next_action_summarizes_pending_and_omits_it_when_verified() -> None:
     from models.result import ExcludedItem, PurchaseCandidate
     from services.recommendation import result_next_action

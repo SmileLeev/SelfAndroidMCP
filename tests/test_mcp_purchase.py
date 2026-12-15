@@ -170,6 +170,11 @@ def test_verify_price_url_rejects_a_different_native_item(monkeypatch):
     assert excluded["evidence_reasons"] == {
         "identity": "输入链接的商品编号「123」与详情页编号「456」不同，无法确认打开的是同一商品"
     }
+    # verifyPrice 已经拿到链接，不能再让调用方重新检索卡片或用 verifyPrice 复核自己。
+    action = result["purchase"]["next_action"]
+    assert "核对链接" in action
+    assert "重新检索" not in action
+    assert "verifyPrice" not in action
 
 
 def test_verify_price_returns_one_shot_verified_offer(monkeypatch):
