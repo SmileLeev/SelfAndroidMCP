@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import random
 import re
+import time
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from adapters.base import BaseShoppingAdapter
 from core.adb import ActivityIntent
@@ -49,6 +51,29 @@ _TAOBAO_CONDITIONAL_DELIVERY = re.compile(
     r"\s*[，,、;；]?\s*预计[^\n]{1,18}(?:发货|送达)\s*$"
 )
 _CONDITIONAL_PRICE = re.compile(r"券|会员|补贴|新人|预估|到手|定金|尾款|拼团|限购|起购|低至")
+# 同一会话已回跳核对过的商品链接可复用，不必为每个候选重复打开外部链接。
+_LINK_CACHE_TTL = 900.0
+# 打开链接、点开弹层前的随机停顿区间，避免固定节奏的连续操作。
+_NAV_PAUSE = (0.3, 0.8)
+
+
+def _standard_item_link(uri: str | None, item_id: str) -> str | None:
+    """前台详情由标准商品链接直接打开时返回标准链接，否则返回 None。
+
+    只认 HTTPS：verifyPrice 外部打开的就是这种链接；站内卡片进入详情时记录的
+    http 链接仍按原流程回跳一次，取得独立的链接证据。
+    """
+    if not uri:
+        return None
+    try:
+        parsed = urlsplit(uri)
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or parsed.netloc != "item.taobao.com":
+        return None
+    if parsed.path != "/item.htm" or parse_qs(parsed.query).get("id") != [item_id]:
+        return None
+    return f"https://item.taobao.com/item.htm?id={item_id}"
 
 
 def _money_key(value: str | Decimal) -> Decimal | None:
@@ -481,6 +506,15 @@ class TaobaoAdapter(BaseShoppingAdapter):
         popup_close_texts=_POPUP_CLOSE,
     )
 
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # item_id -> (链接, 当时标题, 核对时刻)，用于同一会话内复用已回跳核对的链接。
+        self._link_cache: dict[str, tuple[str, str, float]] = {}
+
+    def _nav_pause(self) -> None:
+        """打开链接或弹层前随机停顿，保持人工操作节奏。"""
+        self._sleep(random.uniform(*_NAV_PAUSE))
+
     def search(self, keyword: str) -> bool:
         self._assert_foreground()
         tree = self.device.get_ui_tree()
@@ -774,10 +808,15 @@ class TaobaoAdapter(BaseShoppingAdapter):
         if terms is None:
             return None
         street, shipping, conditional = terms
+        # 配送摘要自己带省市/区县且覆盖请求地区时，不必再打开收货地址页。
+        region = _region_prefix(street)
+        if region is not None and region_covers(requested, region):
+            return region, True, shipping, conditional
         self._assert_foreground()
         x = int(width * 0.94)
         y = (banner.bounds[1] + banner.bounds[3]) // 2
         before = self._screenshot_digest()
+        self._nav_pause()
         self.device.click_point(x, y)
         self._sleep(0.6)
         self._assert_foreground()
@@ -884,6 +923,23 @@ class TaobaoAdapter(BaseShoppingAdapter):
         if "link" in detail.purchase_evidence:
             return detail
         canonical = f"https://item.taobao.com/item.htm?id={item_id}"
+        standard = _standard_item_link(original.uri, item_id)
+        if standard is not None:
+            # verifyPrice 已用标准商品链接打开详情，再回跳一次会让同一商品在数秒内被重复访问。
+            detail.product_url = standard
+            detail.purchase_evidence["link"] = PurchaseEvidence(
+                status="confirmed", checked_at=now_cn(),
+                reason="前台详情由标准商品链接直接打开，未重复回跳",
+            )
+            return detail
+        cached = self._cached_link(item_id, detail.title)
+        if cached is not None:
+            detail.product_url = cached
+            detail.purchase_evidence["link"] = PurchaseEvidence(
+                status="confirmed", checked_at=now_cn(),
+                reason="本会话已回跳核对过该商品链接，未重复打开",
+            )
+            return detail
         url = canonical
         observed_id = self._reopen_product_link(canonical, original, item_id, detail.title)
         if observed_id is None:
@@ -898,7 +954,19 @@ class TaobaoAdapter(BaseShoppingAdapter):
                 checked_at=now_cn(),
                 reason="原详情与链接回跳的商品编号一致时确认商品链接，打开后需重新核对所选规格",
             )
+            if observed_id == item_id:
+                self._link_cache[item_id] = (url, detail.title, time.monotonic())
         return detail
+
+    def _cached_link(self, item_id: str, title: str) -> str | None:
+        """同一会话内已回跳核对过、且标题未变的商品链接，可直接复用。"""
+        cached = self._link_cache.get(item_id)
+        if cached is None:
+            return None
+        url, cached_title, checked_at = cached
+        if cached_title != title or time.monotonic() - checked_at > _LINK_CACHE_TTL:
+            return None
+        return url
 
     def _observed_store_terms(self, tree: UiTree) -> dict[str, str]:
         rank_labels = set()
@@ -936,6 +1004,8 @@ class TaobaoAdapter(BaseShoppingAdapter):
         if current is None or current.record != original.record:
             raise DeviceError("复制淘宝链接后未能确认仍在原详情页")
         try:
+            # 回跳外部链接前留出随机间隔，避免固定节奏连续打开商品页。
+            self._nav_pause()
             if self.device.view_uri(package, url):
                 for _ in range(6):
                     self._sleep(0.8)

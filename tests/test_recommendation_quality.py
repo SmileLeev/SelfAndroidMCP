@@ -486,6 +486,26 @@ def test_taobao_delivery_is_not_read_without_a_requested_region():
     assert driver.clicks == []
 
 
+def test_taobao_delivery_skips_the_address_sheet_when_the_banner_names_the_region():
+    """配送摘要已写出覆盖请求的省市/区县时，不再打开收货地址页。"""
+    from models.product import ProductDetail
+
+    adapter, driver = _taobao_visual_page(
+        "杭州市 西湖区", "浙江省杭州市西湖区文三路测试街道88号",
+    )
+    adapter.set_purchase_region("杭州市西湖区")
+    adapter.get_purchase_detail = lambda: ProductDetail(
+        platform="taobao", title="映众RTX3060 12G 黑金至尊 显卡",
+    )
+
+    detail, _ = adapter.read_purchase_offer()
+
+    assert driver.clicks == []
+    assert detail.specifications["delivery_region"] == "浙江省杭州市西湖区"
+    assert detail.shipping == 0.0
+    assert detail.purchase_evidence["delivery"].status == "confirmed"
+
+
 @pytest.mark.parametrize("separator", ["⋯1", ".|", "…｜"])
 def test_taobao_delivery_extracts_same_street_from_ocr_punctuation_variants(separator):
     from adapters.taobao import _delivery_street
@@ -718,6 +738,71 @@ def test_taobao_uses_the_parsed_link_id_when_the_activity_has_none(monkeypatch):
 
     assert detail.product_id == "123"
     assert detail.purchase_evidence["link"].status == "confirmed"
+
+
+def test_taobao_detail_skips_reopening_a_link_that_already_opened_the_page(monkeypatch):
+    """verifyPrice 已用标准商品链接打开详情时，不能为同一商品再回跳一次。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver, load_fixture
+
+    package = "com.taobao.taobao"
+    current = ActivityIntent(
+        "detail", package, "com.taobao.android.detail.alittdetail.TTDetailActivity",
+        "https://item.taobao.com/item.htm?id=123456&spm=verify",
+    )
+    device = DeviceController(FakeDriver(load_fixture("taobao_detail.xml")))
+    monkeypatch.setattr(device, "foreground_intent", lambda: current)
+
+    def unexpected(*_):
+        pytest.fail("详情已由标准商品链接直接打开时不能再次回跳")
+
+    monkeypatch.setattr(device, "view_uri", unexpected)
+    detail = TaobaoAdapter(device, sleep=lambda _: None).get_purchase_detail()
+
+    assert detail.product_url == "https://item.taobao.com/item.htm?id=123456"
+    assert detail.purchase_evidence["link"].status == "confirmed"
+
+
+def test_taobao_detail_reuses_the_checked_link_within_one_session():
+    """同一会话第二次读同一商品时复用已回跳核对的链接，不再重复打开。"""
+    from adapters.taobao import TaobaoAdapter
+    from core.adb import ActivityIntent
+    from core.device import DeviceController
+    from tests.helpers import FakeDriver, load_fixture
+
+    package = "com.taobao.taobao"
+    activity = "com.taobao.android.detail.alittdetail.TTDetailActivity"
+    original = ActivityIntent(
+        "detail", package, activity, "http://item.taobao.com/item.htm?id=123456",
+    )
+    opened = []
+
+    class Driver(FakeDriver):
+        current = original
+
+        def foreground_intent(self):
+            return self.current
+
+        def view_uri(self, package_name: str, uri: str) -> bool:
+            opened.append((package_name, uri))
+            self.current = ActivityIntent("reopened", package_name, activity, uri)
+            return True
+
+        def press_back(self) -> None:
+            super().press_back()
+            self.current = original
+
+    driver = Driver(load_fixture("taobao_detail.xml"))
+    adapter = TaobaoAdapter(DeviceController(driver), sleep=lambda _: None)
+
+    first = adapter.get_purchase_detail()
+    second = adapter.get_purchase_detail()
+
+    assert opened == [("com.taobao.taobao", "https://item.taobao.com/item.htm?id=123456")]
+    assert first.product_url == second.product_url == "https://item.taobao.com/item.htm?id=123456"
+    assert second.purchase_evidence["link"].status == "confirmed"
 
 
 def test_taobao_identity_recheck_ignores_cards_without_ocr_reference():
